@@ -1,8 +1,14 @@
 import type { IsoDay } from '../../common/dates.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
-import { countedItemSql, plannedOnceSql } from '../../planning/kpi-engine.js';
-import { visitPlannedSql } from '../../visits/visit-counts.js';
+import {
+  countEach,
+  countedItemsCte,
+  countedVisitsCte,
+  itemMeasures,
+  visitFieldsCte,
+  visitMeasures,
+} from './counted-sql.js';
 
 /**
  * Daily facts of plans, visits, forms and customers (PHASE11_CONTRACT §2.4, B3b): one set-based statement for many
@@ -45,48 +51,18 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
   const set = [...B3B_COLUMNS, 'org_node_id', 'territory_node_id', 'dyn', 'computed_at']
     .map((k) => `"${k}" = EXCLUDED."${k}"`)
     .join(', ');
+  const items = itemMeasures(c.today);
+  // in the order of B3B_COLUMNS; the last one, new customers, comes from `nc`
+  const counted = B3B_COLUMNS.filter((m) => m !== 'new_customers').map((m) =>
+    Prisma.raw(`COALESCE(${m in items ? 'ia' : 'va'}."${m}", 0)`),
+  );
   return Prisma.sql`
     WITH p AS (
       SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
-    done AS (
-      SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-       WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
-    -- visits of the person with planned date D, category DONE, never a rejected unplanned visit (§2.4)
-    vv AS (
-      SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, ${visitPlannedSql(Prisma.sql`v`)} AS planned
-        FROM p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date
-       WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
-         AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)),
-    va AS (
-      SELECT user_id, date, count(*) AS completed, count(*) FILTER (WHERE planned) AS completed_planned,
-             count(*) FILTER (WHERE NOT planned) AS unplanned, count(*) FILTER (WHERE productive) AS productive
-        FROM vv GROUP BY user_id, date),
-    -- plan items of plans in force, each counted item once (countedItemSql / plannedOnceSql, as the week closure)
-    ii AS (
-      SELECT i.user_id, i.date, i.item_type, i.state,
-             ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, c.liveKeys)} AS once,
-             EXISTS (SELECT 1 FROM exception_events e
-                      WHERE e.plan_item_id IN (i.id, i.source_item_id) AND e.kind = 'MISSED') AS missed_ex,
-             EXISTS (SELECT 1 FROM carry_forward_records cf
-                      WHERE cf.from_item_id = i.id AND cf.decision = 'CARRY_FORWARD') AS carried
-        FROM p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date
-        JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
-             AND (pl.workflow_version || ':' || pl.status) = ANY(${c.liveKeys}::text[])
-       WHERE i.deleted_at IS NULL),
-    ia AS (
-      SELECT user_id, date,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND once) AS planned,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND once AND state NOT IN ('PLANNED', 'PENDING')) AS planned_settled,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND once AND state NOT IN ('EXECUTED', 'CANCELLED')
-                                AND (state = 'MISSED' OR missed_ex)) AS missed,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND once
-                                AND (state = 'PENDING' OR (state = 'PLANNED' AND date < ${c.today}::date))) AS pending,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND state NOT IN ('EXECUTED', 'CANCELLED') AND carried) AS carried,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND state = 'RESCHEDULED') AS rescheduled,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND state = 'REASSIGNED') AS reassigned,
-             count(*) FILTER (WHERE item_type = 'ACTIVITY' AND state <> 'CANCELLED') AS activities,
-             count(*) FILTER (WHERE item_type = 'ACTIVITY' AND state = 'EXECUTED') AS activities_done
-        FROM ii GROUP BY user_id, date),
+    ${countedVisitsCte(Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`)},
+    va AS (SELECT user_id, date, ${countEach(visitMeasures)} FROM vv GROUP BY user_id, date),
+    ${countedItemsCte(c.liveKeys, Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`)},
+    ia AS (SELECT user_id, date, ${countEach(items)} FROM ii GROUP BY user_id, date),
     -- new customers: the day the customer became valid (first VERIFIED history row; the creation day when created
     -- without a verification state or directly in a DONE state), organization day; each customer once
     vdone AS (
@@ -105,17 +81,7 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     oc AS (
       SELECT user_id, date, 'outcome:' || outcome AS k, count(*)::numeric AS x
         FROM vv WHERE outcome = ANY(${outcomes}::text[]) GROUP BY 1, 2, 3),
-    -- the latest submission of each form of the visit counts; a field left empty there is no value (review R3)
-    ls AS (
-      SELECT DISTINCT ON (fs.record_id, fs.form_key) vv.user_id, vv.date, fs.record_id, fs.data
-        FROM vv JOIN form_submissions fs ON fs.record_id = vv.id AND fs.entity_key = 'visit'
-       ORDER BY fs.record_id, fs.form_key, fs.created_at DESC, fs.id DESC),
-    -- the same field in two different forms of one visit: both values are added (§2.4 v2.2)
-    fv AS (
-      SELECT ls.user_id, ls.date, fk.f,
-             CASE WHEN (ls.data ->> fk.f) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (ls.data ->> fk.f)::numeric END AS x
-        FROM ls CROSS JOIN unnest(${fields}::text[]) AS fk(f)
-       WHERE ls.data ? fk.f),
+    ${visitFieldsCte(fields)},
     dy AS (
       SELECT p.user_id, p.date, jsonb_object_agg(k.k, COALESCE(z.x, 0)) AS dyn
         FROM p CROSS JOIN unnest(${c.dynKeys}::text[]) AS k(k)
@@ -135,17 +101,9 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC)
     INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id,
-      planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
-      missed_visits, pending_visits, carry_forward_count, rescheduled_visits, reassigned_visits, planned_activities,
-      activities_done, new_customers, dyn, computed_at)
+      ${Prisma.raw(B3B_COLUMNS.join(', '))}, dyn, computed_at)
     SELECT ${c.tenantId}::uuid, p.user_id, p.date, 'LIVE', po.node_id, pt.node_id,
-           COALESCE(ia.planned, 0),
-           CASE WHEN p.date < ${c.today}::date THEN COALESCE(ia.planned, 0)
-                WHEN p.date = ${c.today}::date THEN COALESCE(ia.planned_settled, 0) ELSE 0 END,
-           COALESCE(va.completed, 0), COALESCE(va.completed_planned, 0), COALESCE(va.unplanned, 0),
-           COALESCE(va.productive, 0), COALESCE(ia.missed, 0), COALESCE(ia.pending, 0), COALESCE(ia.carried, 0),
-           COALESCE(ia.rescheduled, 0), COALESCE(ia.reassigned, 0), COALESCE(ia.activities, 0),
-           COALESCE(ia.activities_done, 0), COALESCE(nc.n, 0), COALESCE(dy.dyn, '{}'::jsonb), clock_timestamp()
+           ${Prisma.join(counted, ', ')}, COALESCE(nc.n, 0), COALESCE(dy.dyn, '{}'::jsonb), clock_timestamp()
       FROM p
       LEFT JOIN va USING (user_id, date)
       LEFT JOIN ia USING (user_id, date)
