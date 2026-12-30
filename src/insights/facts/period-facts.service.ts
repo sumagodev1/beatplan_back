@@ -278,8 +278,8 @@ export class PeriodFactsService {
    * (`null`) the customers without a person — all of them, or one slice by customer id; 'ALL' = every customer. `kept`:
    * true = the inputs kept at the end of the period, 'HISTORY' = a finished range without kept inputs (the customer's
    * own fields are taken back to its last day), false = the fields of today (a running range). `visits`: COUNTED reads
-   * only the visits that can change due, visited and planned; then `last_before` is empty for a customer whose visits are
-   * all older. Whoever reads `last_before` or a visit itself leaves it at ALL.
+   * only the visits that can change due, visited and planned; then `last_before` and `last_visit` are empty for a
+   * customer whose visits are all older. Whoever reads one of them (RPT-10) leaves it at ALL.
    */
   private async blockCte(
     tx: Tx,
@@ -360,7 +360,7 @@ export class PeriodFactsService {
       -- the visits of a customer are read through the customer, one pass each: as a list of its own, joined afterwards, it
       -- was read again for every customer when the tables had no statistics yet (after an import: 20 s for 381 customers)
       m AS (
-        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited,
+        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited, dg.visits, dg.last_visit,
                EXISTS (SELECT 1 FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                          AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
                          AND (pl.workflow_version || ':' || pl.status) = ANY(${live}::text[])
@@ -368,7 +368,9 @@ export class PeriodFactsService {
                           AND i.state <> 'CANCELLED' AND i.date BETWEEN ${p.start}::date AND ${p.end}::date) AS planned
           FROM cc CROSS JOIN LATERAL (
             SELECT max(v.planned_date) FILTER (WHERE v.planned_date < ${p.start}::date) AS last_before,
-                   bool_or(v.planned_date >= ${p.start}::date) AS visited
+                   bool_or(v.planned_date >= ${p.start}::date) AS visited,
+                   count(*) FILTER (WHERE v.planned_date >= ${p.start}::date) AS visits,
+                   max(v.planned_date) FILTER (WHERE v.planned_date <= ${last}::date) AS last_visit
               FROM visits v
              WHERE v.tenant_id = ${tenantId}::uuid AND v.customer_id = cc.id AND v.deleted_at IS NULL
                ${visits === 'COUNTED' ? counted : Prisma.empty} AND v.planned_date <= ${p.end}::date
@@ -432,6 +434,26 @@ export class PeriodFactsService {
     const [r] = await tx.$queryRaw<{ due: boolean; visited: boolean; userId: string | null }[]>`${cte}
       SELECT d.due, d.visited, d.user_id::text AS "userId" FROM d`;
     return r ?? { due: false, visited: false, userId: null };
+  }
+
+  /**
+   * The customers behind the coverage of these days, one row each (RPT-10): the same rule and the same inputs as the
+   * figure, also those that were kept when a week or month ended. `day` is the last counted day: person and territory are
+   * those of that day.
+   */
+  async customersSql(tx: Tx, tenantId: string, d: { from: IsoDay; to: IsoDay }, today: IsoDay): Promise<Prisma.Sql> {
+    const last = d.to < today ? d.to : today;
+    const [kept] = await tx.$queryRaw<PeriodRow[]>`
+      SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+        FROM planning_periods pp JOIN kpi_period_kept k ON k.period_id = pp.id
+       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.start_date = ${d.from}::date AND pp.end_date = ${d.to}::date
+       ORDER BY pp.kind LIMIT 1`;
+    const p = kept ?? { id: '', kind: 'RANGE', start: d.from, end: d.to };
+    const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', kept ? true : last < d.to ? false : 'HISTORY');
+    return Prisma.sql`(${cte}
+      SELECT d.id AS customer_id, d.user_id, d.territory_node_id, ${last}::date AS day, d.every, d.last_before,
+             d.visits, d.last_visit, d.visited, d.due
+        FROM d WHERE d.exists_in_period)`;
   }
 
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */

@@ -66,6 +66,50 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     Object.fromEntries(Object.entries(shown(items)).filter(([c]) => frozen.has(c)));
   const liveOnly = (items: Value[]) => Object.fromEntries(Object.entries(shown(items)).filter(([c]) => !frozen.has(c)));
   const one = (items: Value[], code: string) => items.find((x) => x.code === code)!;
+  /** Does the report say that the structure was corrected after the closure (P11-C86)? */
+  const corrected = async (
+    node: string | null,
+    code = 'RPT-05',
+    period: object = { periodId: f.periods.week },
+    as = admin,
+  ) => {
+    const r = await h
+      .http()
+      .post(`/api/v1/reports/${code}/run`)
+      .set(as)
+      .send({ filters: { period, ...(node ? { nodeId: f.nodes[node as 'root'] ?? node } : {}) } });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r.body.data.structureChangedSinceClosure as true | undefined;
+  };
+  /** RPT-08 of a node: planned, completed and adherence of each person and in total, as the closed week has them */
+  const report = async (node: string, period: object = { periodId: f.periods.week }, week = '') => {
+    const r = await h
+      .http()
+      .post('/api/v1/reports/RPT-08/run')
+      .set(admin)
+      .send({ pageSize: 100, columns: ['person', ...PLANNED], filters: { period, nodeId: f.nodes[node as 'root'] } });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const { rows, totals } = r.body.data as {
+      rows: { key: string; cells: Record<string, string | { name: string }>; changedSinceClosure?: true }[];
+      totals: { cells: Record<string, string>; changedSinceClosure?: true };
+    };
+    const line = (x: { cells: object }) => PLANNED.map((c) => (x.cells as Record<string, string | null>)[c] ?? null);
+    return {
+      rows: rows
+        .filter((x) => x.cells.planned !== '0' && x.key.endsWith(week))
+        .map((x) => [(x.cells.person as { name: string }).name, ...line(x)].join(' | '))
+        .sort(),
+      totals: line(totals),
+      changed: totals.changedSinceClosure === true,
+    };
+  };
+  /** The fields of forms of a closed day, all 0: a closed row without them says "not known" for the whole node (§2.2) */
+  const noFields = async () => {
+    const { dyn } = await h.owner.kpiDailyFact.findFirstOrThrow({
+      where: { tenantId: f.tenantId, userId: f.users.A, edition: 'CLOSED' },
+    });
+    return Object.fromEntries(Object.keys(dyn as object).map((k) => [k, 0]));
+  };
   /** `node` below `parent` from `from` on, as a back-dated restructure writes it (§2.8, restructure.service). */
   const below = (node: string, parent: string, from: string) =>
     tx(async (t) => {
@@ -152,6 +196,8 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     await h?.close();
   });
 
+  const PLANNED = ['planned', 'done', 'adherence'];
+  const listed: Record<string, Awaited<ReturnType<typeof report>>> = {};
   const CODES = ['planned_visits', 'completed_visits', 'visit_adherence_pct', 'coverage_pct'];
   const NODES = ['north', 'south', 'root'] as const;
 
@@ -204,6 +250,14 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     }
     for (const who of NODES) kept[who] = closedOnly(await values(who));
     liveBefore = liveOnly(await values('north'));
+    expect(await corrected('north')).toBeUndefined();
+    for (const who of NODES) {
+      listed[who] = await report(who);
+      expect([`${listed[who].totals[0]}.00`, listed[who].totals[2]], who).toEqual([
+        kept[who]!.planned_visits,
+        kept[who]!.visit_adherence_pct,
+      ]);
+    }
     expect(kept.north!.completed_visits).toBe(expected('1', 'north').completed_visits);
     expect(kept.south!.completed_visits).toBe(expected('1', 'south').completed_visits);
     const a = await h.owner.kpiDailyFact.findFirstOrThrow({
@@ -216,6 +270,26 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     await below(f.nodes.south, f.nodes.north, '2027-01-03');
     await facts();
     for (const who of NODES) expect(closedOnly(await values(who)), who).toEqual(kept[who]);
+    // the report of the week keeps them too, person by person, and says that North and South look different today
+    for (const who of NODES) {
+      const now = await report(who);
+      expect([now.rows, now.totals], who).toEqual([listed[who]!.rows, listed[who]!.totals]);
+    }
+    expect((await report('north')).changed).toBe(true);
+    // rows with live values beside them follow the corrected structure, and the answer says so: only for the node whose
+    // people changed, only for the closed week, and not where the report keeps the structure
+    expect(await corrected('north')).toBe(true);
+    expect([await corrected('south'), await corrected('root'), await corrected(null)]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(await corrected('north', 'RPT-08')).toBeUndefined();
+    expect(await corrected('north', 'RPT-05', { from: '2027-01-11', to: '2027-01-17' })).toBeUndefined();
+    // in a longer period the rows of the closed week are the same; the next week has rows of its own (carried work)
+    const longer = { from: FIX.from, to: '2027-01-17' };
+    expect((await report('north', longer, `|${FIX.from}`)).rows).toEqual(listed.north!.rows);
+    expect((await report('north', longer, '|2027-01-11')).rows.length).toBeGreaterThan(0);
     // The KPIs that are not frozen at the closure (`frozenAtClosure` false: attendance, tasks, approvals, GPS, expenses,
     // new customers and the score built on them) are always read live (§2.7), so with the structure of today: North's
     // now count South's people. These eight change because South's people had such values in the week; activities_done
@@ -437,6 +511,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
         orgNodeId: f.nodes.south,
         orgPath: [f.nodes.root, f.nodes.north, f.nodes.south],
         completedVisits: 5,
+        dyn: await noFields(),
       },
     });
     const after = await askRoot(root1);
@@ -485,6 +560,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
         orgNodeId: ghost.id,
         orgPath: [f.nodes.root, f.nodes.north, ghost.id],
         completedVisits: 2,
+        dyn: await noFields(),
       },
     });
     const ever = await h.owner.$queryRaw<{ n: number }[]>`
@@ -502,5 +578,145 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     expect(lead.rows.map((r) => r.key.id)).toEqual(expect.arrayContaining([f.users.A, f.users.B]));
     expect(lead.rows.map((r) => r.key.id)).not.toContain(worker.id);
     expect(lead.hiddenPeople).toBe(true);
+  }, 120_000);
+
+  it('a person moved back-dated after the closure: reports with live values and the figures have the same people and totals', async () => {
+    const lines = async (code: string, columns: string[]) => {
+      const r = await h
+        .http()
+        .post(`/api/v1/reports/${code}/run`)
+        .set(admin)
+        .send({
+          pageSize: 100,
+          columns,
+          filters: { period: { periodId: f.periods.week }, nodeId: f.nodes.south },
+        });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.data as {
+        rows: { cells: { day?: string; person: { id: string }; attended?: string } }[];
+        totals: { cells: Record<string, string> };
+      };
+    };
+    const days = async () => (await lines('RPT-01', ['day', 'person'])).rows.map((r) => r.cells);
+    const people = (rows: { person: { id: string } }[]) => [...new Set(rows.map((r) => r.person.id))].sort();
+    // C came to South on Thursday …
+    expect((await days()).map((x) => x.day!).sort()[0]).toBe('2027-01-07');
+    const before = await report('south');
+    const closedBefore = closedOnly(await values('south'));
+
+    // … and the correction says: before the week began
+    const { tenantId } = f;
+    const own = { tenantId, userId: f.users.C, treeKey: 'ORG_REPORTING' };
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { ...own, nodeId: f.nodes.north },
+      data: { effectiveTo: new Date('2027-01-02T00:00:00Z') },
+    });
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { ...own, nodeId: f.nodes.south },
+      data: { effectiveFrom: new Date('2027-01-03T00:00:00Z') },
+    });
+    await h.owner.kpiDirtyMark.createMany({
+      data: ['04', '05', '06', '07', '08', '09'].map((d) => ({
+        tenantId,
+        userId: f.users.C,
+        date: new Date(`2027-01-${d}T00:00:00Z`),
+        reason: 'test',
+      })),
+      skipDuplicates: true,
+    });
+    await facts();
+
+    const ask1 = { codes: ['attendance_pct'], subject: subjectOf(f, 'south') };
+    const [figure] = (await ask<{ items: Value[] }>(admin, 'values', ask1)).items;
+    const rows = (await ask<Parts>(admin, 'breakdown', { by: 'PEOPLE', ...ask1 })).rows.map((r) => r.key.id).sort();
+    const daily = await days();
+    expect(daily.map((x) => x.day!).sort()[0]).toBe('2027-01-04');
+    expect(people(daily)).toEqual([f.users.C]);
+    const month = await lines('RPT-02', ['person', 'attended', 'attendance_pct']);
+    expect(people(month.rows.map((r) => r.cells))).toEqual([f.users.C]);
+    expect(rows).toEqual([f.users.C]);
+    expect(month.totals.cells.attendance_pct).toBe(figure!.value);
+    // what the closure froze stays where it was, in the report as in the figures
+    expect(await report('south')).toMatchObject({ rows: before.rows, totals: before.totals });
+    expect(closedOnly(await values('south'))).toEqual(closedBefore);
+  }, 180_000);
+
+  it('a correction below the depth of the caller is not hinted at (P11-C91, P11-K70)', async () => {
+    const { tenantId } = f;
+    const o = h.owner;
+    const treeKey = 'ORG_REPORTING';
+    const { levelId } = await o.hierarchyNode.findUniqueOrThrow({ where: { id: f.nodes.south } });
+    const since = new Date('2026-11-01T00:00:00Z');
+    /** A node below these, the nearest first, since before the week */
+    const node = async (code: string, above: string[]) => {
+      const data = { tenantId, treeKey, levelId, parentId: above[0]!, code, name: code, createdAt: since };
+      const { id } = await o.hierarchyNode.create({ data });
+      const rows = [id, ...above].map((ancestorId, depth) => ({
+        tenantId,
+        treeKey,
+        ancestorId,
+        descendantId: id,
+        depth,
+      }));
+      await o.hierarchyClosure.createMany({ data: rows });
+      await o.hierarchyClosureHistory.createMany({ data: rows.map((r) => ({ ...r, validFrom: since })) });
+      return id;
+    };
+    const { root } = f.nodes;
+    const [a, b] = [await node('DA', [root]), await node('DB', [root])];
+    const deep = await node('DD', [a, root]);
+    const { id: userId } = await o.user.create({
+      data: {
+        tenantId,
+        employeeCode: 'KFX-DEEP2',
+        name: 'Deep two',
+        mobile: '9100000995',
+        status: 'ACTIVE',
+        createdAt: new Date('2026-01-01T06:00:00Z'),
+      },
+    });
+    await o.nodeUserAssignment.create({
+      data: { tenantId, treeKey, nodeId: deep, userId, isPrimary: true, effectiveFrom: since },
+    });
+    await o.kpiDailyFact.create({
+      data: {
+        tenantId,
+        userId,
+        date: new Date(`${FIX.from}T00:00:00Z`),
+        edition: 'CLOSED',
+        orgNodeId: deep,
+        orgPath: [root, a, deep],
+        plannedVisits: 1,
+        dyn: await noFields(),
+      },
+    });
+    await addFixViewer(h, f, {
+      name: 'Root reports 1',
+      mobile: '9100000996',
+      places: [['ORG_REPORTING', root]],
+      grants: [
+        {
+          scope: 'REPORTING_SUBTREE',
+          keys: [...new Set([...FIX_MANAGER_KEYS, 'portal.org.access', 'report.standard.view', 'visit.record.view'])],
+          depth: 1,
+        },
+      ],
+    });
+    const lead = (await webLogin(h, f.T.code, '9100000996', DEMO_PASSWORD)).headers;
+    const told = async (as: Record<string, string>) => [
+      await corrected(a, 'RPT-05', undefined, as),
+      await corrected(b, 'RPT-05', undefined, as),
+    ];
+    expect([await told(admin), await told(lead)]).toEqual([
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+    // DD hangs below DB from the first day on, as a back-dated restructure writes it
+    await o.hierarchyClosureHistory.updateMany({
+      where: { tenantId, treeKey, ancestorId: a, descendantId: deep },
+      data: { ancestorId: b },
+    });
+    expect(await told(admin)).toEqual([true, true]);
+    expect(await told(lead)).toEqual([undefined, undefined]);
   }, 120_000);
 });

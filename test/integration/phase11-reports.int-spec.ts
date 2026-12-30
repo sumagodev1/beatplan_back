@@ -1,13 +1,10 @@
 import { vi } from 'vitest';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
-import { ReportRunRequest } from '../../src/contracts/insights.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { ExportAccessService } from '../../src/insights/exports/export-access.js';
-import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
-import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
-import { ReportsService } from '../../src/insights/reports/reports.service.js';
+import { ReportReader } from '../../src/insights/reports/report-reader.js';
+import { type PreparedRun, ReportsService } from '../../src/insights/reports/reports.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
@@ -20,6 +17,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Coded = { code: string; label: string };
 type Cell =
@@ -85,8 +83,18 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
         mobile: '9000007803',
         places: [['ORG_REPORTING', org.n.RX1!]],
         grants: [
-          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view'] },
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view', 'report.export.run'] },
           { scope: sub, keys: ['gps.timeline.view'] },
+        ],
+      },
+      // sees the whole organization on the screen, but may take only the own team out of the system
+      exporter: {
+        name: 'Viewer exporter',
+        mobile: '9000007807',
+        places: [['ORG_REPORTING', org.n.RX1!]],
+        grants: [
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view'] },
+          { scope: sub, keys: ['report.export.run'] },
         ],
       },
       bare: {
@@ -375,8 +383,11 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     ((await get(who, '/reports')).body.data as { reports: { code: string }[] }).reports.map((r) => r.code);
 
   it('the list has only what the caller may open now', async () => {
-    expect(await codes('admin')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07']);
-    expect(await codes('auditor')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05']);
+    const days = ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05'];
+    const planning = ['RPT-08', 'RPT-09', 'RPT-10', 'RPT-11', 'RPT-12', 'RPT-13', 'RPT-22'];
+    expect(await codes('admin')).toEqual([...days, 'RPT-06', 'RPT-07', ...planning]);
+    // report.data.view opens every report without locations
+    expect(await codes('auditor')).toEqual([...days, ...planning]);
     expect(await codes('self')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04']);
     expect(await codes('bare')).toEqual([]);
     expect((await get('settings', '/reports')).status).toBe(403);
@@ -531,6 +542,16 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       400,
       [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
     ]);
+    // the same answer beyond the longest period of any figure; what else is wrong with a period has its field of the request
+    const wrong = async (code: string, from: string, to: string) =>
+      (await post(code, { filters: { period: { from, to } } })).body.error.details as unknown;
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04'])
+      expect(await wrong(code, '2025-12-30', '2026-12-31'), code).toEqual([
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 366, fileMaxDays: 366 } },
+      ]);
+    expect(await wrong('RPT-01', '2026-12-02', '2026-12-01')).toEqual([
+      { path: 'filters.period.to', code: 'WRONG_ORDER' },
+    ]);
     const days = async (code: string) => {
       const { data } = (await get('admin', `/reports/${code}`)).body as { data: Record<string, number> };
       return [data.maxDays, data.fileMaxDays];
@@ -672,7 +693,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       org.send('patch', `/admin/reports/${code}`, body, s[who]!);
     expect((await patch('RPT-03', { version: 0, hidden: true }, 'lead')).status).toBe(403);
     const list = (await get('settings', '/admin/reports')).body.data as { code: string; version: number }[];
-    expect(list.map((x) => x.code)).toHaveLength(7);
+    expect(list.map((x) => x.code)).toHaveLength(14);
     const hid = await patch('RPT-03', { version: 0, hidden: true });
     expect([hid.status, hid.body.data.version, hid.body.data.hidden]).toEqual([200, 1, true]);
     for (const version of [0, 2]) {
@@ -808,46 +829,94 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     });
   });
 
-  /** What the export of B7b does: prepare, then rows by batch, in the state and rights of one request. */
   const file = async (who: string, code: string, input: object, limit: number) => {
     const userId =
       who === 'admin' ? (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id : ids[who]!;
-    const reports = h.app.get(ReportsService);
-    const access = h.app.get(ExportAccessService);
-    return h.app.get(PrismaService).withTenant(org.tenantId, async (tx) => {
-      const v = await access.viewer(tx, org.tenantId, userId);
-      if ('code' in v) throw new Error(v.code);
-      return access.as(v, async () => {
-        const c = await h.app.get(FiguresService).context(tx, v.auth, v.authz, v.modules, new Date());
-        const prepared = await reports.prepare(tx, c, code, ReportRunRequest.parse(input));
-        const rows: Run['rows'] = [];
-        let after: ReportCursor | null = null;
-        let batches = 0;
-        do {
-          const b: Awaited<ReturnType<ReportsService['batch']>> = await reports.batch(tx, prepared, { after, limit });
-          rows.push(...(b.rows as Run['rows']));
-          after = b.next;
-          batches++;
-        } while (after);
-        return { rows, batches };
-      });
-    });
+    const out = await reportFile(h, { tenantId: org.tenantId, userId }, code, input, limit);
+    return { ...out, rows: out.rows as Run['rows'] };
   };
 
   it('a file gets the rows of the screen, in its order, batch by batch', async () => {
     const columns = ['day', 'person', 'status', 'first_at', 'distance', 'no_visits'];
-    for (const sort of [
-      { key: 'day', dir: 'ASC' },
-      { key: 'first_at', dir: 'DESC' },
-      { key: 'status', dir: 'ASC' },
-      { key: 'distance', dir: 'DESC' },
-    ]) {
-      const body = { columns, sort, filters: { period: BOTH, nodeId: org.n.RX } };
-      const screen = [...(await run('RPT-05', body)).rows, ...(await run('RPT-05', { ...body, page: 2 })).rows];
-      const out = await file('admin', 'RPT-05', body, 7);
-      expect(out.batches).toBeGreaterThan(3);
-      expect(out.rows, JSON.stringify(sort)).toEqual(screen);
+    const byDay = { key: 'day', dir: 'ASC' };
+    for (const [period, sort, shown] of [
+      [BOTH, byDay, byDay],
+      [BOTH, { key: 'day', dir: 'DESC' }, { key: 'day', dir: 'DESC' }],
+      // read in parts, a file has the order of the report when another one than by day is asked for
+      [BOTH, { key: 'distance', dir: 'DESC' }, byDay],
+      [WEEK, { key: 'first_at', dir: 'DESC' }, { key: 'first_at', dir: 'DESC' }],
+      [WEEK, { key: 'status', dir: 'ASC' }, { key: 'status', dir: 'ASC' }],
+      [WEEK, { key: 'distance', dir: 'DESC' }, { key: 'distance', dir: 'DESC' }],
+    ] as const) {
+      const body = { columns, filters: { period, nodeId: org.n.RX } };
+      const first = await run('RPT-05', { ...body, sort: shown });
+      const screen = [...first.rows, ...(await run('RPT-05', { ...body, sort: shown, page: 2 })).rows];
+      const out = await file('admin', 'RPT-05', { ...body, sort }, 7);
+      const name = JSON.stringify([period, sort]);
+      expect(out.batches, name).toBeGreaterThan(3);
+      expect([out.parts.length > 1, out.reordered], name).toEqual([
+        period === BOTH,
+        sort.key !== 'day' && period === BOTH,
+      ]);
+      expect(out.rows, name).toEqual(screen);
     }
+  });
+
+  it('the totals of a file are those of the screen, whatever its order', async () => {
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
+      // the last one is added up in two parts
+      for (const period of [WEEK, BOTH, { from: '2026-11-01', to: RPT.to }]) {
+        const body = { filters: { period, nodeId: org.n.RX } };
+        const screen = await run(code, body);
+        const { totals, rows } = await file('admin', code, body, 50);
+        const name = `${code} ${JSON.stringify(period)}`;
+        expect({ cells: totals.cells, reasons: totals.reasons }, name).toEqual({
+          cells: screen.totals.cells,
+          reasons: screen.totals.reasons,
+        });
+        expect([totals.count, rows.length], name).toEqual([screen.pagination.total, screen.pagination.total]);
+        const said = [totals.hidden, totals.hiddenWhy, totals.incomplete, totals.structureChanged];
+        expect(said, name).toEqual([
+          screen.hiddenPeople === true,
+          screen.hiddenPeopleWhy ?? [],
+          (screen as { incomplete?: string }).incomplete ?? null,
+          false,
+        ]);
+        const people = rows.flatMap((r) => (r.cells.person as { id: string } | undefined)?.id ?? []);
+        expect([...totals.people].sort(), name).toEqual([...new Set(people)].sort());
+      }
+  });
+
+  it('a file of RPT-05 may hold a year, the page 92 days: the same rows and sums as its quarters on the page', async () => {
+    const body = (from: string, to: string) => ({
+      columns: ['day', 'person', 'done', 'distance'],
+      sort: { key: 'day', dir: 'ASC' },
+      filters: { period: { from, to }, nodeId: org.n.RX },
+    });
+    const year = await file('admin', 'RPT-05', body('2026-01-01', '2026-12-31'), 50);
+    const quarters: Run[] = [];
+    for (const [from, to] of [
+      ['01-01', '03-31'],
+      ['04-01', '06-30'],
+      ['07-01', '09-30'],
+      ['10-01', '12-31'],
+    ])
+      // how many days have a record depends on the day the test runs: every page of the quarter
+      for (let page = 1, more = true; more; page++) {
+        const x = await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100, page });
+        if (page === 1) quarters.push(x);
+        else quarters.at(-1)!.rows.push(...x.rows);
+        more = page * 100 < x.pagination.total;
+      }
+    expect(year.rows.length).toBeGreaterThan(5);
+    expect(year.rows).toEqual(quarters.flatMap((x) => x.rows));
+    expect(year.totals.count).toBe(year.rows.length);
+    const done = quarters.map((x) => Number(x.totals.cells.done ?? 0)).reduce((x, y) => x + y, 0);
+    expect(year.totals.cells.done).toBe(String(done));
+    await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    });
   });
 
   it('the rights of the file are those of the screen', async () => {
@@ -857,6 +926,28 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     };
     expect((await file('narrow', 'RPT-05', body, 2)).rows).toEqual((await run('RPT-05', body, 'narrow')).rows);
     await expect(file('auditor', 'RPT-06', {}, 2)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('a file holds no more than the scope of the export, whatever the screen shows', async () => {
+    const body = { filters: { period: WEEK } };
+    const screen = await run('RPT-01', body, 'exporter');
+    const own = screen.rows.filter((x) => /^P[12]@/.test(word(x.cells.person)));
+    const out = await file('exporter', 'RPT-01', body, 2);
+    expect([screen.rows.length, own.length, out.narrower]).toEqual([9, 8, true]);
+    const scope = async (who: string) => (await get(who, '/reports/RPT-01')).body.data.exportNarrower as unknown;
+    expect([await scope('exporter'), await scope('narrow'), await scope('lead')]).toEqual([true, false, undefined]);
+    expect(out.rows).toEqual(own);
+    // 2300 on the screen without the 540 of P3
+    expect([screen.totals.cells.worked, out.totals.cells.worked, out.totals.count]).toEqual(['2300', '1760', 8]);
+    // a filter outside of it is unknown to the file
+    const other = { filters: { period: WEEK, nodeId: org.n.RX2 } };
+    expect((await run('RPT-01', other, 'exporter')).rows).toHaveLength(1);
+    await expect(file('exporter', 'RPT-01', other, 2)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(file('lead', 'RPT-01', body, 2)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      details: { missing: ['report.export.run'] },
+    });
+    expect(() => h.app.get(ReportsService).file({ purpose: 'VIEW' } as PreparedRun)).toThrow(/not prepared for a file/);
   });
 
   it('a report on own records of an organization needs a dataset and a definition, nothing else (§4.3)', async () => {
@@ -928,7 +1019,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       ]);
       expect((await run('RPT-90', {}, 'lead')).totals.cells).toEqual({ pieces: '7.50' });
       expect((await run('RPT-90', { filters: { state: ['OPEN'] } })).pagination.total).toBe(1);
-      expect((await file('lead', 'RPT-90', { filters: { period: WEEK } }, 1)).rows).toHaveLength(2);
+      expect((await file('narrow', 'RPT-90', { filters: { period: WEEK } }, 1)).rows).toHaveLength(3);
       // report.data.view does not open a report that was not released for it
       expect((await post('RPT-90', {}, 'auditor')).status).toBe(403);
       // … and a location report can never be released for it
