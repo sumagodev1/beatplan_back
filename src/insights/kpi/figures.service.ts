@@ -786,18 +786,25 @@ export class FiguresService {
     const out = new Set<string>();
     type Late = { id: string; week: string };
     if (nodes.size) {
+      // the moment of each week once, whatever the number of nodes (review of a24b0e4: once per node it read every
+      // closed row of the week again)
       const rows = await tx.$queryRaw<Late[]>`
-        SELECT n.id::text, w.id::text AS week FROM hierarchy_nodes n CROSS JOIN ${weeks}
-         WHERE n.id = ANY(${[...nodes.keys()]}::uuid[])
-           AND n.created_at > (SELECT min(f.computed_at) FROM kpi_daily_facts f
-                                WHERE f.edition = 'CLOSED' AND f.date BETWEEN w.start_date AND w.end_date)`;
+        WITH c AS MATERIALIZED (
+          SELECT w.id, (SELECT min(f.computed_at) FROM kpi_daily_facts f
+                         WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.edition = 'CLOSED'
+                           AND f.date BETWEEN w.start_date AND w.end_date) AS at
+            FROM ${weeks})
+        SELECT n.id::text, c.id::text AS week FROM hierarchy_nodes n JOIN c ON n.created_at > c.at
+         WHERE n.id = ANY(${[...nodes.keys()]}::uuid[])`;
       for (const r of rows) out.add(lateKey(nodes.get(r.id)!, r.week));
     }
     if (people.size) {
+      // one look-up per person and week on (tenant_id, user_id, date)
       const rows = await tx.$queryRaw<Late[]>`
         SELECT u::text AS id, w.id::text AS week FROM unnest(${[...people.keys()]}::uuid[]) u CROSS JOIN ${weeks}
          WHERE NOT EXISTS (SELECT 1 FROM kpi_daily_facts f
-                            WHERE f.edition = 'CLOSED' AND f.user_id = u AND f.date BETWEEN w.start_date AND w.end_date
+                            WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.user_id = u
+                              AND f.date BETWEEN w.start_date AND w.end_date AND f.edition = 'CLOSED'
                               AND (f.org_node_id IS NOT NULL OR f.territory_node_id IS NOT NULL))`;
       for (const r of rows) for (const k of people.get(r.id)!) out.add(lateKey(k, r.week));
     }
