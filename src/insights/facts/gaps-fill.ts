@@ -9,8 +9,12 @@ import { TrackingFacts } from './sources/tracking-facts.js';
 export const GAPS_FILL = {
   /** one run stops after this; the next run (5 minutes later) goes on */
   budgetMs: 60_000,
-  /** person-days per transaction */
+  /** person-days per transaction, at most */
   chunk: 500,
+  /** person-days per statement */
+  slice: 25,
+  /** a transaction begins no new statement after this: its people are locked, and a check-in of theirs waits */
+  holdMs: 1_000,
 } as const;
 
 /**
@@ -22,7 +26,7 @@ export const GAPS_FILL = {
 @Injectable()
 export class GapsFill implements OnModuleInit {
   /** a test may narrow them */
-  readonly limits: { budgetMs: number; chunk: number } = { ...GAPS_FILL };
+  readonly limits: { -readonly [K in keyof typeof GAPS_FILL]: number } = { ...GAPS_FILL };
 
   constructor(
     private readonly job: InsightsFactsJob,
@@ -56,13 +60,13 @@ export class GapsFill implements OnModuleInit {
     round.worked = true;
     let filled = 0;
     for (;;) {
-      const n = await inTx(async (tx) =>
-        this.tracking.fillGaps(tx, await this.facts.context(tx, tenantId, today, now), this.limits.chunk, (users) =>
+      const { filled: n, more } = await inTx(async (tx) =>
+        this.tracking.fillGaps(tx, await this.facts.context(tx, tenantId, today, now), this.limits, (users) =>
           this.facts.lockPeople(tx, tenantId, users),
         ),
       );
       filled += n;
-      if (n < this.limits.chunk) break;
+      if (!more) break;
       if (spent()) {
         if (!round.stoppedAt) Object.assign(round, { stoppedAt: tenantId, stoppedWorked: true });
         break;

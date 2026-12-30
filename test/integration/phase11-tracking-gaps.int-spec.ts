@@ -256,8 +256,12 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       Object.assign(fill.limits, { budgetMs: 0, chunk: 2 });
       expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 2 });
       expect(await waiting()).toEqual(all.slice(0, -2));
+      // the people of a transaction are locked: after `holdMs` it begins no further statement and leaves the rest
+      Object.assign(fill.limits, { chunk: 100, slice: 1, holdMs: 0 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+      expect(await waiting()).toEqual(all.slice(0, -3));
       Object.assign(fill.limits, was, { chunk: 2 });
-      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 2 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 3 });
       expect(await waiting()).toEqual([]);
       expect(await night(['gaps'])).not.toHaveProperty('gapDaysFilled');
     } finally {
