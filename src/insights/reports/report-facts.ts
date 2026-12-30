@@ -25,7 +25,8 @@ const gapOf = (run: ReportRun, day: Prisma.Sql): Prisma.Sql => {
  * exactly one closed week a measure that the closure froze has its frozen value and every other one the value of today,
  * as in every figure of that week (§2.7). Beside each measure stands `<name>__r`, the reason why it is not known on that
  * day (the value must not be shown then), and `__gap` is the reason that holds for the whole day. A frozen value also has
- * the one of today beside it, `<name>__l`.
+ * the one of today beside it, `<name>__l`. `org_path` and `territory_path` are the structure that the closed week keeps:
+ * a frozen value counts for a node by them, and its value of today by the structure as corrected.
  */
 export function dailyFacts(
   run: ReportRun,
@@ -92,11 +93,12 @@ export function dailyFacts(
     AND t.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date ${among(run, Prisma.sql`t.user_id`)}`;
   if (!both)
     return Prisma.sql`(SELECT l.user_id, l.date, l.org_node_id, l.territory_node_id,
+             NULL::uuid[] AS org_path, NULL::uuid[] AS territory_path,
              ${gapOf(run, Prisma.sql`l.date`)} AS "__gap", ${Prisma.join(cols, ', ')}
         FROM (SELECT t.* FROM kpi_daily_facts t WHERE ${of('LIVE')}) l)`;
   return Prisma.sql`(SELECT COALESCE(l.user_id, k.user_id) AS user_id, COALESCE(l.date, k.date) AS date,
              COALESCE(l.org_node_id, k.org_node_id) AS org_node_id,
-             COALESCE(l.territory_node_id, k.territory_node_id) AS territory_node_id,
+             COALESCE(l.territory_node_id, k.territory_node_id) AS territory_node_id, k.org_path, k.territory_path,
              ${gapOf(run, Prisma.sql`COALESCE(l.date, k.date)`)} AS "__gap", ${Prisma.join(cols, ', ')}
         FROM (SELECT t.* FROM kpi_daily_facts t WHERE ${of('LIVE')}) l
         FULL JOIN (SELECT t.* FROM kpi_daily_facts t WHERE ${of('CLOSED')}

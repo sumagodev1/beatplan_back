@@ -231,7 +231,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     ['RPT-02', 365, 'worked', null],
     ['RPT-03', 365, 'minutes', { min_minutes: 30 }],
     ['RPT-04', 365, 'days', { state: ['APPROVED'] }],
-    ['RPT-05', 365, 'done', { no_visits: true }],
+    ['RPT-05', 92, 'done', { no_visits: true }],
     ['RPT-06', 92, 'distance', { mock: true }],
     ['RPT-07', 92, 'compliance', { below: 80 }],
   ] as const;
@@ -261,6 +261,33 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       const area = await measure(`${code} month area`, MONTH_MS, RUNS, () => ask(manager, {}));
       expect(area?.rows.length).toBeGreaterThan(0);
       memory(`after ${code}`);
+      expect(slow).toEqual([]);
+    },
+    1_800_000,
+  );
+
+  it.skipIf(STAGE === 'build')(
+    'RPT-07: a month by the reason of the gaps, read from the positions',
+    async () => {
+      slow.length = 0;
+      const days = Number(process.env.PERF_REASON_DAYS ?? 0);
+      const period = days ? { from: month.from, to: addDays(month.from, days - 1) } : month;
+      const ask = (body: object, filters: object = {}) =>
+        run(admin, 'RPT-07', { ...body, filters: { period, reason: ['OFFLINE'], ...filters } });
+      const [x] = await h.owner.$queryRaw<{ days: number; n: number }[]>`
+      SELECT count(DISTINCT recorded_on)::int AS days, count(*)::int AS n FROM location_samples
+       WHERE recorded_on BETWEEN ${period.from}::date AND ${period.to}::date`;
+      log(`RPT-07: ${x!.n} positions on ${x!.days} days of ${period.from}..${period.to}`);
+      const first = await measure('RPT-07 month reason first', MONTH_MS, RUNS, () => ask({}));
+      log(`RPT-07 month reason: ${first?.pagination.total} rows`);
+      const page = Math.ceil((first?.pagination.total ?? 1) / 100);
+      await measure('RPT-07 month reason last', MONTH_MS, RUNS, () => ask({ page }));
+      await measure('RPT-07 month reason by compliance', MONTH_MS, RUNS, () =>
+        ask({ sort: { key: 'compliance', dir: 'DESC' } }),
+      );
+      const area = () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
+      await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
+      if (x!.n) expect(first?.pagination.total).toBeGreaterThan(0);
       expect(slow).toEqual([]);
     },
     1_800_000,

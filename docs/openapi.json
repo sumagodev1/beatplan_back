@@ -40927,7 +40927,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41078,7 +41079,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41523,6 +41525,674 @@
         "summary": "Hide a report, or change its default columns and period (null = as the platform). 409 CONFLICT on version",
         "tags": [
           "insights"
+        ]
+      }
+    },
+    "/api/v1/insights/calendar": {
+      "get": {
+        "operationId": "CalendarController_get",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "userId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "mine",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            }
+          },
+          {
+            "name": "layers",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CalendarAnswer"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Calendar of a person (mine=1 or userId) or a node (nodeId), at most 42 days: per day and layer the KPI of that day (§2.4 measures), for a person the items behind it, holidays and weekly offs always. Each layer needs its own view key and module (one left out is in `omitted`); my own calendar needs no key",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/insights/calendar/day": {
+      "get": {
+        "operationId": "CalendarController_day",
+        "parameters": [
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "layer",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "planned_visits",
+                "completed_visits",
+                "pending_visits",
+                "tasks",
+                "leave",
+                "attendance"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 25,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CalendarDayPeople"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The people of one cell of a node’s calendar, by person, paged; access as for the calendar",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/mobile/calendar": {
+      "get": {
+        "operationId": "MobileCalendarController_get",
+        "parameters": [
+          {
+            "name": "from",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "to",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "userId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "mine",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            }
+          },
+          {
+            "name": "layers",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CalendarAnswer"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "As /insights/calendar, for the phone",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/api/v1/mobile/calendar/day": {
+      "get": {
+        "operationId": "MobileCalendarController_day",
+        "parameters": [
+          {
+            "name": "date",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "layer",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "planned_visits",
+                "completed_visits",
+                "pending_visits",
+                "tasks",
+                "leave",
+                "attendance"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "pageSize",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 25,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CalendarDayPeople"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "As /insights/calendar/day, for the phone",
+        "tags": [
+          "mobile"
+        ]
+      }
+    },
+    "/api/v1/insights/map": {
+      "get": {
+        "operationId": "MapController_get",
+        "parameters": [
+          {
+            "name": "layers",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          {
+            "name": "bbox",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d+(\\.\\d+)?(,-?\\d+(\\.\\d+)?){3}$"
+            }
+          },
+          {
+            "name": "date",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "userId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MapAnswer"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Map layers in a box (bbox=minLng,minLat,maxLng,maxLat) for a day, of a node or a person: points up to 2 000, above that grid clusters; territories and geofences as shapes; beats as their customers in order; objects without a position for the list. Each layer needs its own view key and module (one left out is in `omitted`). Check-in positions of other people are logged (location access)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/mobile/map": {
+      "get": {
+        "operationId": "MobileMapController_get",
+        "parameters": [
+          {
+            "name": "layers",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          {
+            "name": "bbox",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d+(\\.\\d+)?(,-?\\d+(\\.\\d+)?){3}$"
+            }
+          },
+          {
+            "name": "date",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          },
+          {
+            "name": "nodeId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "userId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/MapAnswer"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "As /insights/map, for the phone",
+        "tags": [
+          "mobile"
         ]
       }
     },
@@ -44777,7 +45447,8 @@
               "EXPORT_NOT_READY",
               "EXPORT_EXPIRED",
               "EXPORT_SCOPE_CHANGED",
-              "REPORT_TIMEOUT"
+              "REPORT_TIMEOUT",
+              "REPORT_BUILDING"
             ]
           },
           "message": {
@@ -88285,6 +88956,26 @@
               "name",
               "node"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name"
+            ]
           }
         ]
       },
@@ -88387,6 +89078,15 @@
               "label"
             ]
           },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
+          },
           "columns": {
             "type": "array",
             "items": {
@@ -88413,7 +89113,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -88486,6 +89187,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "fileMaxDays": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "pickers": {
             "type": "array",
             "items": {
@@ -88495,11 +89201,15 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
           "includeInactive": {
+            "type": "boolean"
+          },
+          "exportNarrower": {
             "type": "boolean"
           },
           "filters": {
@@ -88539,6 +89249,12 @@
                     ]
                   }
                 },
+                "single": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
                 "min": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -88564,6 +89280,100 @@
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             }
+          },
+          "detail": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "TEXT",
+                        "COUNT",
+                        "NUMBER",
+                        "MONEY",
+                        "PERCENT",
+                        "DISTANCE",
+                        "DURATION",
+                        "DATE",
+                        "DATETIME",
+                        "BOOLEAN",
+                        "LABEL",
+                        "LABELS",
+                        "PERSON",
+                        "CUSTOMER"
+                      ]
+                    },
+                    "sortable": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "boolean"
+                    },
+                    "helpText": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "type",
+                    "sortable",
+                    "total",
+                    "helpText"
+                  ]
+                }
+              },
+              "defaultColumns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultSort": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "dir": {
+                    "type": "string",
+                    "enum": [
+                      "ASC",
+                      "DESC"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "dir"
+                ]
+              },
+              "hiddenFields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "columns",
+              "defaultColumns",
+              "defaultSort",
+              "hiddenFields"
+            ]
           }
         },
         "required": [
@@ -88571,16 +89381,19 @@
           "title",
           "description",
           "group",
+          "subject",
           "columns",
           "defaultColumns",
           "hiddenFields",
           "defaultSort",
           "defaultPeriod",
           "maxDays",
+          "fileMaxDays",
           "pickers",
           "includeInactive",
           "filters",
-          "pageSizes"
+          "pageSizes",
+          "detail"
         ]
       },
       "ReportRunFilters": {
@@ -88609,6 +89422,16 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "beatId": {
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -88689,6 +89512,11 @@
             "minLength": 1,
             "maxLength": 80
           },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "page": {
             "default": 1,
             "type": "integer",
@@ -88729,6 +89557,15 @@
           },
           "title": {
             "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
           },
           "period": {
             "type": "object",
@@ -88774,7 +89611,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -88823,6 +89661,12 @@
                       "NO_BASE"
                     ]
                   }
+                },
+                "changedSinceClosure": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -88851,6 +89695,12 @@
                     "NO_BASE"
                   ]
                 }
+              },
+              "changedSinceClosure": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -88861,6 +89711,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/KpiValue"
+            }
+          },
+          "tilesIgnore": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "chart": {
@@ -88901,7 +89758,8 @@
                         "BOOLEAN",
                         "LABEL",
                         "LABELS",
-                        "PERSON"
+                        "PERSON",
+                        "CUSTOMER"
                       ]
                     }
                   },
@@ -88999,6 +89857,12 @@
               "type": "string"
             }
           },
+          "structureChangedSinceClosure": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "incomplete": {
             "type": "string",
             "enum": [
@@ -89010,6 +89874,7 @@
         "required": [
           "code",
           "title",
+          "subject",
           "period",
           "currency",
           "columns",
@@ -89526,6 +90391,858 @@
           "maxWaiting",
           "keepDays",
           "monthlyRows"
+        ]
+      },
+      "CalendarItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "time": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stateLabel": {
+            "type": "string"
+          },
+          "link": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "VISIT",
+                  "PLAN_ITEM",
+                  "TASK",
+                  "LEAVE",
+                  "ATTENDANCE"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "date"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "time",
+          "state",
+          "link"
+        ]
+      },
+      "CalendarCell": {
+        "type": "object",
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "planned_visits",
+              "completed_visits",
+              "pending_visits",
+              "tasks",
+              "leave",
+              "attendance"
+            ]
+          },
+          "count": {
+            "nullable": true,
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "BUILDING",
+              "RETENTION"
+            ]
+          },
+          "movedOn": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "missed": {
+            "type": "string",
+            "pattern": "^-?\\d+(\\.\\d+)?$"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarItem"
+            }
+          },
+          "more": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "layer",
+          "count"
+        ]
+      },
+      "CalendarAnswer": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ME",
+                  "USER",
+                  "NODE"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "code",
+              "name"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "today": {
+            "type": "string"
+          },
+          "weekStart": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "calendarBasis": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "ORG_DEFAULT"
+            ]
+          },
+          "mixed": {
+            "type": "boolean"
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "planned_visits",
+                "completed_visits",
+                "pending_visits",
+                "tasks",
+                "leave",
+                "attendance"
+              ]
+            }
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "planned_visits",
+                    "completed_visits",
+                    "pending_visits",
+                    "tasks",
+                    "leave",
+                    "attendance"
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "PERMISSION",
+                    "MODULE",
+                    "SCOPE"
+                  ]
+                }
+              },
+              "required": [
+                "layer",
+                "reason"
+              ]
+            }
+          },
+          "asOf": {
+            "type": "string"
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "off": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "WEEKLY_OFF",
+                          "HOLIDAY"
+                        ]
+                      },
+                      "name": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "half": {
+                        "type": "boolean"
+                      },
+                      "optional": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "half",
+                      "optional"
+                    ]
+                  }
+                },
+                "cells": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CalendarCell"
+                  }
+                }
+              },
+              "required": [
+                "date",
+                "off",
+                "cells"
+              ]
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "from",
+          "to",
+          "today",
+          "weekStart",
+          "calendarBasis",
+          "mixed",
+          "layers",
+          "omitted",
+          "asOf",
+          "days"
+        ]
+      },
+      "CalendarDayPeople": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "planned_visits",
+              "completed_visits",
+              "pending_visits",
+              "tasks",
+              "leave",
+              "attendance"
+            ]
+          },
+          "node": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "user": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "nullable": true,
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "inactive": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "code",
+                    "name"
+                  ]
+                },
+                "count": {
+                  "nullable": true,
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "NO_BASE",
+                    "BUILDING",
+                    "RETENTION"
+                  ]
+                },
+                "movedOn": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                },
+                "missed": {
+                  "type": "string",
+                  "pattern": "^-?\\d+(\\.\\d+)?$"
+                }
+              },
+              "required": [
+                "user",
+                "count"
+              ]
+            }
+          },
+          "total": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "nullable": true,
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "NO_BASE",
+                  "BUILDING",
+                  "RETENTION"
+                ]
+              },
+              "movedOn": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              },
+              "missed": {
+                "type": "string",
+                "pattern": "^-?\\d+(\\.\\d+)?$"
+              }
+            },
+            "required": [
+              "count"
+            ]
+          },
+          "pagination": {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "page",
+              "pageSize",
+              "total"
+            ]
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "date",
+          "layer",
+          "node",
+          "rows",
+          "total",
+          "pagination"
+        ]
+      },
+      "MapPoint": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lng": {
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stateLabel": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "enum": [
+              "CHECK_IN",
+              "CUSTOMER"
+            ]
+          },
+          "link": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMER",
+                  "VISIT",
+                  "PLAN_ITEM",
+                  "TERRITORY",
+                  "BEAT",
+                  "GEOFENCE"
+                ]
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "lat",
+          "lng",
+          "title",
+          "link"
+        ]
+      },
+      "MapShape": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "link": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMER",
+                  "VISIT",
+                  "PLAN_ITEM",
+                  "TERRITORY",
+                  "BEAT",
+                  "GEOFENCE"
+                ]
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "POLYGON",
+              "CIRCLE"
+            ]
+          },
+          "geometry": {},
+          "center": {
+            "type": "object",
+            "properties": {
+              "lat": {
+                "type": "number"
+              },
+              "lng": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "lat",
+              "lng"
+            ]
+          },
+          "radiusM": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "link",
+          "kind"
+        ]
+      },
+      "MapAnswer": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "bbox": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "minLat": {
+                "type": "number"
+              },
+              "minLng": {
+                "type": "number"
+              },
+              "maxLat": {
+                "type": "number"
+              },
+              "maxLng": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "minLat",
+              "minLng",
+              "maxLat",
+              "maxLng"
+            ]
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "customers",
+                    "visits_planned",
+                    "visits_completed",
+                    "visits_pending",
+                    "territories",
+                    "beats",
+                    "geofences"
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "PERMISSION",
+                    "MODULE",
+                    "SCOPE"
+                  ]
+                }
+              },
+              "required": [
+                "layer",
+                "reason"
+              ]
+            }
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "layer": {
+                  "type": "string",
+                  "enum": [
+                    "customers",
+                    "visits_planned",
+                    "visits_completed",
+                    "visits_pending",
+                    "territories",
+                    "beats",
+                    "geofences"
+                  ]
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "points": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MapPoint"
+                  }
+                },
+                "clusters": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "lat": {
+                        "type": "number"
+                      },
+                      "lng": {
+                        "type": "number"
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "lat",
+                      "lng",
+                      "count"
+                    ]
+                  }
+                },
+                "shapes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MapShape"
+                  }
+                },
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "link": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "CUSTOMER",
+                              "VISIT",
+                              "PLAN_ITEM",
+                              "TERRITORY",
+                              "BEAT",
+                              "GEOFENCE"
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "id"
+                        ]
+                      },
+                      "stops": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "lat": {
+                              "type": "number"
+                            },
+                            "lng": {
+                              "type": "number"
+                            },
+                            "title": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "lat",
+                            "lng",
+                            "title"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "link",
+                      "stops"
+                    ]
+                  }
+                },
+                "truncated": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                "stopsHidden": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                "withoutPosition": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "link": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "CUSTOMER",
+                                  "VISIT",
+                                  "PLAN_ITEM",
+                                  "TERRITORY",
+                                  "BEAT",
+                                  "GEOFENCE"
+                                ]
+                              },
+                              "id": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "id"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "link"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "count",
+                    "items"
+                  ]
+                }
+              },
+              "required": [
+                "layer",
+                "total",
+                "withoutPosition"
+              ]
+            }
+          }
+        },
+        "required": [
+          "date",
+          "bbox",
+          "omitted",
+          "layers"
         ]
       },
       "LeaveRequestCreate": {

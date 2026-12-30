@@ -7,7 +7,7 @@ import { livePlanKeys } from '../../../planning/kpi-engine.js';
 import { periodBounds } from '../../../planning/period-math.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { countedItemsCte, countedVisitsCte, countEach, itemMeasures } from '../../facts/counted-sql.js';
-import { type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
+import { type KpiFormula, measureOf, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import type { Days } from '../../kpi/figure-period.js';
 import { FiguresService } from '../../kpi/figures.service.js';
@@ -128,6 +128,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
     filters: ['by', 'state'],
     figures: true,
     within: 'SOURCE',
+    keptPaths: true,
     gap: (run) => (run.beatId ? null : engine.gap(run.c.since, run.days, run.c.today)),
     async source(run, tx) {
       const list = await buckets(run, tx);
@@ -138,23 +139,31 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         ? await ofBeat(run, tx, all)
         : dailyFacts(run, all, { closed: run.edition === 'CLOSED' ? [run.days] : closed });
       const f = (m: string) => `"${run.beatId ? m : factColumn(all, m)}"`;
-      const inside = run.inside!({
+      const place = {
         user: Prisma.sql`f.user_id`,
         org: run.beatId ? placeOn('f', REPORTING_TREE) : Prisma.sql`f.org_node_id`,
         territory: run.beatId ? placeOn('f', TERRITORY_TREE) : Prisma.sql`f.territory_node_id`,
         day: Prisma.sql`f.date`,
-      });
+      };
+      const live = run.inside!(place);
+      // a frozen value belongs to the nodes it was closed with, the value of today beside it to those of today (§2.7)
+      const paths = { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` };
+      const kept = !run.beatId && closed.length ? run.inside!({ ...place, paths }) : null;
+      const counted = kept ? Prisma.sql`(SELECT f.*, ${kept} AS "__kept", ${live} AS "__live" FROM ${facts} f)` : facts;
+      const only = (m: string, today = false) =>
+        kept ? ` FILTER (WHERE f."${measureOf(m)?.frozen && !today ? '__kept' : '__live'}")` : '';
       const planned = run.inside!({
         user: Prisma.sql`p.user_id`,
         org: placeOn('p', REPORTING_TREE),
         territory: placeOn('p', TERRITORY_TREE),
         day: Prisma.sql`p.day`,
       });
-      // a frozen measure that is no column has no value of today beside it
-      const now = (k: string, m: string) => (run.beatId ? '' : `, sum(f."${m}__l") AS "${k}__l"`);
+      // the value of today beside a frozen one; without a closed week it is the value itself
+      const now = (k: string, m: string) =>
+        run.beatId ? '' : `, sum(f."${kept ? `${m}__l` : m}")${only(m, true)} AS "${k}__l"`;
       const sums = [
-        ...Object.entries(FACTS).map(([k, m]) => raw(`sum(f.${f(m)}) AS "${k}"${now(k, m)}`)),
-        ...all.map((m, i) => raw(`sum(f.${f(m)}) AS "__m${i}"`)),
+        ...Object.entries(FACTS).map(([k, m]) => raw(`sum(f.${f(m)})${only(m)} AS "${k}"${now(k, m)}`)),
+        ...all.map((m, i) => raw(`sum(f.${f(m)})${only(m)} AS "__m${i}"`)),
       ];
       const parts: KpiPart[] = list
         .map((b) => ({ from: b.from, formula: b.formula }))
@@ -192,8 +201,8 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
                          ', ',
                        )}
                   FROM (SELECT f.user_id, b.d0, max(f.date) AS "__at", ${Prisma.join(sums, ', ')}
-                          FROM ${facts} f JOIN ${bucketSql(list)} b ON f.date BETWEEN b.d0 AND b.d1
-                         WHERE ${inside} GROUP BY f.user_id, b.d0) a
+                          FROM ${counted} f JOIN ${bucketSql(list)} b ON f.date BETWEEN b.d0 AND b.d1
+                         WHERE ${kept ? Prisma.sql`f."__kept" OR f."__live"` : live} GROUP BY f.user_id, b.d0) a
                   FULL JOIN (${
                     // a week with a plan is a row, also when nothing of it counts yet; for one beat only what is planned on it
                     run.beatId
@@ -243,8 +252,8 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
 const livePlan = Prisma.sql`pl.deleted_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
    WHERE wd.key = 'plan' AND wd.version = pl.workflow_version AND st ->> 'code' = pl.status AND st ->> 'category' = 'CANCELLED')`;
-const bucketSql = (list: readonly Bucket[]) => Prisma.sql`unnest(${list.map((b) => b.from)}::date[],
-  ${list.map((b) => b.to)}::date[], ${list.map((b) => b.why)}::text[]) AS`;
+const bucketSql = (list: readonly Bucket[]) => Prisma.sql`(SELECT * FROM unnest(${list.map((b) => b.from)}::date[],
+  ${list.map((b) => b.to)}::date[], ${list.map((b) => b.why)}::text[]) AS x(d0, d1, why))`;
 
 // ───────────────────────────── RPT-09 ─────────────────────────────
 

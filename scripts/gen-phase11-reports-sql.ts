@@ -37,7 +37,8 @@ const cells = (r: SeedReport) => {
     arr(r.tiles),
     j(r.chart),
     q(r.defaultPeriod),
-    r.maxDays,
+    // the shorter period of the page came with 20270228130000
+    r.fileMaxDays,
     j(r.settings),
     r.available,
     r.openWithDataView,

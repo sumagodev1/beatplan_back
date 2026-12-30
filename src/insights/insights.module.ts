@@ -3,6 +3,10 @@ import { AttendanceModule } from '../attendance/attendance.module.js';
 import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
+import { CalendarItems } from './calendar/calendar-items.js';
+import { CalendarDaysOff } from './calendar/calendar-off.js';
+import { CalendarService } from './calendar/calendar.service.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { ReportExportSource } from './exports/report-source.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
@@ -10,6 +14,7 @@ import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
 import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { GapsFill } from './facts/gaps-fill.js';
 import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
@@ -23,6 +28,8 @@ import { FiguresService } from './kpi/figures.service.js';
 import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
+import { MapController, MobileMapController } from './map/map.controller.js';
+import { MapService } from './map/map.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
@@ -40,7 +47,7 @@ import { ReportSettingsController, ReportsController } from './reports/reports.c
 import { ReportSettingsService } from './reports/report-settings.service.js';
 import { ReportsService } from './reports/reports.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: standard reports; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule, BeatsModule],
   controllers: [
@@ -51,6 +58,10 @@ import { ReportsService } from './reports/reports.service.js';
     MobileFilterOptionsController,
     ReportsController,
     ReportSettingsController,
+    CalendarController,
+    MobileCalendarController,
+    MapController,
+    MobileMapController,
   ],
   providers: [
     KpiDefinitionsService,
@@ -82,8 +93,13 @@ import { ReportsService } from './reports/reports.service.js';
     PlanReports,
     VisitReports,
     CustomerReports,
+    CalendarItems,
+    CalendarDaysOff,
+    CalendarService,
+    MapService,
     FactsBackfill,
     FactsRetention,
+    GapsFill,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

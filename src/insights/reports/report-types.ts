@@ -5,7 +5,7 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
-import type { Filters } from '../kpi/figure-reader.js';
+import type { Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 export type Labels = { en: string; hi?: string; mr?: string };
@@ -88,6 +88,8 @@ export type ReportDef = {
   detail: DetailDef | null;
   defaultPeriod: Preset;
   maxDays: number;
+  /** The same for a file, which is made in the background in parts of a few days */
+  fileMaxDays: number;
   settings: Record<string, unknown>;
   openWithDataView: boolean;
 };
@@ -113,6 +115,8 @@ export type ReportRun = {
   includeInactive: boolean;
   /** The caller's openings of the report's rows: one of them is enough, each with all its keys */
   open: Visible[];
+  /** The rows are for a file, which says no "still being prepared" (`ReportDataset.waits`) */
+  file: boolean;
   /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
@@ -134,7 +138,8 @@ export type ReportRun = {
    */
   inside?: (f: FactPlace) => Prisma.Sql;
 };
-export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql>;
+/** `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7) */
+export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & { paths?: Paths };
 /** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
 export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 
@@ -204,13 +209,11 @@ type DatasetBase = {
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).
    */
-  groups?: { of: ReportDataset & { groups?: undefined }; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
+  groups?: { of: ReportDataset; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
   /** Column (type CUSTOMER) with the customer of a row; `source` delivers the id. Name and code are also searched. */
   customer?: string;
   /** Columns that follow the order of the report, before the key of the row */
   then?: readonly string[];
-  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
-  once?: true;
   /** Columns that `source` delivers */
   columns: readonly string[];
   /**
@@ -244,6 +247,8 @@ type DatasetBase = {
   closedRows?(run: ReportRun): boolean;
   /** 'SOURCE': the source applies `run.inside` to every fact itself */
   within?: 'SOURCE';
+  /** Frozen values of a closed week count by the structure that the week keeps (`FactPlace.paths`, §2.7) */
+  keptPaths?: true;
   /** Condition on the value of a column as the caller sees it (a value that is closed to them matches nothing) */
   after?(run: ReportRun): { column: string; where: (value: Prisma.Sql) => Prisma.Sql } | null;
   /** Why the figures of the whole period are not complete: their totals are then empty with this reason (§2.6) */
@@ -259,6 +264,16 @@ type DatasetBase = {
   figures?: boolean;
   /** Left out only with `groups` */
   source?(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
+  /** The rows are expensive (for this run) and have few columns that only some answers need: they are made once per answer */
+  once?: true | ((run: ReportRun) => boolean);
+  /**
+   * Text column of `source` for a row of which nobody can say whether it belongs to the report: BUILDING or RETENTION
+   * (NULL = it does). `presence` must keep such a row out. The totals are then empty with this reason, and the answer is
+   * `incomplete` for it
+   */
+  unsure?: string;
+  /** Are rows of these days still being prepared (BUILDING)? Then no file can be made of them yet */
+  waits?(run: ReportRun, tx: Tx): Promise<boolean>;
   /** Days that the KPI columns of a row cover; left out: its own day */
   daysOf?(run: ReportRun, row: RawRow): { from: IsoDay; to: IsoDay };
   /** Total of a column that is not a sum; `r(name)` is a column of `source`, empty in rows that are not shown */

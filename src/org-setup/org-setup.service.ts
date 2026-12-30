@@ -26,7 +26,7 @@ import type {
 } from '../contracts/org-setup.js';
 import { autoNumberIssues } from '../entities/auto-number.js';
 import type { FormSchema } from '../form-engine/index.js';
-import type { Calendar, Holiday, Prisma, Shift } from '../generated/prisma/client.js';
+import { Prisma, type Calendar, type Holiday, type Shift } from '../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { MastersService } from '../masters/masters.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -35,6 +35,7 @@ import { ScopeService } from '../rbac/scope.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { ORG_SETTINGS_DEFAULTS } from './org-defaults.js';
 import { CODE_COUNTERS, peekSequenceCode } from './code-sequence.js';
+import { defaultCalendarSql } from './default-calendar-sql.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -842,13 +843,9 @@ export class OrgSetupService {
       if (c) return { calendar: c, source: 'OVERRIDE' };
     }
     // Review M13: the default in force on `day` (history), else the current default
-    const [p] = await tx.$queryRaw<{ calendar_id: string }[]>`
-      SELECT p.calendar_id::text FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
-       WHERE p.effective_from <= ${day}::date AND c.deleted_at IS NULL
-       ORDER BY p.effective_from DESC LIMIT 1`;
-    const d = p
-      ? await tx.calendar.findFirst({ where: { id: p.calendar_id, deletedAt: null } })
-      : await tx.calendar.findFirst({ where: { isDefault: true, deletedAt: null } });
+    const [p] = await tx.$queryRaw<{ calendar_id: string | null }[]>`
+      SELECT ${defaultCalendarSql(Prisma.sql`${day}::date`)}::text AS calendar_id`;
+    const d = p?.calendar_id ? await tx.calendar.findFirst({ where: { id: p.calendar_id, deletedAt: null } }) : null;
     return d ? { calendar: d, source: 'DEFAULT' } : null;
   }
 

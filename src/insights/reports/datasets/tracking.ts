@@ -5,13 +5,13 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
-import { gapLimitSql } from '../../../tracking/compliance.js';
+import { gapReasonsSql, gapsSql, storedGapsSql, storedInterval } from '../../../tracking/gaps.js';
 import { TrackingFacts } from '../../facts/sources/tracking-facts.js';
 import { type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
-import { ReportDatasets } from '../report-datasets.js';
+import { among, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
 import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
@@ -139,38 +139,55 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
 
 // ───────────────────────────── RPT-07 ─────────────────────────────
 
-/**
- * Gaps of these person-days, by the rule of the timeline: between check-in and check-out no position for longer than
- * `gapLimitSql`, with the interval that was stored for the day. `pairs` gives `user_id, day, sec`.
- */
-const gapSql = (run: ReportRun, pairs: Prisma.Sql): Prisma.Sql => {
-  const start = (d: string) => Prisma.sql`(${Prisma.raw(d)}::timestamp AT TIME ZONE ${run.c.timezone})`;
-  return Prisma.sql`
-    SELECT g.user_id, g.day, g.t0, g.t1,
-           COALESCE((SELECT al.kind FROM tracking_alerts al
-                      WHERE al.user_id = g.user_id AND al.kind IN ('OFFLINE', 'GPS_OFF') AND al.started_at <= g.t1
-                        AND (al.ended_at IS NULL OR al.ended_at >= g.t0)
-                      ORDER BY al.started_at, al.id LIMIT 1), 'NO_DATA') AS reason
-      FROM (
-        SELECT w.user_id, w.day, w.lim, m.t AS t1, lag(m.t) OVER (PARTITION BY w.user_id, w.day ORDER BY m.t) AS t0
-          FROM (SELECT p.user_id, p.day, a.check_in_at AS s,
-                       LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz), ${start('(p.day + 1)')}) AS e,
-                       ${gapLimitSql(Prisma.sql`p.sec`)} AS lim
-                  FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
-                   AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL) w
-         CROSS JOIN LATERAL (
-           SELECT w.s AS t UNION ALL SELECT w.e
-           UNION ALL
-           SELECT ls.recorded_at FROM location_samples ls
-            WHERE ls.user_id = w.user_id AND ls.recorded_on BETWEEN w.day - 1 AND w.day + 1
-              AND ls.recorded_at BETWEEN GREATEST(w.s, ${start('w.day')}) AND w.e) m
-         WHERE w.e > w.s) g
-     WHERE g.t1 - g.t0 > g.lim * interval '1 second'`;
+/** Technical limit, not organization policy. */
+export const LIVE_GAPS = {
+  /**
+   * Person-days without stored gaps (today, and the past until the step `gaps` has filled it) whose positions one report
+   * reads for its filter by reason. More of them would end in REPORT_TIMEOUT: the days beyond it, the oldest ones, are
+   * "still being prepared" (BUILDING)
+   */
+  max: 10_000,
 };
-const SEC = Prisma.sql`COALESCE((f.tracking_rule ->> 'intervalSec')::int, 0)`;
+
+const reasonsOf = (run: ReportRun) => (run.own.reason as string[] | undefined) ?? null;
+
+type LiveGaps = {
+  /** From this day on they were calculated; null = no day */
+  since: IsoDay | null;
+  users: string[];
+  days: IsoDay[];
+};
+
+/** The person-days `t` of the run whose gaps are not stored although their positions are there. */
+const dueGaps = (run: ReportRun, rawFrom: IsoDay) => Prisma.sql`FROM kpi_daily_facts t
+    WHERE t.edition = 'LIVE' AND t.tracking_gaps IS NULL AND t.expected_minutes > 0 AND t.date >= ${rawFrom}::date
+      AND t.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date ${among(run, Prisma.sql`t.user_id`)}`;
+
+/**
+ * The filter by reason for the days without stored gaps: which of them have a gap with one of these reasons. The newest
+ * whole days first, as many as `max` allows.
+ */
+async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string[], max: number): Promise<LiveGaps> {
+  const due = dueGaps(run, rawFrom);
+  const count = await tx.$queryRaw<{ day: string; n: number }[]>`
+    SELECT t.date::text AS day, count(*)::int AS n ${due} GROUP BY 1 ORDER BY 1 DESC`;
+  let since: IsoDay | null = null;
+  let sum = 0;
+  for (const { day, n } of count) {
+    sum += n;
+    if (sum > max) break;
+    since = day;
+  }
+  if (!since) return { since, users: [], days: [] };
+  const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedInterval('t')} AS sec ${due} AND t.date >= ${since}::date`;
+  const hits = await tx.$queryRaw<{ user_id: string; day: string }[]>`
+    SELECT DISTINCT g.user_id::text, g.day::text FROM (${gapReasonsSql(run.c, run.days, gapsSql(run.c, pairs))}) g
+     WHERE g.reason = ANY(${reasons}::text[])`;
+  return { since, users: hits.map((h) => h.user_id), days: hits.map((h) => h.day) };
+}
 
 /** One row per person and day on which positions were expected. */
-const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset => {
+const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGaps: number }): ReportDataset => {
   const kpiOf = (run: ReportRun) => run.c.kpis.find((k) => k.code === COMPLIANCE);
   const isOff = (run: ReportRun) => !run.def.columns.some((c) => c.key === 'compliance' && !c.off);
   /** The definition of each part of the period, that of the total, and the measures of all of them */
@@ -189,6 +206,20 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
   };
   const base = Prisma.sql`COALESCE(f.tracking_rule ->> 'mode', '') <> 'DISABLED'
     AND (f.expected_minutes > 0 OR (f."expected_minutes__r" IS NOT NULL AND f.attended_days > 0))`;
+  /** Where the gaps of a day come from. Of a closed week too the row of today says it: the closure does not freeze them. */
+  const state = (rawFrom: IsoDay) => Prisma.sql`CASE WHEN jsonb_typeof(f.tracking_gaps) = 'array' THEN 'STORED'
+    WHEN f.tracking_gaps IS NOT NULL OR f.date < ${rawFrom}::date OR f."expected_minutes__r" = 'RETENTION' THEN 'GONE'
+    ELSE 'LIVE' END`;
+  // an answer asks for its rows several times: the positions are read once per transaction
+  const memo = new WeakMap<object, Map<string, Promise<LiveGaps>>>();
+  const live = (run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string[]) => {
+    const of = memo.get(tx) ?? new Map<string, Promise<LiveGaps>>();
+    memo.set(tx, of);
+    const key = JSON.stringify([run.days, reasons, run.only ?? null, run.c.now]);
+    const found = of.get(key) ?? liveGaps(run, tx, rawFrom, reasons, limits.liveGaps);
+    of.set(key, found);
+    return found;
+  };
   return {
     key: 'tracking.compliance',
     columns: ['consent', 'expected', 'tracked', 'compliance', 'mock'],
@@ -196,19 +227,32 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
     lateColumns: ['gaps', 'longest_gap', 'gap_reasons', 'gps_off'],
     extra: (run) => [
       '__sec',
+      '__gaps',
       { key: '__why', of: 'compliance' },
       ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
     ],
     kpis: { compliance: { code: COMPLIANCE } },
     filterColumns: { below: 'compliance' },
     filters: ['below', 'reason'],
+    // asked for a reason, a day whose gaps nobody knows (any more or yet) may be a row or not
+    presence: { always: '__shown', also: {} },
+    unsure: '__open',
+    once: (run) => reasonsOf(run) !== null,
+    // a file takes only stored gaps, and those of today: the step `gaps` is filling the others
+    async waits(run, tx) {
+      if (!reasonsOf(run)) return false;
+      const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
+      const [x] = await tx.$queryRaw<{ waits: boolean }[]>`
+        SELECT EXISTS (SELECT 1 ${dueGaps(run, rawFrom)} AND t.date < ${run.c.today}::date) AS waits`;
+      return x!.waits;
+    },
     figures: true,
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     async source(run, tx) {
-      const reason = (run.own.reason as string[] | undefined) ?? null;
+      const reasons = reasonsOf(run);
       const { rawFrom, summaryFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
       const { parts, sums, all } = formulas(run);
-      const daily = dailyFacts(run, all, { raw: ['tracking_rule'] });
+      const daily = dailyFacts(run, all, { raw: ['tracking_rule', 'tracking_gaps'] });
       const f = (m: string) => Prisma.raw(`f."${factColumn(all, m)}"`);
       const why = (m: string) => Prisma.raw(`f."${factColumn(all, m)}__r"`);
       // the version in force on the day decides, as the figure of that day alone has it
@@ -216,9 +260,27 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
         byPart(parts, Prisma.sql`f.date`, of, none);
       const value = byDay((x) => formulaSql(x, f)?.value ?? Prisma.sql`NULL::numeric`, Prisma.sql`NULL::numeric`);
       const lost = byDay((x) => worstOf(ownMeasures(x).map(why)), Prisma.sql`NULL::text`);
+      const asked = reasons && (await live(run, tx, rawFrom, reasons));
+      const hits =
+        asked &&
+        Prisma.sql`LEFT JOIN (
+          SELECT DISTINCT g.user_id, g.day
+            FROM (${gapReasonsSql(
+              run.c,
+              run.days,
+              storedGapsSql(Prisma.sql`(SELECT t.user_id, t.date, t.tracking_gaps FROM kpi_daily_facts t
+                WHERE t.edition = 'LIVE' AND t.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date
+                  ${among(run, Prisma.sql`t.user_id`)})`),
+            )}) g WHERE g.reason = ANY(${reasons}::text[])
+          UNION SELECT * FROM unnest(${asked.users}::uuid[], ${asked.days}::date[])) hit
+          ON hit.user_id = f.user_id AND hit.day = f.date`;
+      const open = asked
+        ? Prisma.sql`CASE ${state(rawFrom)} WHEN 'GONE' THEN 'RETENTION' WHEN 'LIVE' THEN COALESCE(f."expected_minutes__r",
+            CASE WHEN f.date >= ${asked.since}::date THEN NULL ELSE 'BUILDING' END) END`
+        : Prisma.sql`NULL::text`;
       const totals = sums.map((m, i) => Prisma.sql`, ${f(m)} AS ${Prisma.raw(`"__t${i}"`)}`);
       return Prisma.sql`
-        SELECT x.*, COALESCE(x."__lost", CASE WHEN x.compliance IS NULL THEN 'NO_BASE' END) AS "compliance__r"
+        SELECT x.*, x."__open" IS NULL AS "__shown", COALESCE(x."__lost", CASE WHEN x.compliance IS NULL THEN 'NO_BASE' END) AS "compliance__r"
           FROM (
             SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day,
                    EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = f.user_id
@@ -229,18 +291,11 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
                    COALESCE(s.mock_count, 0) AS mock,
                    CASE WHEN s.id IS NULL THEN COALESCE(f."distance_km__r",
                      CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
-                   ${SEC} AS "__sec"${totals.length ? Prisma.join(totals, '') : Prisma.empty}
+                   ${storedInterval('f')} AS "__sec", ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
+                   ${totals.length ? Prisma.join(totals, '') : Prisma.empty}
               FROM ${daily} f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
-             WHERE ${base}
-               ${
-                 reason
-                   ? Prisma.sql`AND (f.user_id, f.date) IN (SELECT g.user_id, g.day FROM (${gapSql(
-                       run,
-                       Prisma.sql`SELECT f.user_id, f.date AS day, ${SEC} AS sec FROM ${daily} f
-                                   WHERE ${base} AND f.date >= ${rawFrom}::date`,
-                     )}) g WHERE g.reason = ANY(${reason}::text[]))`
-                   : Prisma.empty
-               }) x`;
+              ${hits ?? Prisma.empty}
+             WHERE ${base} ${hits ? Prisma.sql`AND (hit.user_id IS NOT NULL OR ${open} IS NOT NULL)` : Prisma.empty}) x`;
     },
     after(run) {
       const below = run.own.below as number | undefined;
@@ -253,15 +308,23 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
       return { compliance: { value: sql?.total ?? Prisma.sql`NULL::numeric`, reason: '__why' } };
     },
     async late(run, tx, rows) {
-      const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
-      const pairs = Prisma.sql`SELECT * FROM unnest(${rows.map((r) => r.userId)}::uuid[], ${rows.map((r) => r.day)}::date[],
-        ${rows.map((r) => Number(r.values.__sec))}::int[]) AS p(user_id, day, sec)`;
+      const pairsOf = (list: readonly RawRow[]) => Prisma.sql`SELECT * FROM unnest(${list.map((r) => r.userId)}::uuid[],
+        ${list.map((r) => r.day)}::date[], ${list.map((r) => Number(r.values.__sec))}::int[]) AS p(user_id, day, sec)`;
+      const from = (x: string) => rows.filter((r) => r.values.__gaps === x);
+      const pairs = pairsOf(rows);
       const gaps = await tx.$queryRaw<
         { user_id: string; day: string; n: number; longest: number; reasons: string[] }[]
       >`
         SELECT g.user_id::text, g.day::text, count(*)::int AS n,
                round(extract(epoch FROM max(g.t1 - g.t0)) / 60)::int AS longest, array_agg(DISTINCT g.reason) AS reasons
-          FROM (${gapSql(run, pairs)}) g GROUP BY 1, 2`;
+          FROM (${gapReasonsSql(
+            run.c,
+            run.days,
+            Prisma.sql`${storedGapsSql(Prisma.sql`(SELECT t.user_id, t.date, t.tracking_gaps
+                FROM (${pairsOf(from('STORED'))}) p
+                JOIN kpi_daily_facts t ON t.user_id = p.user_id AND t.date = p.day AND t.edition = 'LIVE')`)}
+              UNION ALL ${gapsSql(run.c, pairsOf(from('LIVE')))}`,
+          )}) g GROUP BY 1, 2`;
       // time with the location switched off between check-in and check-out; alerts that overlap count once
       const off = await tx.$queryRaw<{ user_id: string; day: string; m: number }[]>`
         SELECT x.user_id::text, x.day::text, round(sum(extract(epoch FROM upper(x.r) - lower(x.r))) / 60)::int AS m
@@ -279,8 +342,8 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
       const offOf = new Map(off.map((o) => [keyOf(o.user_id, o.day), o.m]));
       for (const r of rows) {
         const g = gapOf.get(keyOf(r.userId, r.day));
-        // without the raw positions nobody can say where the gaps were
-        const gone = r.day < rawFrom;
+        // without the raw positions nobody can say where the gaps were, unless they were stored in time
+        const gone = r.values.__gaps === 'GONE';
         r.values.gaps = gone ? null : (g?.n ?? 0);
         r.values.longest_gap = gone ? null : (g?.longest ?? 0);
         r.values.gap_reasons = gone ? [] : (g?.reasons ?? []);
@@ -293,6 +356,9 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
 
 @Injectable()
 export class TrackingReports implements OnModuleInit {
+  /** a test may narrow it */
+  readonly limits = { liveGaps: LIVE_GAPS.max };
+
   constructor(
     private readonly datasets: ReportDatasets,
     private readonly engine: FigureEngine,
@@ -302,6 +368,6 @@ export class TrackingReports implements OnModuleInit {
 
   onModuleInit(): void {
     this.datasets.register(movement(this.engine, this.access, this.facts));
-    this.datasets.register(compliance(this.engine, this.facts));
+    this.datasets.register(compliance(this.engine, this.facts, this.limits));
   }
 }
