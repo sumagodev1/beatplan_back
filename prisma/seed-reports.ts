@@ -131,6 +131,7 @@ const base = (preset: Preset, days: number, chart: ChartDef | null) => ({
   maxDays: days,
   chart,
   settings: {},
+  exportKeys: [] as string[],
   available: true,
 });
 
@@ -561,6 +562,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
     group: 'customers',
     module: 'customers',
     viewKeys: ['customer.record.view'],
+    exportKeys: ['customer.record.export'],
     dataset: 'customers.coverage',
     defaultSort: { key: 'territory', dir: 'ASC' },
     pickers: WITH_BEAT,
