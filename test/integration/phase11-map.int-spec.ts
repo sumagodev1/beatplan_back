@@ -148,6 +148,15 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
       (await audits(adminId)).filter((a) => a.kind === 'VISIT_DETAIL' && a.rangeFrom?.getTime() === D(DAY).getTime());
     const whom = (rows: Awaited<ReturnType<typeof ofDay>>) =>
       rows.flatMap((r) => (r.subjectUserIds.length ? r.subjectUserIds : r.subjectUserId ? [r.subjectUserId] : []));
+    // new rows are found by their id, never by their place in the order of `at`: the test's clock is frozen
+    // (figureOrg), so rows written in one test share the same `at` and their order among each other is not defined
+    const show = (rows: Awaited<ReturnType<typeof ofDay>>) =>
+      JSON.stringify(rows.map((r) => ({ id: r.id, at: r.at, subjects: r.subjects, ids: r.subjectUserIds, ip: r.ip })));
+    const newSince = async (before: Awaited<ReturnType<typeof ofDay>>) => {
+      const known = new Set(before.map((r) => r.id));
+      const all = await ofDay();
+      return { added: all.filter((r) => !known.has(r.id)), all };
+    };
     const rows = await ofDay();
     // P11-B9-8: within the window each person of the day once (also over the earlier looks of this caller)
     expect([...whom(rows)].sort()).toEqual(people);
@@ -161,32 +170,36 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
     await h.owner
       .$executeRaw`UPDATE location_access_audit SET subject_user_ids = array_remove(subject_user_ids, ${first}::uuid),
         subject_user_id = NULLIF(subject_user_id, ${first}::uuid) WHERE actor_user_id = ${adminId}::uuid`;
+    let before = await ofDay();
     await map(admin, { layers: 'visits_completed' });
-    const added = (await ofDay()).slice(rows.length);
-    expect(added).toHaveLength(1);
+    let { added, all } = await newSince(before);
+    expect(added, show(all)).toHaveLength(1);
     // a row of the map always carries its list, also for one person (the opening of one visit carries none)
     expect(added[0]).toMatchObject({ subjectUserId: first, subjects: 1, subjectUserIds: [first] });
     void rest;
     // after the window: everybody again, one row
     await h.owner
       .$executeRaw`UPDATE location_access_audit SET at = at - interval '11 minutes' WHERE actor_user_id = ${adminId}::uuid`;
+    before = await ofDay();
     await map(admin, { layers: 'visits_completed' });
-    const again = (await ofDay()).slice(rows.length + 1);
-    expect(again).toHaveLength(1);
-    expect(again[0]!.subjects).toBe(people.length);
+    ({ added, all } = await newSince(before));
+    expect(added, show(all)).toHaveLength(1);
+    expect(added[0]!.subjects, show(all)).toBe(people.length);
     // another address or channel within the window: a row of its own
-    let n = (await ofDay()).length;
     await h.owner
       .$executeRaw`UPDATE location_access_audit SET ip = '203.0.113.9' WHERE actor_user_id = ${adminId}::uuid`;
+    before = await ofDay();
     await map(admin, { layers: 'visits_completed' });
-    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
-    n = (await ofDay()).length;
+    ({ added, all } = await newSince(before));
+    expect(added, show(all)).toMatchObject([{ subjects: people.length }]);
     await h.owner
       .$executeRaw`UPDATE location_access_audit SET channel = 'OTHER' WHERE actor_user_id = ${adminId}::uuid AND channel IS DISTINCT FROM 'OTHER'`;
+    before = await ofDay();
     await map(admin, { layers: 'visits_completed' });
-    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
+    ({ added, all } = await newSince(before));
+    expect(added, show(all)).toMatchObject([{ subjects: people.length }]);
     // only rows of the map count: the opening of a single visit of each person (same address and channel) does not
-    const [last] = (await ofDay()).slice(-1);
+    const last = added[0]!;
     await h.owner
       .$executeRaw`UPDATE location_access_audit SET at = at - interval '11 minutes' WHERE actor_user_id = ${adminId}::uuid`;
     for (const u of people)
@@ -198,13 +211,14 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
           kind: 'VISIT_DETAIL',
           rangeFrom: D(DAY),
           rangeTo: D(DAY),
-          ip: last!.ip,
-          channel: last!.channel,
+          ip: last.ip,
+          channel: last.channel,
         },
       });
-    n = (await ofDay()).length;
+    before = await ofDay();
     await map(admin, { layers: 'visits_completed' });
-    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
+    ({ added, all } = await newSince(before));
+    expect(added, show(all)).toMatchObject([{ subjects: people.length }]);
   });
 
   it('without gps.timeline.view: every visit at its customer, a hidden position looks exactly like none; nothing logged', async () => {
