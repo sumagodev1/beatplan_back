@@ -6,8 +6,10 @@ import { AppError } from '../common/errors/app-error.js';
  * TRIAL / ACTIVE operate; SUSPENDED / EXPIRED → TENANT_SUSPENDED (login and every request blocked);
  * ARCHIVED → read-only (login and reads allowed, writes refused by assertTenantWritable).
  */
+/** Statuses in which the organization works: its people can sign in and check in, its jobs run. */
+export const OPERATING_STATUSES: readonly TenantStatus[] = ['ACTIVE', 'TRIAL'];
 /** The organization works: its jobs run and its people may export. */
-export const isTenantOperating = (status: TenantStatus): boolean => status === 'ACTIVE' || status === 'TRIAL';
+export const isTenantOperating = (status: TenantStatus): boolean => OPERATING_STATUSES.includes(status);
 
 export function assertTenantAccessible(status: TenantStatus): void {
   if (status === 'SUSPENDED' || status === 'EXPIRED') {
