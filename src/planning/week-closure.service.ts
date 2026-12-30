@@ -11,6 +11,7 @@ import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { writeFactsSql } from '../insights/facts/facts-sql.js';
@@ -47,31 +48,6 @@ const SNAPSHOT_KPIS: [string, string][] = [
   ['productive_pct', 'productive_visit_pct'],
   ['adherence_pct', 'visit_adherence_pct'],
 ];
-
-/**
- * The closed value of each node (whole node, CLOSED facts, definition at closure) for these KPIs, key `${nodeId}|${code}`
- * (B4a `FiguresService.closedNodeValues`). Null while that function is not there: no node snapshot is written.
- */
-async function closedNodeValues(
-  modules: ModuleRef,
-  tx: Tx,
-  tenantId: string,
-  periodId: string,
-  nodeIds: string[],
-  codes: string[],
-): Promise<Map<string, string | null> | null> {
-  const figures: unknown = modules.get(FiguresService, { strict: false });
-  const fn = (figures as { closedNodeValues?: unknown } | null)?.closedNodeValues;
-  if (typeof fn !== 'function') return null;
-  return (fn as (...a: unknown[]) => Promise<Map<string, string | null>>).call(
-    figures,
-    tx,
-    tenantId,
-    periodId,
-    nodeIds,
-    codes,
-  );
-}
 
 /** Measures of the daily facts kept in the CLOSED copy of a closed week (catalogue `frozen`, §2.4 / §2.7). */
 export const FROZEN_DAY = MEASURES.filter((m) => m.frozen && m.grain === 'DAY').map((m) => m.key);
@@ -160,6 +136,7 @@ export class WeekClosureService implements OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
     private readonly modules: ModuleRef,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   /** The KPI facts (module insights, which itself uses the planning services: resolved lazily). */
@@ -637,8 +614,13 @@ export class WeekClosureService implements OnModuleInit {
     const wanted = targets.filter((t) => kpiOf.get(t.type_code));
     const nodeIds = [...new Set(wanted.map((t) => t.id))];
     const codes = [...new Set(wanted.map((t) => kpiOf.get(t.type_code)!))];
-    const values = await closedNodeValues(this.modules, tx, tenantId, period.id, nodeIds, codes);
-    if (!values) return 0;
+    // the whole node, CLOSED facts and the definition at closure (B4a); a score without the components whose module is
+    // off, a figure of a module that is off null. Figures without a closed copy (tasks, activities, new customers, GPS)
+    // are the live value of now, which step 2 calculated for every open mark of the week (P11-B91)
+    const modules = new Set(await this.entitlements.enabledModules(tenantId));
+    const values = await this.modules
+      .get(FiguresService, { strict: false })
+      .closedNodeValues(tx, tenantId, period.id, nodeIds, codes, modules);
     const rows = new Map<string, { node: string; code: string; actual: string | null; target: number | null }>();
     for (const t of wanted) {
       const code = kpiOf.get(t.type_code)!;
