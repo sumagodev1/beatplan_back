@@ -19,7 +19,7 @@ export async function planVisits(h: Harness, tenantId: string, userId: string, d
     (await h.owner.planningPeriod.create({ data: { ...range, endDate: date } }));
   const state = { status: live, workflowVersion: w.version, publishedAt: new Date() };
   const plan = await h.owner.plan.create({
-    data: { tenantId, periodId: period.id, kind: 'DAY', ownerUserId: userId, nodeId, ...state },
+    data: { tenantId, periodId: period.id, kind: 'DAY', origin: 'OWN', ownerUserId: userId, nodeId, ...state },
   });
   for (const v of await h.owner.visit.findMany({ where: { tenantId, userId, plannedDate: date, deletedAt: null } })) {
     const item = await h.owner.planItem.create({
