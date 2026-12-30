@@ -713,6 +713,7 @@ export class FiguresService {
           const prev = before.value;
           shown.push(before);
           v.previous = prev;
+          if (prev === null) v.previousReason = before.reason ?? 'NO_BASE';
           v.previousPeriod = { from: item.previous.spot.days.from, to: item.previous.spot.days.to };
           const percent = unit === 'PERCENT';
           if (percent) v.changePoints = null;
