@@ -36,6 +36,7 @@ import {
   versionConflict,
 } from './plan-store.js';
 import { LIVE_ITEM_STATES, PLAN_ORIGIN_OWN, PlansService } from './plans.service.js';
+import { defaultCalendarSql } from '../org-setup/default-calendar-sql.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -203,10 +204,7 @@ export class PlanGenerationService implements OnModuleInit {
     const rows = await tx.$queryRaw<{ user_id: string; calendar_id: string | null; node_id: string | null }[]>`
       WITH u AS (SELECT unnest(${userIds}::uuid[]) AS id),
       dflt AS (
-        SELECT COALESCE(
-          (SELECT p.calendar_id FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
-            WHERE p.effective_from <= ${from}::date AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1),
-          (SELECT c.id FROM calendars c WHERE c.is_default AND c.deleted_at IS NULL LIMIT 1)) AS id)
+        SELECT ${defaultCalendarSql(Prisma.sql`${from}::date`)} AS id)
       SELECT u.id::text AS user_id,
              COALESCE((SELECT ec.calendar_id FROM employee_calendars ec JOIN calendars c ON c.id = ec.calendar_id
                         WHERE ec.user_id = u.id AND c.deleted_at IS NULL AND ec.effective_from <= ${from}::date

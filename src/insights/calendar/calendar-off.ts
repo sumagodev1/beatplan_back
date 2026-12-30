@@ -5,6 +5,7 @@ import { TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { weeklyOffOn } from '../../org-setup/org-setup.service.js';
 import { textIn } from '../kpi/definitions.js';
+import { defaultCalendarSql } from '../../org-setup/default-calendar-sql.js';
 
 export type DayOff = { kind: 'WEEKLY_OFF' | 'HOLIDAY'; name: string | null; half: boolean; optional: boolean };
 type HolidayRow = {
@@ -48,7 +49,7 @@ export class CalendarDaysOff {
                  WHERE ec.user_id = ${userId}::uuid AND ec.effective_from <= d::date
                    AND (ec.effective_to IS NULL OR ec.effective_to >= d::date)
                  ORDER BY ec.effective_from DESC LIMIT 1),
-               ${defaultCalendarSql(Prisma.sql`d::date`)}) AS calendar_id,
+               ${defaultCalendarSql(Prisma.sql`d::date`)}::text) AS calendar_id,
              (SELECT a.node_id::text FROM node_user_assignments a
                WHERE a.user_id = ${userId}::uuid AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
                  AND a.effective_from <= d::date AND (a.effective_to IS NULL OR a.effective_to >= d::date)
@@ -72,7 +73,7 @@ export class CalendarDaysOff {
     language: string,
   ): Promise<{ days: Map<IsoDay, DayOff[]>; mixed: boolean }> {
     const rows = await tx.$queryRaw<{ date: IsoDay; calendar_id: string | null }[]>`
-      SELECT d::date::text AS date, ${defaultCalendarSql(Prisma.sql`d::date`)} AS calendar_id
+      SELECT d::date::text AS date, ${defaultCalendarSql(Prisma.sql`d::date`)}::text AS calendar_id
         FROM generate_series(${from}::date, ${to}::date, interval '1 day') d`;
     const out = await this.build(tx, from, to, language, (day) => ({
       calendarId: rows.find((x) => x.date === day)?.calendar_id ?? null,
@@ -94,7 +95,7 @@ export class CalendarDaysOff {
                                 WHERE ec.user_id = inn.user_id AND ec.effective_from <= inn.day
                                   AND (ec.effective_to IS NULL OR ec.effective_to >= inn.day)
                                 ORDER BY ec.effective_from DESC LIMIT 1) own ON TRUE
-                WHERE own.id IS DISTINCT FROM ${defaultCalendarSql(Prisma.sql`inn.day`)})
+                WHERE own.id IS DISTINCT FROM ${defaultCalendarSql(Prisma.sql`inn.day`)}::text)
           OR EXISTS (
                SELECT 1 FROM inn
                  JOIN holidays hd ON hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL AND hd.date = inn.day
@@ -167,12 +168,4 @@ export class CalendarDaysOff {
     }
     return out;
   }
-}
-
-/** The organization's default calendar on a day: the period in force, else the calendar marked default. */
-function defaultCalendarSql(day: Prisma.Sql): Prisma.Sql {
-  return Prisma.sql`COALESCE(
-    (SELECT p.calendar_id::text FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
-      WHERE p.effective_from <= ${day} AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1),
-    (SELECT c.id::text FROM calendars c WHERE c.is_default AND c.deleted_at IS NULL LIMIT 1))`;
 }
