@@ -877,6 +877,32 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       }
   });
 
+  it('a file of RPT-05 may hold a year, the page 92 days: the same rows and sums as its quarters on the page', async () => {
+    const body = (from: string, to: string) => ({
+      columns: ['day', 'person', 'done', 'distance'],
+      sort: { key: 'day', dir: 'ASC' },
+      filters: { period: { from, to }, nodeId: org.n.RX },
+    });
+    const year = await file('admin', 'RPT-05', body('2026-01-01', '2026-12-31'), 50);
+    const quarters: Run[] = [];
+    for (const [from, to] of [
+      ['01-01', '03-31'],
+      ['04-01', '06-30'],
+      ['07-01', '09-30'],
+      ['10-01', '12-31'],
+    ])
+      quarters.push(await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100 }));
+    expect(year.rows.length).toBeGreaterThan(5);
+    expect(year.rows).toEqual(quarters.flatMap((x) => x.rows));
+    expect(year.totals.count).toBe(year.rows.length);
+    const done = quarters.map((x) => Number(x.totals.cells.done ?? 0)).reduce((x, y) => x + y, 0);
+    expect(year.totals.cells.done).toBe(String(done));
+    await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    });
+  });
+
   it('the rights of the file are those of the screen', async () => {
     const body = {
       columns: ['person', 'distance'],

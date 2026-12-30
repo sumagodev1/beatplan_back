@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { FIX } from '../fixtures/kpi-fix.js';
 import { D } from '../fixtures/figure-org.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
@@ -172,6 +173,28 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await stored('P2', day)).toEqual(kept);
   });
 
+  it('days written in slices have their gaps too, in every slice', async () => {
+    const service = h.app.get(FactsService);
+    const was = service.sliceSize;
+    const past = { expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } };
+    const gaps = async () =>
+      (await facts(past)).map((f) => [f.userId, f.date.toISOString(), JSON.stringify(f.trackingGaps)].join(' ')).sort();
+    const before = await gaps();
+    expect(before.length).toBeGreaterThan(5);
+    await forget();
+    await h.owner.kpiDirtyMark.createMany({
+      data: (await facts(past)).map((f) => ({ tenantId: org.tenantId, userId: f.userId, date: f.date, reason: 'test' })),
+      skipDuplicates: true,
+    });
+    try {
+      service.sliceSize = 1;
+      await night(['marks']);
+    } finally {
+      service.sliceSize = was;
+    }
+    expect(await gaps()).toEqual(before);
+  });
+
   it('today is calculated when it is asked for, up to now', async () => {
     await attend('P3', FIX.today, ist(FIX.today, '08:00'), null);
     await same('an open day');
@@ -286,8 +309,12 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       Object.assign(fill.limits, { budgetMs: 0, chunk: 2 });
       expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 2 });
       expect(await waiting()).toEqual(all.slice(0, -2));
+      // the people of a transaction are locked: after `holdMs` it begins no further statement and leaves the rest
+      Object.assign(fill.limits, { chunk: 100, slice: 1, holdMs: 0 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+      expect(await waiting()).toEqual(all.slice(0, -3));
       Object.assign(fill.limits, was, { chunk: 2 });
-      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 2 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 3 });
       expect(await waiting()).toEqual([]);
       expect(await night(['gaps'])).not.toHaveProperty('gapDaysFilled');
     } finally {

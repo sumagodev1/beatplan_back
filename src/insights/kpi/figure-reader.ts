@@ -112,6 +112,7 @@ const onPath = (ancestor: string, path: Prisma.Sql): Prisma.Sql => Prisma.sql`${
  */
 const byPath = (path: Prisma.Sql, kept: Prisma.Sql, history: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`(CASE WHEN ${path} IS NOT NULL THEN ${kept} ELSE ${history} END)`;
+
 /**
  * Every person's primary place in a tree on `day`, one row per person (`user_id`, `node_id`): the latest assignment, as
  * a lookup per person picks it (effective_from, then created_at). Read once for all people; looked up person by person,
@@ -258,7 +259,10 @@ export class FigureReader {
         const kept = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la
            WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
              AND la.node_id = ANY(${p}) AND cardinality(${p}) - array_position(${p}, la.node_id) <= ${l.maxDepth})`;
-        parts.push(byPath(p, kept, history));
+        // P11-C91: within the depth along the stored path OR by the structure history of the row's day, so a back-dated
+        // correction counts as for a live row and a move of today changes nothing; which rows belong to the asked node
+        // stays the stored path alone (above), and what may be opened stays today's rule
+        parts.push(byPath(p, Prisma.sql`(${kept} OR ${history})`, history));
       } else parts.push(history);
     }
     return andAll(parts);
@@ -642,7 +646,8 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
-          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`} AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
+          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`}
+          AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, r, last) : null;
     if (rel) {

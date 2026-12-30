@@ -434,6 +434,138 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     expect(own.items[0]).toMatchObject({ value: expected('1', 'root').completed_visits, closedValueAvailable: false });
   }, 180_000);
 
+  it("a depth in a closed week: by the stored path or by the structure of the row's day, never a hint of what lies below (P11-C91)", async () => {
+    // here South lies below North from 2027-01-03 (back-dated, after the closure), North below Zone 1
+    const lead = async (name: string, mobile: string, at: string, depth?: number) => {
+      await addFixViewer(h, f, {
+        name,
+        mobile,
+        places: [['ORG_REPORTING', at]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: FIX_MANAGER_KEYS, ...(depth ? { depth } : {}) }],
+      });
+      return (await webLogin(h, f.T.code, mobile, DEMO_PASSWORD)).headers;
+    };
+    const north1 = await lead('North lead 1', '9100000991', f.nodes.north, 1);
+    const north = await lead('North lead', '9100000992', f.nodes.north);
+    const root1 = (await webLogin(h, f.T.code, '9100000990', DEMO_PASSWORD)).headers;
+    const closedOf = async (who: string, as: Record<string, string>) => {
+      const items = await values(who, as);
+      return CODES.map((c) => one(items, c).value);
+    };
+    // the back-dated move: both managers of North see South's closed values; South is not on North's stored path, the
+    // structure of its days puts it one step below North
+    for (const as of [north1, north]) {
+      expect(await closedOf('south', as)).toEqual(CODES.map((c) => kept.south![c]));
+      expect(await closedOf('north', as)).toEqual(CODES.map((c) => kept.north![c]));
+    }
+    // an ordinary move of today changes nothing of the week: South back below Root from today (the fixture's today; the
+    // database's own day is before the fixture's week, so the move is written from FIX.today as the service would)
+    const southBefore = await values('south');
+    await below(f.nodes.south, f.nodes.root, FIX.today);
+    await facts();
+    expect(await values('south')).toEqual(southBefore);
+    for (const as of [north1, north]) {
+      expect(await closedOf('north', as)).toEqual(CODES.map((c) => kept.north![c]));
+      // what may be opened is today's rule: South is no longer theirs
+      const r = await h
+        .http()
+        .post('/api/v1/kpis/values')
+        .set(as)
+        .send({ period: { periodId: f.periods.week }, codes: CODES, subject: subjectOf(f, 'south') });
+      expect(r.status, JSON.stringify(r.body)).toBe(404);
+    }
+    // depth 1 never sees depth 2, and the answer is the same whether something lies there or not: a person whose closed
+    // row lies two steps below Root on the stored path and by the structure of the day
+    const askRoot = async (as: Record<string, string>) =>
+      ask<{ items: Value[]; hiddenPeople?: true }>(as, 'values', { codes: CODES, subject: subjectOf(f, 'root') });
+    const before = await askRoot(root1);
+    const adminBefore = await askRoot(admin);
+    const deep = await h.owner.user.create({
+      data: {
+        tenantId: f.tenantId,
+        employeeCode: 'KFX-DEEP',
+        name: 'Deep',
+        mobile: '9100000993',
+        status: 'ACTIVE',
+        createdAt: new Date('2026-01-01T06:00:00Z'),
+      },
+    });
+    await h.owner.kpiDailyFact.create({
+      data: {
+        tenantId: f.tenantId,
+        userId: deep.id,
+        date: new Date(`${FIX.from}T00:00:00Z`),
+        edition: 'CLOSED',
+        orgNodeId: f.nodes.south,
+        orgPath: [f.nodes.root, f.nodes.north, f.nodes.south],
+        completedVisits: 5,
+      },
+    });
+    const after = await askRoot(root1);
+    expect(after).toEqual(before);
+    expect(after).not.toHaveProperty('hiddenPeople');
+    expect(after.items.some((x) => 'hiddenPeople' in x)).toBe(false);
+    // the person counts for whoever sees that far
+    const adminAfter = await askRoot(admin);
+    expect(one(adminAfter.items, 'completed_visits').value).toBe(
+      (Number(one(adminBefore.items, 'completed_visits').value) + 5).toFixed(2),
+    );
+  }, 180_000);
+
+  it('the people of an area in a closed week go by the stored path, also where the structure history never had it (B9 nodesFirst LIVE only)', async () => {
+    // a node that stood below North when the week was closed and was corrected later so that it never did: its closed row
+    // keeps the path Root › North › Ghost, the structure history has no Ghost below North at any time. The shortcut of B9
+    // ("facts ever placed below the area", read from the history) would drop the row from North's people
+    const south = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: f.nodes.south } });
+    const ghost = await h.owner.hierarchyNode.create({
+      data: {
+        tenantId: f.tenantId,
+        treeKey: south.treeKey,
+        levelId: south.levelId,
+        parentId: f.nodes.root,
+        code: 'GHOST',
+        name: 'Ghost',
+        createdAt: new Date('2026-11-01T00:00:00Z'),
+      },
+    });
+    const worker = await h.owner.user.create({
+      data: {
+        tenantId: f.tenantId,
+        employeeCode: 'KFX-GHOST',
+        name: 'Ghost worker',
+        mobile: '9100000994',
+        status: 'ACTIVE',
+        createdAt: new Date('2026-01-01T06:00:00Z'),
+      },
+    });
+    await h.owner.kpiDailyFact.create({
+      data: {
+        tenantId: f.tenantId,
+        userId: worker.id,
+        date: new Date(`${FIX.from}T00:00:00Z`),
+        edition: 'CLOSED',
+        orgNodeId: ghost.id,
+        orgPath: [f.nodes.root, f.nodes.north, ghost.id],
+        completedVisits: 2,
+      },
+    });
+    const ever = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM hierarchy_closure_history
+       WHERE tree_key = 'ORG_REPORTING' AND ancestor_id = ${f.nodes.north}::uuid AND descendant_id = ${ghost.id}::uuid`;
+    expect(ever[0]!.n).toBe(0);
+    const people = (as: Record<string, string>) =>
+      ask<Parts>(as, 'breakdown', { by: 'PEOPLE', codes: ['completed_visits'], subject: subjectOf(f, 'north') });
+    // whoever sees everybody: the person is a row of North's closed week
+    const all = await people(admin);
+    expect(all.rows.map((r) => r.key.id)).toEqual(expect.arrayContaining([f.users.A, f.users.B, worker.id]));
+    // the North lead: the person is out of scope today, so hidden — and said so
+    const north = (await webLogin(h, f.T.code, '9100000992', DEMO_PASSWORD)).headers;
+    const lead = await people(north);
+    expect(lead.rows.map((r) => r.key.id)).toEqual(expect.arrayContaining([f.users.A, f.users.B]));
+    expect(lead.rows.map((r) => r.key.id)).not.toContain(worker.id);
+    expect(lead.hiddenPeople).toBe(true);
+  }, 120_000);
+
   it('a person moved back-dated after the closure: reports with live values and the figures have the same people and totals', async () => {
     const lines = async (code: string, columns: string[]) => {
       const r = await h
@@ -456,6 +588,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     // C came to South on Thursday …
     expect((await days()).map((x) => x.day!).sort()[0]).toBe('2027-01-07');
     const before = await report('south');
+    const closedBefore = closedOnly(await values('south'));
 
     // … and the correction says: before the week began
     const { tenantId } = f;
@@ -491,6 +624,6 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     expect(month.totals.cells.attendance_pct).toBe(figure!.value);
     // what the closure froze stays where it was, in the report as in the figures
     expect(await report('south')).toMatchObject({ rows: before.rows, totals: before.totals });
-    expect(closedOnly(await values('south'))).toEqual(kept.south);
+    expect(closedOnly(await values('south'))).toEqual(closedBefore);
   }, 180_000);
 });
