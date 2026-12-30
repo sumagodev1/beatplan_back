@@ -32,8 +32,8 @@ export class ReportDatasets {
     for (const x of [d, of]) {
       if (x?.subject !== 'RECORD') continue;
       // the type asks for the rule; a dataset of a pack is checked here when the server starts
-      const rule: unknown = x.open;
-      if (typeof rule !== 'function') throw new Error(`Report dataset ${x.key} does not say who may see its records`);
+      if (typeof (x as { open?: unknown }).open !== 'function')
+        throw new Error(`Report dataset ${x.key} does not say who may see its records`);
     }
     // the checks here and of a definition look at the dataset and the rows behind it, not deeper
     if (of?.groups) throw new Error(`Report dataset ${d.key} groups the groups of ${of.key}`);

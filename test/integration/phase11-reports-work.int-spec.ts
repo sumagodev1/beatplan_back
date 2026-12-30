@@ -458,7 +458,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       expect(await keys('exporter')).toEqual(await listed('admin'));
       const file = await reportFile(h, { tenantId: org.tenantId, userId: ids['viewer.exporter']! }, 'RPT-21', input, 4);
       const actionOf = new Map((await run('RPT-21', { columns: ['action'] })).rows.map((x) => [x.key, x.cells.action]));
-      const named = (list: string[]) => list.map((k) => `${String(actionOf.get(k))}`).sort();
+      const named = (list: string[]) => list.map((k) => JSON.stringify(actionOf.get(k) ?? null)).sort();
       expect(named(file.rows.map((x) => x.key))).toEqual(named(await listed('work')));
       expect(JSON.stringify(file.rows)).not.toContain('18.5204');
     });
