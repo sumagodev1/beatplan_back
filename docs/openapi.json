@@ -99347,6 +99347,7 @@
               "percent",
               "duration",
               "km",
+              "meters",
               "user",
               "node",
               "customer"
@@ -100000,6 +100001,23 @@
         ],
         "additionalProperties": false
       },
+      "BuilderMeters": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "over": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
       "BuilderCell": {
         "anyOf": [
           {
@@ -100044,6 +100062,9 @@
               "id",
               "name"
             ]
+          },
+          {
+            "$ref": "#/components/schemas/BuilderMeters"
           }
         ]
       },
@@ -100076,6 +100097,7 @@
                     "percent",
                     "duration",
                     "km",
+                    "meters",
                     "user",
                     "node",
                     "customer"
