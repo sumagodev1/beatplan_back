@@ -320,4 +320,16 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
       ...{ pending: 3, unplanned: 1, productive: 1 },
     });
   });
+
+  it('the cards of open work find an open visit of an older version', async () => {
+    const data = async (widgetKey: string) => {
+      const w = await h.owner.dashboardWidget.findFirstOrThrow({
+        where: { tenantId: o.tenantId, widgetKey, template: { key: 'EMPLOYEE' } },
+      });
+      const r = await h.http().post(`/api/v1/dashboards/widgets/${w.id}/data`).set(tina.headers).send({}).expect(200);
+      return r.body.data.data as Record<string, unknown>;
+    };
+    expect(await data('my_beat_today')).toMatchObject({ next: { visitId: v.oldOpen } });
+    expect(await data('my_pending_work')).toMatchObject({ visitsPending: 2 });
+  });
 });
