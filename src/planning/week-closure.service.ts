@@ -14,7 +14,7 @@ import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/pris
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { writeFactsSql } from '../insights/facts/facts-sql.js';
 import { FactsService } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
@@ -231,6 +231,9 @@ export class WeekClosureService implements OnModuleInit {
     const [lock] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT pg_try_advisory_xact_lock(hashtext(${`week.close:${periodId}`})) AS ok`;
     if (!lock?.ok) throw new AppError('CONFLICT', 'The week is being closed', { reason: 'IN_PROGRESS' });
+    // the period row from the start: a target write reads it FOR SHARE and so waits for the whole closure, never
+    // changing a target in force between the frozen snapshots (step 4) and the closed status (step 6)
+    await tx.$queryRaw`SELECT id FROM planning_periods WHERE id = ${periodId}::uuid FOR NO KEY UPDATE`;
     const existing = await tx.weekClosure.findFirst({ where: { periodId } });
     if (existing)
       throw new AppError('CONFLICT', 'The week is already closed', {
@@ -275,7 +278,10 @@ export class WeekClosureService implements OnModuleInit {
       where: { id: periodId },
       data: { status: 'CLOSED', closedAt: new Date(), closedBy: actorId },
     });
-    // 7. node targets keep their actual too (§2.7 P11-C61): the closed value of each node with a target
+    // 7. node targets keep their actual too (§2.7 P11-C61): the closed value of each node with a target. KPIs without a
+    //    closed value (tasks, attendance, GPS, claims) are read live: every open mark of the week is calculated in full
+    //    first, so a late change (a task closed just before) is never frozen with its old value (P11-B93)
+    await step('openMarks', () => this.facts.writeMarkedDays(tx, tenantId, today, from, to));
     const nodeSnapshots = await step('nodeSnapshots', () => this.freezeNodes(tx, tenantId, period));
     const [t] = await tx.$queryRaw<Record<string, unknown>[]>`
       SELECT COALESCE(sum(planned), 0) AS planned, COALESCE(sum(completed), 0) AS completed,
@@ -439,10 +445,7 @@ export class WeekClosureService implements OnModuleInit {
     const to = dateToDay(period.endDate);
     if (pairs.userIds.length)
       await tx.$executeRaw(writeFactsSql(await this.facts.context(tx, tenantId, today), pairs.userIds, pairs.days));
-    const path = (tree: string, node: Prisma.Sql, day: Prisma.Sql) => Prisma.sql`(
-      SELECT array_agg(h.ancestor_id ORDER BY h.depth DESC) FROM hierarchy_closure_history h
-       WHERE h.tree_key = ${tree} AND h.descendant_id = ${node}
-         AND h.valid_from <= ${day} AND (h.valid_to IS NULL OR h.valid_to > ${day}))`;
+    const path = pathOn;
     const day = FROZEN_DAY.filter((k) => k !== 'carry_forward_count');
     const days = await tx.$executeRaw`
       INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id, ${cols(day)},
