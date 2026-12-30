@@ -330,10 +330,13 @@ export class PeriodFactsService {
       -- one pass over the DONE visits per customer (the perf run: a sub-select per customer read them all again)
       dg AS (
         SELECT customer_id, max(planned_date) FILTER (WHERE planned_date < ${p.start}::date) AS last_before,
+               count(*) FILTER (WHERE planned_date >= ${p.start}::date) AS visits,
+               max(planned_date) FILTER (WHERE planned_date <= ${last}::date) AS last_visit,
                bool_or(planned_date >= ${p.start}::date) AS visited
           FROM dv GROUP BY customer_id),
       m AS (
-        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited,
+        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited, COALESCE(dg.visits, 0) AS visits,
+               dg.last_visit,
                EXISTS (SELECT 1 FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                          AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
                          AND (pl.workflow_version || ':' || pl.status) = ANY(${live}::text[])
@@ -366,6 +369,26 @@ export class PeriodFactsService {
        GROUP BY d.user_id, d.territory_node_id, po.node_id)`;
   }
 
+  /**
+   * The customers behind the coverage of these days, one row each (RPT-10): the same rule and the same inputs as the
+   * figure, also those that were kept when a week or month ended. `day` is the last counted day: person and territory are
+   * those of that day.
+   */
+  async customersSql(tx: Tx, tenantId: string, d: { from: IsoDay; to: IsoDay }, today: IsoDay): Promise<Prisma.Sql> {
+    const last = d.to < today ? d.to : today;
+    const [kept] = await tx.$queryRaw<PeriodRow[]>`
+      SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+        FROM planning_periods pp JOIN kpi_period_kept k ON k.period_id = pp.id
+       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.start_date = ${d.from}::date AND pp.end_date = ${d.to}::date
+       ORDER BY pp.kind LIMIT 1`;
+    const p = kept ?? { id: '', kind: 'RANGE', start: d.from, end: d.to };
+    const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', kept ? true : last < d.to ? false : 'HISTORY');
+    return Prisma.sql`(${cte}
+      SELECT d.id AS customer_id, d.user_id, d.territory_node_id, ${last}::date AS day, d.every, d.last_before,
+             d.visits, d.last_visit, d.visited, d.due
+        FROM d WHERE d.exists_in_period)`;
+  }
+
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */
   async writeBlock(
     tx: Tx,
@@ -386,6 +409,31 @@ export class PeriodFactsService {
     return tx.$executeRaw`
       ${cte}
       INSERT INTO kpi_period_facts (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
+        coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
+      SELECT ${tenantId}::uuid, ${p.id}::uuid, d.user_id, d.territory_node_id, 'LIVE', po.node_id,
+             ${COVERAGE_COUNTS}, clock_timestamp()
+        FROM d LEFT JOIN po ON po.user_id = d.user_id
+       GROUP BY d.user_id, d.territory_node_id, po.node_id`;
+  }
+
+  /**
+   * The LIVE rows of these people for one period, calculated and not written (the preview of an open week, B4b): the
+   * same statement as {@link writeBlock} into a table of the caller's (`into`, a temporary table with the columns of
+   * kpi_period_facts). Takes no lock: it changes no stored fact.
+   */
+  async blockInto(
+    tx: Tx,
+    tenantId: string,
+    p: PeriodRow,
+    last: IsoDay,
+    people: string[],
+    into: string,
+  ): Promise<number> {
+    if (!people.length) return 0;
+    const cte = await this.blockCte(tx, tenantId, p, last, people, false);
+    return tx.$executeRaw`
+      ${cte}
+      INSERT INTO ${Prisma.raw(into)} (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
         coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
       SELECT ${tenantId}::uuid, ${p.id}::uuid, d.user_id, d.territory_node_id, 'LIVE', po.node_id,
              ${COVERAGE_COUNTS}, clock_timestamp()

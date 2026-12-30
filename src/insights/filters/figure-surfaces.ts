@@ -4,7 +4,7 @@ import type { FILTER_FOR, FilterKind } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { derive, kpiAccess, type Viewer } from '../kpi/catalogue.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
-import { refuseReport, reportSets } from '../reports/report-access.js';
+import { pickersOf, refuseReport, reportSets } from '../reports/report-access.js';
 import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 
@@ -73,7 +73,7 @@ async function reportOf(c: SurfaceContext, key: string | undefined) {
   return r;
 }
 async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
-  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer, 'VIEW');
   if (refusal) throw refuseReport(refusal);
   return sets;
 }
@@ -81,5 +81,5 @@ async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise
 /** B5 adds DASHBOARD, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
-  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
+  REPORT: { kinds: async (c, key) => pickersOf((await reportOf(c, key)).def, c.viewer), sets: reportSetsOf },
 };

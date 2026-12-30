@@ -13,7 +13,7 @@ import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
-import { kpiParts, kpiTotal } from '../report-kpi.js';
+import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
 const COMPLIANCE = 'tracking_compliance_pct';
@@ -199,7 +199,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
       { key: '__why', of: 'compliance' },
       ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
     ],
-    kpis: { compliance: COMPLIANCE },
+    kpis: { compliance: { code: COMPLIANCE } },
     filterColumns: { below: 'compliance' },
     filters: ['below', 'reason'],
     figures: true,
@@ -211,16 +211,9 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset =
       const daily = dailyFacts(run, all, { raw: ['tracking_rule'] });
       const f = (m: string) => Prisma.raw(`f."${factColumn(all, m)}"`);
       const why = (m: string) => Prisma.raw(`f."${factColumn(all, m)}__r"`);
-      // the version in force on the day decides, as the figure of that day alone has it; the newest part first
+      // the version in force on the day decides, as the figure of that day alone has it
       const byDay = (of: (x: KpiFormula) => Prisma.Sql, none: Prisma.Sql) =>
-        parts.length
-          ? Prisma.sql`CASE ${Prisma.join(
-              [...parts]
-                .reverse()
-                .map((p) => Prisma.sql`WHEN f.date >= ${p.from}::date THEN ${p.formula ? of(p.formula) : none}`),
-              ' ',
-            )} END`
-          : none;
+        byPart(parts, Prisma.sql`f.date`, of, none);
       const value = byDay((x) => formulaSql(x, f)?.value ?? Prisma.sql`NULL::numeric`, Prisma.sql`NULL::numeric`);
       const lost = byDay((x) => worstOf(ownMeasures(x).map(why)), Prisma.sql`NULL::text`);
       const totals = sums.map((m, i) => Prisma.sql`, ${f(m)} AS ${Prisma.raw(`"__t${i}"`)}`);

@@ -4,6 +4,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
+import type { KpiFormula } from '../kpi/catalogue.js';
 import type { Filters } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
@@ -34,8 +35,11 @@ export type ColumnDef = {
   off?: boolean;
   /** The value is this KPI, calculated by FiguresService and by nothing else */
   kpi?: string;
-  /** LABEL, LABELS: master list of the organization with the texts, or the texts themselves */
+  /** LABEL, LABELS: master list or states of a workflow of the organization with the texts, and codes with their own */
   list?: string;
+  workflow?: string;
+  /** Codes with texts that another module knows, by the name it registered them with (`ReportDatasets.registerTexts`) */
+  texts?: string;
   values?: CodedLabels;
 };
 export type FilterDef = {
@@ -43,9 +47,13 @@ export type FilterDef = {
   labels: Labels;
   term?: string;
   kind: 'SELECT' | 'NUMBER' | 'BOOLEAN';
-  /** SELECT: codes of a master list of the organization, or fixed codes with their texts */
+  /** SELECT: codes of a master list or of the states of a workflow of the organization, and fixed codes with their texts */
   list?: string;
+  workflow?: string;
+  texts?: string;
   values?: CodedLabels;
+  /** SELECT: only one choice at a time */
+  single?: true;
   min?: number;
   max?: number;
 };
@@ -56,6 +64,8 @@ export type ChartDef = {
   /** Columns that are added up per point; `count` = number of rows */
   series: string[];
 };
+/** The rows behind a row (`groupKey`): the same report with another dataset and other columns. */
+export type DetailDef = Pick<ReportDef, 'dataset' | 'columns' | 'defaultColumns' | 'defaultSort'>;
 /** A row of `report_definitions`. */
 export type ReportDef = {
   code: string;
@@ -65,6 +75,8 @@ export type ReportDef = {
   group: { key: string; labels: Labels };
   module: string;
   viewKeys: string[];
+  /** Keys that a file needs besides `report.export.run`; the scope of each of them narrows the file */
+  exportKeys: string[];
   dataset: string;
   columns: ColumnDef[];
   defaultColumns: string[];
@@ -73,6 +85,7 @@ export type ReportDef = {
   pickers: FilterKind[];
   tiles: string[];
   chart: ChartDef | null;
+  detail: DetailDef | null;
   defaultPeriod: Preset;
   maxDays: number;
   settings: Record<string, unknown>;
@@ -91,10 +104,17 @@ export type ReportRun = {
   /** Edition of the daily facts for the rows */
   edition: 'LIVE' | 'CLOSED';
   filters: Filters;
+  /** Common filters that no figure has: the rows of one customer, or of one beat */
+  customerId: string | null;
+  beatId: string | null;
   own: FilterValues;
+  /** Key of the row whose rows are asked for (`DetailDef`) */
+  group: string | null;
   includeInactive: boolean;
   /** The caller's openings of the report's rows: one of them is enough, each with all its keys */
   open: Visible[];
+  /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
+  fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
   columnOpen: ReadonlyMap<string, Visible>;
   /** Columns of the answer, in its order, only those the caller may see */
@@ -115,11 +135,17 @@ export type ReportRun = {
   inside?: (f: FactPlace) => Prisma.Sql;
 };
 export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql>;
+/** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
+export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 
 /** A row as the reader gives it: raw values by column key. */
 export type RawRow = {
   key: string;
   userId: string | null;
+  /** The cell of a CUSTOMER column */
+  customer: { id: string; code: string | null; name: string } | null;
+  /** A shown figure of a closed week is another one today (§2.7) */
+  changed: boolean;
   day: IsoDay;
   /** The day whose place of the person is shown, when it is not `day` (`__at` of the source) */
   placeDay?: IsoDay;
@@ -127,6 +153,9 @@ export type RawRow = {
   reasons: Record<string, string>;
 };
 
+/** What decides whether the source calculates a KPI itself */
+export type AskedKpis = { beatId: string | null; closed: boolean; own: Readonly<Record<string, unknown>> };
+type SqlKpis = Readonly<Record<string, SqlKpi>>;
 /** A further column of `source`; `of`: it says something about this column, so it is closed together with it */
 export type Extra = string | { key: string; of: string };
 
@@ -136,8 +165,52 @@ export type Extra = string | { key: string; of: string };
  * period and the own filters of the report, and NOTHING about who may see a row: that is the frame's, for every report.
  * Every table that is read for a period also gets `among`, so that a small team does not wait for the whole organization.
  */
-export type ReportDataset = {
+export type ReportDataset = DatasetBase & (PeopleRows | RecordRows);
+/**
+ * PERSON: work of `user_id` on `day`. CUSTOMER: the customer in the column of that type; `user_id` is the person it was
+ * assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is decided by the
+ * customer, not by the person.
+ */
+type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined; applies?: undefined };
+/**
+ * Rows that belong to no person of the hierarchy (the audit list): the frame checks nobody, so the dataset has to say
+ * which rows `s` the caller may see; `source` delivers no `user_id`. Such a report can have no location data and no column with keys of its own: both
+ * are decided by the person of a row.
+ */
+type RecordRows = {
+  subject: 'RECORD';
+  /** From `run.open`, which also holds the narrower scope of an export */
+  open(run: ReportRun): Prisma.Sql;
+  /** Columns that are searched */
+  search: readonly string[];
+  /**
+   * Common filters that `source` applies itself; a definition can offer no others, the frame applies none here. Never the
+   * customer: that one is applied by the frame, to the column with the customer of a row.
+   */
+  applies?: readonly Exclude<FilterKind, 'CUSTOMER'>[];
+  // these belong to the figures and days of a person, or to the frame's rule for customers: nobody would read them here
+  gap?: undefined;
+  missing?: undefined;
+  after?: undefined;
+  reasons?: undefined;
+  presence?: undefined;
+  frozen?: undefined;
+  closedRows?: undefined;
+  customer?: undefined;
+};
+type DatasetBase = {
   key: string;
+  /**
+   * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
+   * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).
+   */
+  groups?: { of: ReportDataset & { groups?: undefined }; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
+  /** Column (type CUSTOMER) with the customer of a row; `source` delivers the id. Name and code are also searched. */
+  customer?: string;
+  /** Columns that follow the order of the report, before the key of the row */
+  then?: readonly string[];
+  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
+  once?: true;
   /** Columns that `source` delivers */
   columns: readonly string[];
   /**
@@ -155,23 +228,37 @@ export type ReportDataset = {
   lateColumns?: readonly string[];
   /** Further columns of `source` that only `late` and `daysOf` read; they never reach an answer */
   extra?: readonly Extra[] | ((run: ReportRun) => readonly Extra[]);
-  /** Columns that are a KPI written as SQL (`formulaSql`): column → code. Who may see them comes from `withKpis` */
-  kpis?: Readonly<Record<string, string>>;
+  /** Columns that are a KPI written as SQL (`formulaSql`): column → KPI. Who may see them comes from `withKpis` */
+  kpis?: SqlKpis | ((asked: AskedKpis) => SqlKpis);
   /** Own filters that ask for the value of a column: only for whoever may see that column */
   filterColumns?: Readonly<Record<string, string>>;
-  /** Columns of measures that the closure froze: a closed week has them although its live facts are not complete */
+  /**
+   * Columns of measures that the closure froze: a closed week has them although its live facts are not complete. `source`
+   * then also delivers the value of today as `<key>__l` (§2.7)
+   */
   frozen?: readonly string[];
+  /**
+   * Single rows can be a closed week although the period is not: `<key>__l` is then always there, and the totals of the
+   * period are those of today, as its figures are
+   */
+  closedRows?(run: ReportRun): boolean;
   /** 'SOURCE': the source applies `run.inside` to every fact itself */
   within?: 'SOURCE';
   /** Condition on the value of a column as the caller sees it (a value that is closed to them matches nothing) */
   after?(run: ReportRun): { column: string; where: (value: Prisma.Sql) => Prisma.Sql } | null;
   /** Why the figures of the whole period are not complete: their totals are then empty with this reason (§2.6) */
   gap?(run: ReportRun): string | null;
+  /**
+   * With a gap: `user_id` and `day` of the rows that are missing because of it. Left out: rows are made from the figures
+   * of single days, so with a gap they can always be missing
+   */
+  missing?(run: ReportRun): Prisma.Sql;
   /** Own filters it understands */
   filters: readonly string[];
   /** Rows that come from the daily facts: open changes are calculated first and `asOf` is that of the figures */
   figures?: boolean;
-  source(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
+  /** Left out only with `groups` */
+  source?(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
   /** Days that the KPI columns of a row cover; left out: its own day */
   daysOf?(run: ReportRun, row: RawRow): { from: IsoDay; to: IsoDay };
   /** Total of a column that is not a sum; `r(name)` is a column of `source`, empty in rows that are not shown */

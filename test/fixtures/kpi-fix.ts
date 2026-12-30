@@ -904,7 +904,8 @@ export async function addKpiFixB3c(h: Harness, f: KpiFix) {
   await att(A, '2027-01-05', 'LATE', ['09:40', '18:00'], { late: 40 });
   await att(A, '2027-01-06', 'HALF_DAY', ['09:00', '13:00']);
   await att(A, '2027-01-07', 'ABSENT', null);
-  await att(A, '2027-01-08', 'PRESENT', ['10:00', '12:00']);
+  // worked on the holiday: the app keeps HOLIDAY beside the status of the check-in
+  await att(A, '2027-01-08', 'PRESENT', ['10:00', '12:00'], { also: ['HOLIDAY'] });
   await att(A, '2027-01-09', 'PRESENT', ['08:30', '18:30']);
   // B: present, full leave, half-day leave worked (afternoon), present, half-day leave without check-in
   await att(B, '2027-01-04', 'PRESENT', ['09:00', '17:00']);

@@ -894,6 +894,22 @@ export const TargetAchievement = z
     actual: z.number().nullable(),
     gap: z.number().nullable(),
     achievementPct: z.number().nullable(),
+    /**
+     * (Phase 11, §2.8 / §2.8b) Why actual, gap or achievement are missing: NOT_OPEN (P11-C81) = the caller sees the
+     * target, but not the figures of its KPI (a key, a module, or the scope of a key on the subject is missing); SCOPE =
+     * only people outside the caller's scope had a value; PARTIAL = actual and target have values, but the actual is only
+     * a part of the target's people (a depth, or hidden people); RETENTION / BUILDING / NO_BASE as in the figures.
+     */
+    reason: z.enum(['NO_BASE', 'RETENTION', 'BUILDING', 'SCOPE', 'PARTIAL', 'NOT_OPEN']).optional(),
+    /** Only GPS measures: people the caller can't see are left out of the actual */
+    hiddenPeople: z.literal(true).optional(),
+    /** A closed week whose frozen node actual the caller may not read: the live actual within the caller's scope */
+    closedValueAvailable: z.literal(false).optional(),
+    /**
+     * (Phase 11, P11-B98) Why `planned` is empty: NO_BASE = the type has no planned KPI of its own and the period covers
+     * part of a month with a monthly commitment; a monthly commitment is never split into weeks
+     */
+    plannedReason: z.enum(['NO_BASE']).optional(),
   })
   .meta({ id: 'TargetAchievement' });
 
@@ -1573,6 +1589,8 @@ export const WeekClosuresQuery = z.object({
 const WeekFigures = z.object({
   employees: z.number().int(),
   planned: z.number().int(),
+  /** Phase 11 §2.9: planned visits of the days up to today (all of them for a past or closed week), the base of adherence */
+  plannedToDate: z.number().int(),
   completed: z.number().int(),
   missed: z.number().int(),
   pending: z.number().int(),

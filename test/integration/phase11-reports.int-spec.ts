@@ -1,14 +1,10 @@
 import { vi } from 'vitest';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
-import { ReportRunRequest } from '../../src/contracts/insights.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { ExportAccessService } from '../../src/insights/exports/export-access.js';
-import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
-import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
-import { ReportsService } from '../../src/insights/reports/reports.service.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { ReportReader } from '../../src/insights/reports/report-reader.js';
+import { type PreparedRun, ReportsService } from '../../src/insights/reports/reports.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -20,6 +16,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Coded = { code: string; label: string };
 type Cell =
@@ -85,8 +82,18 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
         mobile: '9000007803',
         places: [['ORG_REPORTING', org.n.RX1!]],
         grants: [
-          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view'] },
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view', 'report.export.run'] },
           { scope: sub, keys: ['gps.timeline.view'] },
+        ],
+      },
+      // sees the whole organization on the screen, but may take only the own team out of the system
+      exporter: {
+        name: 'Viewer exporter',
+        mobile: '9000007807',
+        places: [['ORG_REPORTING', org.n.RX1!]],
+        grants: [
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view'] },
+          { scope: sub, keys: ['report.export.run'] },
         ],
       },
       bare: {
@@ -696,46 +703,52 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   // ───────────────────────────── the frame for later modules ─────────────────────────────
 
-  /** What the export of B7b does: prepare, then rows by batch, in the state and rights of one request. */
   const file = async (who: string, code: string, input: object, limit: number) => {
     const userId =
       who === 'admin' ? (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id : ids[who]!;
-    const reports = h.app.get(ReportsService);
-    const access = h.app.get(ExportAccessService);
-    return h.app.get(PrismaService).withTenant(org.tenantId, async (tx) => {
-      const v = await access.viewer(tx, org.tenantId, userId);
-      if ('code' in v) throw new Error(v.code);
-      return access.as(v, async () => {
-        const c = await h.app.get(FiguresService).context(tx, v.auth, v.authz, v.modules, new Date());
-        const prepared = await reports.prepare(tx, c, code, ReportRunRequest.parse(input));
-        const rows: Run['rows'] = [];
-        let after: ReportCursor | null = null;
-        let batches = 0;
-        do {
-          const b: Awaited<ReturnType<ReportsService['batch']>> = await reports.batch(tx, prepared, { after, limit });
-          rows.push(...(b.rows as Run['rows']));
-          after = b.next;
-          batches++;
-        } while (after);
-        return { rows, batches };
-      });
-    });
+    const out = await reportFile(h, { tenantId: org.tenantId, userId }, code, input, limit);
+    return { ...out, rows: out.rows as Run['rows'] };
   };
 
   it('a file gets the rows of the screen, in its order, batch by batch', async () => {
     const columns = ['day', 'person', 'status', 'first_at', 'distance', 'no_visits'];
-    for (const sort of [
-      { key: 'day', dir: 'ASC' },
-      { key: 'first_at', dir: 'DESC' },
-      { key: 'status', dir: 'ASC' },
-      { key: 'distance', dir: 'DESC' },
-    ]) {
-      const body = { columns, sort, filters: { period: BOTH, nodeId: org.n.RX } };
-      const screen = [...(await run('RPT-05', body)).rows, ...(await run('RPT-05', { ...body, page: 2 })).rows];
-      const out = await file('admin', 'RPT-05', body, 7);
-      expect(out.batches).toBeGreaterThan(3);
-      expect(out.rows, JSON.stringify(sort)).toEqual(screen);
+    const byDay = { key: 'day', dir: 'ASC' };
+    for (const [period, sort, shown] of [
+      [BOTH, byDay, byDay],
+      [BOTH, { key: 'day', dir: 'DESC' }, { key: 'day', dir: 'DESC' }],
+      // read in parts, a file has the order of the report when another one than by day is asked for
+      [BOTH, { key: 'distance', dir: 'DESC' }, byDay],
+      [WEEK, { key: 'first_at', dir: 'DESC' }, { key: 'first_at', dir: 'DESC' }],
+      [WEEK, { key: 'status', dir: 'ASC' }, { key: 'status', dir: 'ASC' }],
+      [WEEK, { key: 'distance', dir: 'DESC' }, { key: 'distance', dir: 'DESC' }],
+    ] as const) {
+      const body = { columns, filters: { period, nodeId: org.n.RX } };
+      const first = await run('RPT-05', { ...body, sort: shown });
+      const screen = [...first.rows, ...(await run('RPT-05', { ...body, sort: shown, page: 2 })).rows];
+      const out = await file('admin', 'RPT-05', { ...body, sort }, 7);
+      const name = JSON.stringify([period, sort]);
+      expect(out.batches, name).toBeGreaterThan(3);
+      expect([out.parts.length > 1, out.reordered], name).toEqual([
+        period === BOTH,
+        sort.key !== 'day' && period === BOTH,
+      ]);
+      expect(out.rows, name).toEqual(screen);
     }
+  });
+
+  it('the totals of a file are those of the screen, whatever its order', async () => {
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
+      for (const period of [WEEK, BOTH]) {
+        const body = { filters: { period, nodeId: org.n.RX } };
+        const screen = await run(code, body);
+        const { totals, rows } = await file('admin', code, body, 50);
+        const name = `${code} ${JSON.stringify(period)}`;
+        expect({ cells: totals.cells, reasons: totals.reasons }, name).toEqual({
+          cells: screen.totals.cells,
+          reasons: screen.totals.reasons,
+        });
+        expect([totals.count, rows.length], name).toEqual([screen.pagination.total, screen.pagination.total]);
+      }
   });
 
   it('the rights of the file are those of the screen', async () => {
@@ -745,6 +758,28 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     };
     expect((await file('narrow', 'RPT-05', body, 2)).rows).toEqual((await run('RPT-05', body, 'narrow')).rows);
     await expect(file('auditor', 'RPT-06', {}, 2)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('a file holds no more than the scope of the export, whatever the screen shows', async () => {
+    const body = { filters: { period: WEEK } };
+    const screen = await run('RPT-01', body, 'exporter');
+    const own = screen.rows.filter((x) => /^P[12]@/.test(word(x.cells.person)));
+    const out = await file('exporter', 'RPT-01', body, 2);
+    expect([screen.rows.length, own.length, out.narrower]).toEqual([9, 8, true]);
+    const scope = async (who: string) => (await get(who, '/reports/RPT-01')).body.data.exportNarrower as unknown;
+    expect([await scope('exporter'), await scope('narrow'), await scope('lead')]).toEqual([true, false, undefined]);
+    expect(out.rows).toEqual(own);
+    // 2300 on the screen without the 540 of P3
+    expect([screen.totals.cells.worked, out.totals.cells.worked, out.totals.count]).toEqual(['2300', '1760', 8]);
+    // a filter outside of it is unknown to the file
+    const other = { filters: { period: WEEK, nodeId: org.n.RX2 } };
+    expect((await run('RPT-01', other, 'exporter')).rows).toHaveLength(1);
+    await expect(file('exporter', 'RPT-01', other, 2)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(file('lead', 'RPT-01', body, 2)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      details: { missing: ['report.export.run'] },
+    });
+    expect(() => h.app.get(ReportsService).file({ purpose: 'VIEW' } as PreparedRun)).toThrow(/not prepared for a file/);
   });
 
   it('a report on own records of an organization needs a dataset and a definition, nothing else (§4.3)', async () => {

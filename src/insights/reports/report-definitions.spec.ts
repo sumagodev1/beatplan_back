@@ -1,0 +1,60 @@
+import { logger } from '../../common/logging/logger.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import { ReportDatasets } from './report-datasets.js';
+import { ReportDefinitions } from './report-definitions.js';
+import type { Labels, ReportDef } from './report-types.js';
+
+describe('ReportDefinitions', () => {
+  it('leaves a report out whose definition does not fit its dataset, and names it once in the log', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      const row = (code: string) => ({
+        code,
+        dataset: 'nobody.has.this',
+        defaultSort: { key: 'day', dir: 'ASC' },
+        columns: [],
+        filters: [],
+      });
+      const tx = {
+        reportDefinition: { findMany: () => Promise.resolve([row('RPT-98'), row('RPT-99')]) },
+        reportSetting: { findMany: () => Promise.resolve([]) },
+      } as unknown as Tx;
+      const d = new ReportDefinitions(new ReportDatasets());
+      expect(await d.load(tx)).toEqual([]);
+      expect(await d.load(tx)).toEqual([]);
+      expect(warn.mock.calls.map(([x]) => (x as { report: string }).report)).toEqual(['RPT-98', 'RPT-99']);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('takes the texts of codes from the module that registered them; without one the report is left out', async () => {
+    const datasets = new ReportDatasets();
+    datasets.register({ key: 'x', columns: ['type'], filters: [], source: () => Prisma.sql`SELECT 1` });
+    const def = {
+      dataset: 'x',
+      columns: [{ key: 'type', labels: { en: 'Type' }, type: 'LABEL', texts: 'kinds' }],
+      filters: [],
+    } as unknown as ReportDef;
+    expect(datasets.complete(def)).toBe(false);
+
+    datasets.registerTexts('kinds', () =>
+      Promise.resolve(
+        new Map<string, Partial<Labels>>([
+          ['b', { en: 'Bee', hi: 'बी' }],
+          ['a', { en: 'Ay' }],
+          ['c', {}],
+        ]),
+      ),
+    );
+    expect(datasets.complete(def)).toBe(true);
+    const texts = await new ReportDefinitions(datasets).texts({} as Tx, 'hi', [def]);
+    expect([...texts.values(def.columns[0]!)]).toEqual([
+      ['b', 'बी'],
+      ['a', 'Ay'],
+      ['c', 'c'],
+    ]);
+    expect(() => datasets.registerTexts('kinds', () => Promise.resolve(new Map()))).toThrow(/twice/);
+  });
+});

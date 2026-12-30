@@ -12,6 +12,7 @@ import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { ReportAccess } from '../reports/report-access.js';
 import { ReportDefinitions } from '../reports/report-definitions.js';
 import { FIGURE_SURFACES, type SurfaceContext } from './figure-surfaces.js';
 
@@ -33,6 +34,7 @@ export class FilterOptionsService {
     private readonly access: FigureAccess,
     private readonly definitions: KpiDefinitionsService,
     private readonly reports: ReportDefinitions,
+    private readonly reportAccess: ReportAccess,
   ) {}
 
   async options(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, q: Query): Promise<Answer> {
@@ -143,11 +145,20 @@ export class FilterOptionsService {
            ${ids || q.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}
            AND ${wanted(Prisma.sql`u.id`, [Prisma.sql`u.full_name`, Prisma.sql`u.employee_code`])}
          ORDER BY u.full_name, u.id ${page}`;
+    if (q.kind === 'BEAT')
+      return tx.$queryRaw<Option[]>`
+        SELECT b.id::text AS id, b.code, b.name, NOT b.active AS inactive,
+               (SELECT n.name FROM hierarchy_nodes n WHERE n.id = b.territory_node_id AND ${nodeOpen(TERRITORY_TREE, 'n')}) AS path
+          FROM beats b
+         WHERE ${any((v) => this.reportAccess.beat(v, 'b', today))}
+           ${ids || q.includeInactive ? Prisma.empty : Prisma.sql`AND b.active`}
+           AND ${wanted(Prisma.sql`b.id`, [Prisma.sql`b.name`, Prisma.sql`b.code`])}
+         ORDER BY b.name, b.id ${page}`;
     return tx.$queryRaw<Option[]>`
       SELECT c.id::text AS id, c.code, c.name, NOT ${customerActiveSql(Prisma.sql`c`)} AS inactive,
              (SELECT n.name FROM hierarchy_nodes n WHERE n.id = c.territory_node_id AND ${nodeOpen(TERRITORY_TREE, 'n')}) AS path
         FROM customers c
-       WHERE c.deleted_at IS NULL AND ${any((v) => this.access.scope.customerSql(v, 'c'))}
+       WHERE ${any((v) => this.reportAccess.choice(v, 'c'))}
          ${ids || q.includeInactive ? Prisma.empty : Prisma.sql`AND ${customerActiveSql(Prisma.sql`c`)}`}
          AND ${wanted(Prisma.sql`c.id`, [Prisma.sql`c.name`, Prisma.sql`c.code`])}
        ORDER BY c.name, c.id ${page}`;

@@ -5,7 +5,7 @@ import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { type FieldIssue, invalid } from '../../common/errors/app-error.js';
 import type { KpiBreakdown, KpiBreakdownRequest } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
+import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
@@ -240,6 +240,8 @@ export class KpiBreakdownService {
     );
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
+    // a closed week: also every child on the path the week was closed with, where the structure was corrected since (§2.7)
+    const kept = ids ? [] : await this.closedChildren(tx, p, treeKey, under);
     // under a node: its rows of depth 1. At the top: the node existed and nothing was above it, which can only begin on
     // the first day, when the node begins, or when a row above it ends
     const first = under
@@ -267,12 +269,36 @@ export class KpiBreakdownService {
         SELECT n.id::text AS id, n.code, n.name, n.deleted_at IS NOT NULL AS inactive, (${first})::text AS first
           FROM hierarchy_nodes n
          WHERE n.tree_key = ${treeKey}
-           AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : Prisma.sql`n.id IN (${candidates}) AND ${open}`}
+           AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : Prisma.sql`(n.id IN (${candidates}) OR n.id = ANY(${kept}::uuid[])) AND ${open}`}
            ${all ? Prisma.empty : Prisma.sql`AND n.deleted_at IS NULL`}
            ${like ? Prisma.sql`AND (n.name ILIKE ${like} OR n.code ILIKE ${like})` : Prisma.empty}
         OFFSET 0) x
-       ${ids ? Prisma.empty : Prisma.sql`WHERE x.first IS NOT NULL`}
-       ORDER BY x.name, x.id`;
+       ${ids ? Prisma.empty : Prisma.sql`WHERE x.first IS NOT NULL OR x.id = ANY(${kept}::text[])`}
+       ORDER BY x.name, x.id`.then((list) =>
+      list.map((r) => (r.first === null && kept.includes(r.id) ? { ...r, first: from } : r)),
+    );
+  }
+
+  /** Children of `under` (null = top nodes) on the stored paths of the CLOSED rows that this answer reads (§2.7). */
+  private async closedChildren(tx: Tx, p: FigurePlan, treeKey: string, under: string | null): Promise<string[]> {
+    const ranges = this.mainRanges(p)
+      .map((x) => x.range)
+      .filter((r) => r.edition === 'CLOSED');
+    if (!ranges.length) return [];
+    const parts = ranges.flatMap((r) => {
+      const of = (path: Prisma.Sql) =>
+        under ? Prisma.sql`${path}[array_position(${path}, ${under}::uuid) + 1]` : Prisma.sql`${path}[1]`;
+      const daily = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_path` : Prisma.sql`f.org_path`;
+      return [
+        Prisma.sql`SELECT ${of(daily)} AS id FROM kpi_daily_facts f
+           WHERE f.edition = 'CLOSED' AND f.date BETWEEN ${r.from}::date AND ${r.to}::date`,
+        Prisma.sql`SELECT ${of(daily)} AS id FROM kpi_period_facts f JOIN planning_periods pp ON pp.id = f.period_id
+           WHERE f.edition = 'CLOSED' AND pp.start_date = ${r.from}::date AND pp.end_date = ${r.to}::date`,
+      ];
+    });
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT x.id::text AS id FROM (${Prisma.join(parts, ' UNION ALL ')}) x WHERE x.id IS NOT NULL`;
+    return rows.map((r) => r.id);
   }
 
   // ───────────────────────────── work of people ─────────────────────────────
