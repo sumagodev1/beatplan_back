@@ -169,7 +169,11 @@ export class FigureCards {
       );
       return data;
     };
-    if (chosen) return ask(chosen);
+    if (chosen) {
+      const n = await this.prisma.withTenant(c.auth.tenantId, (tx) => this.access.node(tx, chosen));
+      if (n?.treeKey !== q.tree) throw new AppError('NOT_FOUND', 'Not found');
+      return ask(chosen);
+    }
     const top = await this.onlyTop(c, q.tree);
     if (top)
       try {

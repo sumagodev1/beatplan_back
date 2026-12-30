@@ -90,12 +90,12 @@ BEGIN
         (gen_random_uuid(), t, d, 'org_counts', NULL, '{"counts":["EMPLOYEES_ACTIVE","EMPLOYEES_INACTIVE","TEAMS","TERRITORIES","CUSTOMERS","BEATS"]}'::jsonb, 10, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'attendance_today', NULL, '{"length":10}'::jsonb, 20, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'team_live', NULL, '{"depth":2}'::jsonb, 30, 'M', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', '{"en":"Visits","hi":"विज़िट","mr":"भेटी"}'::jsonb, '{"codes":["planned_visits","completed_visits","pending_visits","missed_visits","carry_forward_count"],"period":null}'::jsonb, 40, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', '{"en":"Visits","hi":"विज़िट","mr":"भेटी"}'::jsonb, '{"codes":["planned_visits","completed_visits","pending_visits","missed_visits","carry_forward_count"],"period":null,"targetType":null}'::jsonb, 40, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'visit_trend', NULL, '{"bucket":"DAY","period":null}'::jsonb, 50, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'coverage', NULL, '{"period":null}'::jsonb, 60, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'target_achievement', NULL, '{"types":[],"periodKind":"MONTH"}'::jsonb, 70, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'node_comparison', '{"en":"Team performance","hi":"टीम का प्रदर्शन","mr":"टीमची कामगिरी"}'::jsonb, '{"tree":"ORG_REPORTING","codes":["visit_adherence_pct","completed_visits","missed_visits"],"period":null}'::jsonb, 80, 'L', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', '{"en":"Business","hi":"व्यवसाय","mr":"व्यवसाय"}'::jsonb, '{"codes":["collection_value","sales_value","new_customers"],"period":null}'::jsonb, 90, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', '{"en":"Business","hi":"व्यवसाय","mr":"व्यवसाय"}'::jsonb, '{"codes":["collection_value","sales_value","new_customers"],"period":null,"targetType":null}'::jsonb, 90, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'tasks_open', NULL, '{}'::jsonb, 100, 'S', 'BOTH'),
         (gen_random_uuid(), t, d, 'approvals_waiting', NULL, '{}'::jsonb, 110, 'S', 'BOTH'),
         (gen_random_uuid(), t, d, 'open_issues', NULL, '{}'::jsonb, 120, 'S', 'BOTH'),
@@ -107,7 +107,7 @@ BEGIN
     IF FOUND THEN
       INSERT INTO dashboard_widgets (id, tenant_id, template_id, widget_key, labels, config, sort_order, size, surface) VALUES
         (gen_random_uuid(), t, d, 'target_achievement', NULL, '{"types":[],"periodKind":"MONTH"}'::jsonb, 10, 'L', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["target_achievement_pct","gap","coverage_pct","productive_visit_pct","sales_value","collection_value"],"period":null}'::jsonb, 20, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["target_achievement_pct","gap","coverage_pct","productive_visit_pct","sales_value","collection_value"],"period":null,"targetType":null}'::jsonb, 20, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'node_comparison', '{"en":"Territories","hi":"क्षेत्र","mr":"प्रदेश"}'::jsonb, '{"tree":"TERRITORY","codes":["visit_adherence_pct","completed_visits","missed_visits"],"period":null}'::jsonb, 30, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'target_trend', NULL, '{"type":null,"months":6}'::jsonb, 40, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'attendance_today', NULL, '{"length":10}'::jsonb, 50, 'M', 'BOTH'),
@@ -126,7 +126,7 @@ BEGIN
         (gen_random_uuid(), t, d, 'coverage', NULL, '{"period":null}'::jsonb, 30, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'attendance_today', NULL, '{"length":10}'::jsonb, 40, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'exceptions_open', NULL, '{"kinds":["MISSED","PENDING","ABSENCE","PRESENT_NO_VISIT","PLANNED_MOVE"]}'::jsonb, 50, 'M', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["visit_adherence_pct","productive_visit_pct","missed_visits","carry_forward_count"],"period":null}'::jsonb, 60, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["visit_adherence_pct","productive_visit_pct","missed_visits","carry_forward_count"],"period":null,"targetType":null}'::jsonb, 60, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'ranking', NULL, '{"code":"visit_adherence_pct","direction":"FIRST","length":10,"minBase":5,"period":null}'::jsonb, 70, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'approvals_waiting', NULL, '{}'::jsonb, 80, 'S', 'BOTH');
     END IF;
@@ -136,7 +136,7 @@ BEGIN
     IF FOUND THEN
       INSERT INTO dashboard_widgets (id, tenant_id, template_id, widget_key, labels, config, sort_order, size, surface) VALUES
         (gen_random_uuid(), t, d, 'visits_today', NULL, '{}'::jsonb, 10, 'M', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["visit_adherence_pct"],"period":null}'::jsonb, 20, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["visit_adherence_pct"],"period":null,"targetType":null}'::jsonb, 20, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'absent_today', NULL, '{"length":10}'::jsonb, 30, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'missed_today', NULL, '{"windowDays":1,"length":10}'::jsonb, 40, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'replanning_actions', NULL, '{"kinds":["MANUAL","LEAVE","NO_CHECK_IN"],"length":10}'::jsonb, 50, 'M', 'BOTH'),
@@ -151,7 +151,7 @@ BEGIN
         (gen_random_uuid(), t, d, 'team_live', NULL, '{"depth":2}'::jsonb, 10, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'attendance_today', NULL, '{"length":10}'::jsonb, 20, 'M', 'BOTH'),
         (gen_random_uuid(), t, d, 'visits_today', NULL, '{}'::jsonb, 30, 'M', 'BOTH'),
-        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["planned_visits","completed_visits","pending_visits","missed_visits","visit_adherence_pct","productive_visit_pct"],"period":null}'::jsonb, 40, 'FULL', 'BOTH'),
+        (gen_random_uuid(), t, d, 'kpi_row', NULL, '{"codes":["planned_visits","completed_visits","pending_visits","missed_visits","visit_adherence_pct","productive_visit_pct"],"period":null,"targetType":null}'::jsonb, 40, 'FULL', 'BOTH'),
         (gen_random_uuid(), t, d, 'visit_trend', NULL, '{"bucket":"DAY","period":null}'::jsonb, 50, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'target_achievement', NULL, '{"types":[],"periodKind":"MONTH"}'::jsonb, 60, 'L', 'BOTH'),
         (gen_random_uuid(), t, d, 'ranking', NULL, '{"code":"visit_adherence_pct","direction":"FIRST","length":10,"minBase":5,"period":null}'::jsonb, 70, 'M', 'BOTH'),

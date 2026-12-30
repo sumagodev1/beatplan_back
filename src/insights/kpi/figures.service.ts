@@ -338,8 +338,9 @@ export class FiguresService {
       const formulas = this.formulasFor(c, main);
       const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
       const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
-      // a card shows several figures side by side: one without days has no small trend, the others keep theirs
-      const flat = !!o.card && !!o.noPeriods && (derived.period || !!type);
+      // a card shows several figures side by side: one without days, and coverage at all (a long trend of it is refused,
+      // P11-K71), has no small trend; the others keep theirs
+      const flat = !!o.card && (derived.period || (!!o.noPeriods && !!type));
       if (o.noPeriods && derived.period && !flat)
         broken ??= invalid('This figure exists only for whole weeks and months', [
           { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },

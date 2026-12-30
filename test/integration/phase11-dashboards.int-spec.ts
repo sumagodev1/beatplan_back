@@ -1,0 +1,598 @@
+import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
+import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
+import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
+import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
+import { addFixViewer, FIX, FIX_MANAGER_KEYS } from '../fixtures/kpi-fix.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  login,
+  seedTestTenant,
+  type Session,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+type Card = {
+  id: string;
+  widget: string;
+  title: string;
+  config: Record<string, unknown>;
+  usesPeriod: boolean;
+  usesFilters: DashboardFilter[];
+  hidden?: true;
+};
+type Layout = {
+  key: string;
+  title: string;
+  version: number;
+  period: { preset: string };
+  filters: string[];
+  widgets: Card[];
+};
+type Data = { id: string; widget: string; filterIgnored: string[]; data: Record<string, unknown> };
+type Options = { available: boolean; items: { id: string; name: string }[] };
+
+const TEAM = 'dashboard.team.view';
+const ORG = 'dashboard.org.view';
+const WEB = 'portal.org.access';
+const PHONE = 'portal.mobile.access';
+const WEEK = { from: FIX.from, to: FIX.to };
+
+/**
+ * Dashboards (PHASE11_CONTRACT §3, §8.2). Reporting tree: Root > Region > Team T, Team U; Root > Other. Territory tree:
+ * Area > TerrEast, TerrWest. Tina (Team T, TerrEast), Uma (Team U), Omar (Other, TerrWest). Facts of the week are typed
+ * here; the numbers of KPI-FIX are proved by the specs of the figures.
+ */
+describeDb('Phase 11 B5 — dashboards', () => {
+  let h: Harness;
+  let o: FigureOrg;
+  let foreign: Awaited<ReturnType<typeof seedTestTenant>>;
+  const s: Record<string, WebSession | Session> = {};
+  const id: Record<string, string> = {};
+  const team: Record<string, string> = {};
+  const customer: Record<string, string> = {};
+
+  const get = (who: string, path: string, q: Record<string, string> = {}) =>
+    h.http().get(`/api/v1${path}`).query(q).set(s[who]!.headers);
+  const list = async (who: string) => {
+    const r = await get(who, '/dashboards');
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return (r.body.data as { key: string }[]).map((x) => x.key);
+  };
+  const layout = async (who: string, key: string): Promise<Layout> => {
+    const r = await get(who, `/dashboards/${key}`);
+    expect(r.status, `${who} ${key} ${JSON.stringify(r.body)}`).toBe(200);
+    return r.body.data as Layout;
+  };
+  const card = async (who: string, key: string, widget: string, n = 0) =>
+    (await layout(who, key)).widgets.filter((w) => w.widget === widget)[n]!;
+  const ask = (who: string, cardId: string, body: object = {}) =>
+    h.http().post(`/api/v1/dashboards/widgets/${cardId}/data`).set(s[who]!.headers).send(body);
+  const data = async <T = Record<string, unknown>>(who: string, cardId: string, body: object = {}) => {
+    const r = await ask(who, cardId, body);
+    expect(r.status, `${who} ${JSON.stringify(body)} ${JSON.stringify(r.body)}`).toBe(200);
+    return r.body.data as Omit<Data, 'data'> & { data: T };
+  };
+  const stored = (key: string, widget: string) =>
+    h.owner.dashboardWidget.findFirstOrThrow({
+      where: { tenantId: o.tenantId, widgetKey: widget, template: { key } },
+      orderBy: { sortOrder: 'asc' },
+    });
+  /** A change of the settings for one test only. */
+  const with_ = async (cardId: string, change: object, run: () => Promise<void>) => {
+    const before = await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: cardId } });
+    await h.owner.dashboardWidget.update({ where: { id: cardId }, data: change });
+    try {
+      await run();
+    } finally {
+      const { config, enabled, surface, extraPermissions } = before;
+      await h.owner.dashboardWidget.update({
+        where: { id: cardId },
+        data: { config: config as object, enabled, surface, extraPermissions },
+      });
+    }
+  };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    o = await figureOrg(h, 'DSH');
+    foreign = await seedTestTenant(h, 'DSHX');
+    for (const [name, parent] of [
+      ['Region', 'Root'],
+      ['Team T', 'Region'],
+      ['Team U', 'Region'],
+      ['Other', 'Root'],
+      ['TerrEast', 'Area'],
+      ['TerrWest', 'Area'],
+    ] as const)
+      await o.node(name, parent);
+    await o.person('Tina', 'Team T');
+    await o.person('Uma', 'Team U');
+    await o.person('Omar', 'Other');
+    await o.place(o.p.Tina!, 'TerrEast');
+    await o.place(o.p.Omar!, 'TerrWest');
+    for (const [name, member] of [
+      ['Alpha', 'Tina'],
+      ['Beta', 'Omar'],
+    ] as const) {
+      const t = await h.owner.team.create({ data: { tenantId: o.tenantId, code: `TM-${name}`, name } });
+      team[name] = t.id;
+      await h.owner.teamMembership.create({
+        data: { tenantId: o.tenantId, teamId: t.id, userId: o.p[member]!, effectiveFrom: D('2026-11-01') },
+      });
+    }
+    for (const [name, person, place] of [
+      ['Cust Tina', 'Tina', 'TerrEast'],
+      ['Cust Omar', 'Omar', 'TerrWest'],
+      ['Cust Gone', 'Tina', 'TerrEast'],
+    ] as const) {
+      const c = await h.owner.customer.create({
+        data: {
+          id: randomUUID(),
+          tenantId: o.tenantId,
+          code: name.toUpperCase().replace(' ', '-'),
+          name,
+          status: name === 'Cust Gone' ? 'INACTIVE' : 'ACTIVE',
+          source: 'SYSTEM',
+          assignedUserId: o.p[person]!,
+          territoryNodeId: o.n[place]!,
+        },
+      });
+      customer[name] = c.id;
+    }
+    const sub = 'REPORTING_SUBTREE' as const;
+    const keys = [...FIX_MANAGER_KEYS, 'employee.record.view', 'plan.exception.view', PHONE];
+    const places = (name: string): [string, string][] => [['ORG_REPORTING', o.n[name]!]];
+    const viewers: Record<string, Parameters<typeof addFixViewer>[2]> = {
+      manager: { name: 'Manager', mobile: '9000007801', places: places('Region'), grants: [{ scope: sub, keys }] },
+      leader: {
+        name: 'Leader',
+        mobile: '9000007802',
+        places: places('Team T'),
+        grants: [
+          { scope: sub, depth: 1, keys: [WEB, TEAM, 'visit.record.view', 'plan.record.view', 'att.record.view'] },
+        ],
+      },
+      regional: {
+        name: 'Regional',
+        mobile: '9000007803',
+        places: [['TERRITORY', o.n.TerrEast!]],
+        grants: [{ scope: 'TERRITORY_SUBTREE', keys }],
+      },
+      head: { name: 'Head', mobile: '9000007804', places: [], grants: [{ scope: 'ORG', keys: [...keys, ORG] }] },
+      // the dashboard for everybody, visits only of the own team
+      narrow: {
+        name: 'Narrow',
+        mobile: '9000007805',
+        places: places('Team T'),
+        grants: [
+          { scope: 'ORG', keys: [WEB, TEAM] },
+          { scope: sub, keys: ['visit.record.view', 'plan.record.view'] },
+        ],
+      },
+      worker: {
+        name: 'Worker',
+        mobile: '9000007806',
+        places: places('Team T'),
+        grants: [{ scope: 'OWN', keys: [WEB, PHONE, 'visit.record.view', 'plan.record.view'] }],
+      },
+    };
+    viewers.mapper = {
+      name: 'Mapper',
+      mobile: '9000007807',
+      places: places('Region'),
+      grants: [{ scope: sub, keys: [WEB, TEAM, 'gps.live.view'] }],
+    };
+    for (const [who, v] of Object.entries(viewers)) id[who] = await addFixViewer(h, o.f, v);
+    const visits = (planned: number, done: number) => ({
+      ...{ plannedVisits: planned, plannedToDate: planned, completedVisits: done, completedPlannedVisits: done },
+      ...{ missedVisits: planned - done, productiveVisits: done, unplannedVisits: 0, pendingVisits: 0 },
+    });
+    s.admin = await o.start();
+    await o.fact('Tina', 'Team T', '2027-01-05', visits(10, 8));
+    await o.fact('Uma', 'Team U', '2027-01-05', visits(10, 6));
+    await o.fact('Uma', 'Team U', '2027-01-06', visits(10, 6));
+    await o.fact('Omar', 'Other', '2027-01-05', visits(3, 3));
+    for (const [who, v] of Object.entries(viewers)) s[who] = await webLogin(h, o.f.T.code, v.mobile, DEMO_PASSWORD);
+    s.phone = await login(h, o.f.T.code, '9000007801');
+    s.workerPhone = await login(h, o.f.T.code, '9000007806');
+    s.foreign = await webLogin(h, foreign.code, foreign.adminEmail, DEMO_PASSWORD);
+  }, 300_000);
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
+
+  // ───────────────────────────── who gets which dashboard ─────────────────────────────
+
+  describe('templates', () => {
+    it('a new organization has the default ones, complete', async () => {
+      const rows = await h.owner.dashboardTemplate.findMany({
+        where: { tenantId: foreign.tenantId },
+        include: { widgets: { orderBy: { sortOrder: 'asc' } } },
+        orderBy: { priority: 'asc' },
+      });
+      expect(rows.map((r) => [r.key, r.surface, r.priority, r.match])).toEqual(
+        DASHBOARD_TEMPLATES.map((t) => [t.key, t.surface, t.priority, t.match]),
+      );
+      expect(rows.map((r) => r.widgets.map((w) => [w.widgetKey, w.config, w.size, w.labels]))).toEqual(
+        DASHBOARD_TEMPLATES.map((t) => widgetRows(t).map((w) => [w.widgetKey, w.config, w.size, w.labels])),
+      );
+    });
+
+    it('by key, scope and depth of the role; the first one is the default, nobody is without one', async () => {
+      expect((await list('admin'))[0]).toBe('ORG_ADMIN');
+      expect(await list('head')).toEqual(['BUSINESS_HEAD', 'MANAGER', 'EMPLOYEE']);
+      expect(await list('regional')).toEqual(['REGIONAL', 'EMPLOYEE']);
+      expect(await list('leader')).toEqual(['TEAM_LEADER', 'MANAGER', 'EMPLOYEE']);
+      expect(await list('manager')).toEqual(['MANAGER', 'EMPLOYEE']);
+      expect(await list('worker')).toEqual(['EMPLOYEE']);
+    });
+
+    it('one that does not fit answers like an unknown one', async () => {
+      for (const [who, key] of [
+        ['manager', 'ORG_ADMIN'],
+        ['manager', 'BUSINESS_HEAD'],
+        ['worker', 'MANAGER'],
+        ['manager', 'NOTHING'],
+      ] as const)
+        expect((await get(who, `/dashboards/${key}`)).status, key).toBe(404);
+    });
+  });
+
+  // ───────────────────────────── layout ─────────────────────────────
+
+  describe('layout', () => {
+    it('only cards whose keys I hold, in the order of the organization; the targets are not there yet', async () => {
+      const widgets = async (who: string, key: string) => (await layout(who, key)).widgets.map((w) => w.widget);
+      expect(await widgets('manager', 'MANAGER')).toEqual([
+        ...['team_live', 'attendance_today', 'visits_today', 'kpi_row', 'visit_trend', 'ranking'],
+        ...['approvals_waiting', 'alerts'],
+      ]);
+      expect(await widgets('narrow', 'MANAGER')).toEqual([
+        ...['team_live', 'visits_today', 'kpi_row', 'visit_trend', 'alerts'],
+      ]);
+      const mine = await layout('manager', 'MANAGER');
+      expect([mine.title, mine.period.preset, mine.version]).toEqual(['My team', 'THIS_MONTH', 1]);
+      expect(mine.filters).toEqual([...DASHBOARD_FILTERS]);
+    });
+
+    it('settings hold no figure or alert that I may not see', async () => {
+      const w = await stored('MANAGER', 'kpi_row');
+      const codes = ['planned_visits', 'sales_value', 'attendance_pct'];
+      await with_(w.id, { config: { codes, period: null, targetType: null } }, async () => {
+        const of = async (who: string) => (await card(who, 'MANAGER', 'kpi_row')).config.codes;
+        expect(await of('narrow')).toEqual(['planned_visits', 'sales_value']);
+        expect(await of('manager')).toContain('attendance_pct');
+        // the answer holds no more than the layout
+        const { data: d } = await data<Figures>('narrow', w.id, { period: WEEK });
+        expect([...d.items, ...d.omitted].map((x) => x.code)).toEqual(['planned_visits', 'sales_value']);
+      });
+    });
+
+    it('a module that is off takes its cards away', async () => {
+      const today = await card('manager', 'MANAGER', 'visits_today');
+      const bump = () =>
+        h.owner.tenant.update({ where: { id: o.tenantId }, data: { entitlementVersion: { increment: 1 } } });
+      const off = await h.owner.tenantEntitlementOverride.create({
+        data: { tenantId: o.tenantId, featureKey: 'visits', enabled: false },
+      });
+      await bump();
+      try {
+        expect((await layout('manager', 'MANAGER')).widgets.map((w) => w.widget)).not.toContain('visits_today');
+        expect((await ask('manager', today.id)).status).toBe(404);
+      } finally {
+        await h.owner.tenantEntitlementOverride.delete({ where: { id: off.id } });
+        await bump();
+      }
+      expect((await ask('manager', today.id)).status).toBe(200);
+    });
+  });
+
+  // ───────────────────────────── data ─────────────────────────────
+
+  describe('data of a card', () => {
+    it('the figures are those of /kpis/values for the same keys', async () => {
+      const w = await card('manager', 'MANAGER', 'kpi_row');
+      const { data: d } = await data<Figures>('manager', w.id, { period: WEEK });
+      const of = (code: string) => show(d.items.find((i) => i.code === code)!);
+      expect(d.subject).toMatchObject({ kind: 'NODE', id: o.n.Region });
+      expect([of('planned_visits'), of('completed_visits'), of('visit_adherence_pct')]).toEqual([
+        '30.00',
+        '20.00',
+        '66.67',
+      ]);
+      const same = await o.values(s.manager as WebSession, { codes: ['completed_visits'], period: WEEK });
+      expect(show(same.items[0]!)).toBe('20.00');
+    });
+
+    it('everything is checked again: not mine, switched off, other surface, an extra key, another organization', async () => {
+      const w = await stored('MANAGER', 'kpi_row');
+      const status = async (who: string) => (await ask(who, w.id, { period: WEEK })).status;
+      expect(await status('manager')).toBe(200);
+      for (const who of ['worker', 'regional', 'foreign']) expect(await status(who), who).toBe(404);
+      expect((await ask('manager', randomUUID())).status).toBe(404);
+      for (const change of [{ enabled: false }, { surface: 'MOBILE' }, { extraPermissions: ['audit.log.view'] }])
+        await with_(w.id, change, async () => {
+          expect(await status('manager'), JSON.stringify(change)).toBe(404);
+          expect((await layout('manager', 'MANAGER')).widgets.some((x) => x.id === w.id)).toBe(false);
+        });
+      await h.owner.dashboardTemplate.updateMany({
+        where: { tenantId: o.tenantId, key: 'MANAGER' },
+        data: { active: false },
+      });
+      expect(await status('manager')).toBe(404);
+      await h.owner.dashboardTemplate.updateMany({
+        where: { tenantId: o.tenantId, key: 'MANAGER' },
+        data: { active: true },
+      });
+    });
+
+    it('settings are never taken from the request', async () => {
+      const w = await card('manager', 'MANAGER', 'kpi_row');
+      for (const more of [
+        { config: { codes: ['sales_value'] } },
+        { kpis: ['sales_value'] },
+        { codes: ['sales_value'] },
+      ])
+        expect((await ask('manager', w.id, more)).status, JSON.stringify(more)).toBe(400);
+    });
+
+    it('a filter that the card cannot use is named, one outside the scope is 404', async () => {
+      const approvals = await card('manager', 'MANAGER', 'approvals_waiting');
+      expect((await data('manager', approvals.id, { nodeId: o.n['Team T'] })).filterIgnored).toEqual(['nodeId']);
+      const kpis = await card('manager', 'MANAGER', 'kpi_row');
+      const own = await data<Figures>('manager', kpis.id, { period: WEEK, userId: o.p.Uma });
+      expect([own.filterIgnored, show(own.data.items.find((i) => i.code === 'planned_visits')!)]).toEqual([
+        [],
+        '20.00',
+      ]);
+      for (const filter of [
+        { nodeId: o.n.Other },
+        { userId: o.p.Omar },
+        { teamId: team.Beta },
+        { userId: randomUUID() },
+      ])
+        expect((await ask('manager', kpis.id, { period: WEEK, ...filter })).status, JSON.stringify(filter)).toBe(404);
+    });
+
+    it('the key of the dashboard for everybody does not widen the keys of the card', async () => {
+      const w = await card('narrow', 'MANAGER', 'kpi_row');
+      const planned = async (more: object) => {
+        const { data: d } = await data<Figures>('narrow', w.id, { period: WEEK, ...more });
+        return show(d.items.find((i) => i.code === 'planned_visits')!);
+      };
+      expect(await planned({ nodeId: o.n['Team T'] })).toBe('10.00');
+      expect((await ask('narrow', w.id, { period: WEEK, nodeId: o.n['Team U'] })).status).toBe(404);
+    });
+
+    it('ranking: the setting orders and cuts, people with a small base are left out but counted', async () => {
+      const w = await stored('MANAGER', 'ranking');
+      const config = { code: 'visit_adherence_pct', direction: 'FIRST', length: 5, minBase: 5, period: null };
+      const names = async (more: object) => {
+        let out: unknown[] = [];
+        await with_(w.id, { config: { ...config, ...more } }, async () => {
+          const { data: d } = await data<{ rows: { key: { name: string } }[]; belowBase: number }>('manager', w.id, {
+            period: WEEK,
+          });
+          out = [d.rows.map((r) => r.key.name), d.belowBase];
+        });
+        return out;
+      };
+      // the five viewers in the region have no planned visits at all
+      expect(await names({})).toEqual([['Tina', 'Uma'], 5]);
+      expect(await names({ direction: 'LAST' })).toEqual([['Uma', 'Tina'], 5]);
+      expect(await names({ minBase: 15 })).toEqual([['Uma'], 6]);
+    });
+
+    it('trend: a single day is shown with the six before it, a long period in weeks', async () => {
+      const w = await card('manager', 'MANAGER', 'visit_trend');
+      const points = async (period: object) => {
+        const { data: d } = await data<Figures>('manager', w.id, { period });
+        return d.items[0]!.trend!.map((p) => p.from);
+      };
+      expect(await points({ from: '2027-01-06', to: '2027-01-06' })).toEqual([
+        ...['2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05', '2027-01-06'],
+      ]);
+      const long = await points({ from: '2026-09-07', to: '2027-01-10' });
+      expect([long.length, long[0], long[1]]).toEqual([18, '2026-09-07', '2026-09-14']);
+    });
+
+    it('comparison starts below the only top node, or at my own node', async () => {
+      const w = await stored('ORG_ADMIN', 'node_comparison');
+      const rows = async (who: string, cardId: string) => {
+        const { data: d } = await data<{ rows: { key: { name: string } }[] }>(who, cardId, { period: WEEK });
+        return d.rows.map((r) => r.key.name);
+      };
+      const all = await rows('admin', w.id);
+      expect(all).toEqual(expect.arrayContaining(['Region', 'Other']));
+      expect(all).not.toContain('Team T');
+    });
+
+    it('every card of every default dashboard answers for everybody who has it', async () => {
+      for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'worker'])
+        for (const key of await list(who))
+          for (const w of (await layout(who, key)).widgets) {
+            const r = await ask(who, w.id, { period: WEEK });
+            // the ranking and the comparison are about other people: with only my own figures there are none
+            expect([200, 404], `${who} ${key} ${w.widget} ${JSON.stringify(r.body)}`).toContain(r.status);
+            if (r.status === 404) expect(['ranking', 'node_comparison']).toContain(w.widget);
+            else expect(r.body.data).toMatchObject({ id: w.id, widget: w.widget });
+          }
+    });
+
+    it('the map of who is where is written to the access log', async () => {
+      const t = await h.owner.dashboardTemplate.findFirstOrThrow({ where: { tenantId: o.tenantId, key: 'MANAGER' } });
+      const w = await h.owner.dashboardWidget.create({
+        data: { tenantId: o.tenantId, templateId: t.id, widgetKey: 'live_map', config: {}, sortOrder: 999 },
+      });
+      const now = new Date();
+      await h.owner.attendanceDay.create({
+        data: { id: randomUUID(), tenantId: o.tenantId, userId: o.p.Tina!, date: D(FIX.today), checkInAt: now },
+      });
+      for (const [person, at] of [
+        ['Tina', now],
+        ['Omar', now],
+      ] as const)
+        await h.owner.locationLatest.create({
+          data: { tenantId: o.tenantId, userId: o.p[person]!, recordedAt: at, lat: 18.5, lng: 73.8 },
+        });
+      const seen = () =>
+        h.owner.locationAccessAudit.findMany({
+          where: { tenantId: o.tenantId, actorUserId: id.mapper, kind: 'LIVE_VIEW' },
+          select: { subjectUserId: true },
+        });
+      expect(await seen()).toEqual([]);
+      const { data: d } = await data<{ points: { userId: string }[]; total: number }>('mapper', w.id);
+      expect(d.points.map((p) => p.userId)).toEqual([o.p.Tina]);
+      expect(await seen()).toEqual([{ subjectUserId: o.p.Tina }]);
+      expect((await ask('manager', w.id)).status).toBe(404);
+      await h.owner.dashboardWidget.delete({ where: { id: w.id } });
+    });
+  });
+
+  // ───────────────────────────── options of the filters ─────────────────────────────
+
+  it('what a picker offers is what a card of the dashboard accepts, and nothing else', async () => {
+    const kinds = {
+      NODE: ['nodeId', { ...o.n }],
+      TERRITORY_NODE: ['territoryNodeId', { ...o.n }],
+      TEAM: ['teamId', team],
+      EMPLOYEE: ['userId', o.p],
+      CUSTOMER: ['customerId', { 'Cust Tina': customer['Cust Tina'], 'Cust Omar': customer['Cust Omar'] }],
+    } as const;
+    let offered = 0;
+    let refused = 0;
+    for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'worker'])
+      for (const key of await list(who)) {
+        const { widgets } = await layout(who, key);
+        for (const [kind, [filter, ids]] of Object.entries(kinds)) {
+          const cards = widgets.filter((w) => w.usesFilters.includes(filter));
+          for (const [name, value] of Object.entries(ids)) {
+            const q = { for: 'DASHBOARD', key, kind, ids: value! };
+            const r = await get(who, '/insights/filter-options', q);
+            expect(r.status, `${who} ${key} ${JSON.stringify(r.body)}`).toBe(200);
+            const isOffered = (r.body.data as Options).items.length === 1;
+            const accepted: string[] = [];
+            for (const w of cards) {
+              const a = await ask(who, w.id, { period: WEEK, [filter]: value });
+              expect([200, 404]).toContain(a.status);
+              if (a.status === 200 && !(a.body.data as Data).filterIgnored.includes(filter)) accepted.push(w.widget);
+            }
+            expect(isOffered, `${who} ${key} ${kind} ${name}: ${accepted.join(', ')}`).toBe(accepted.length > 0);
+            if (isOffered) offered++;
+            else refused++;
+          }
+        }
+      }
+    // the comparison above means nothing when one side is empty
+    expect([offered > 50, refused > 50], `${offered} / ${refused}`).toEqual([true, true]);
+  }, 600_000);
+
+  it('customers: active ones, sorted, with a territory in scope; one that is inactive only by its id', async () => {
+    const q = { for: 'DASHBOARD', key: 'MANAGER', kind: 'CUSTOMER', q: 'cust', pageSize: '50' };
+    const r = await get('manager', '/insights/filter-options', q);
+    expect(r.body.data).toMatchObject({ available: true, items: [{ name: 'Cust Tina' }] });
+    expect(JSON.stringify(r.body)).not.toMatch(/mobile|email|lat/);
+    const one = await get('manager', '/insights/filter-options', {
+      for: 'DASHBOARD',
+      key: 'MANAGER',
+      kind: 'CUSTOMER',
+      ids: customer['Cust Gone']!,
+    });
+    expect(one.status === 200 && (one.body.data as Options).items).toMatchObject([
+      { name: 'Cust Gone', inactive: true },
+    ]);
+    expect((await get('worker', '/insights/filter-options', q)).status).toBe(404);
+    expect((await get('manager', '/insights/filter-options', { for: 'DASHBOARD', kind: 'NODE' })).status).toBe(400);
+  });
+
+  // ───────────────────────────── my choice ─────────────────────────────
+
+  it('my choice: hidden, order and period are mine alone, and only cards of mine can be named', async () => {
+    const put = (who: string, body: object) =>
+      h.http().put('/api/v1/dashboards/MANAGER/me').set(s[who]!.headers).send(body);
+    const before = await layout('manager', 'MANAGER');
+    const ids = before.widgets.map((w) => w.id);
+    const [first, second, third] = ids as [string, string, string];
+    const r = await put('manager', { hidden: [first], order: [third], period: 'LAST_WEEK' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const mine = await layout('manager', 'MANAGER');
+    expect(mine).toEqual(r.body.data);
+    expect(mine.widgets.map((w) => w.id)).toEqual([third, first, second, ...ids.slice(3)]);
+    expect([mine.period.preset, mine.widgets.find((w) => w.id === first)!.hidden]).toEqual(['LAST_WEEK', true]);
+    // the data without a period uses my period: the week before 11 January
+    const kpis = await card('manager', 'MANAGER', 'kpi_row');
+    expect((await data<Figures>('manager', kpis.id)).data.period).toMatchObject(WEEK);
+    expect((await layout('narrow', 'MANAGER')).period.preset).toBe('THIS_MONTH');
+
+    const issues = async (body: object) => {
+      const x = await put('manager', body);
+      const [one] = (x.body as { error: { details?: { path: string; code: string }[] } }).error.details ?? [];
+      return [x.status, one?.path, one?.code];
+    };
+    expect(await issues({ hidden: [randomUUID()] })).toEqual([400, 'hidden.0', 'NOT_IN_LIST']);
+    const other = await stored('REGIONAL', 'coverage');
+    expect(await issues({ order: [first, other.id] })).toEqual([400, 'order.1', 'NOT_IN_LIST']);
+    expect(await issues({ order: [first, first] })).toEqual([400, 'order.1', 'DUPLICATE']);
+    expect((await issues({ period: 'NEVER' }))[0]).toBe(400);
+    // the whole choice is replaced
+    expect((await put('manager', {})).status).toBe(200);
+    expect(await layout('manager', 'MANAGER')).toEqual(before);
+  });
+
+  // ───────────────────────────── the phone ─────────────────────────────
+
+  describe('the phone', () => {
+    const phone = (who: string, q: Record<string, string> = {}) => get(who, '/mobile/dashboard', q);
+    type Phone = {
+      templates: { key: string }[];
+      layout: Layout;
+      data: { id: string; data: Data | null; error: string | null }[];
+    };
+
+    it('layout and data in one answer, without the web-only dashboards, a hidden card without data', async () => {
+      const r = await phone('phone', { period: 'LAST_WEEK' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const d = r.body.data as Phone;
+      expect(d.templates.map((t) => t.key)).toEqual(['MANAGER', 'EMPLOYEE']);
+      expect(d.data.map((x) => x.id)).toEqual(d.layout.widgets.map((w) => w.id));
+      expect(d.data.map((x) => x.error)).toEqual(d.data.map(() => null));
+      const kpis = d.data.find((x) => x.data?.widget === 'kpi_row')!;
+      expect(kpis.data!.data).toEqual(
+        expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({ value: '30.00' })]) }),
+      );
+      const mine = { tenantId: o.tenantId, userId: id.manager! };
+      await h.owner.userDashboard.deleteMany({ where: mine });
+      await h.owner.userDashboard.create({
+        data: { tenantId: o.tenantId, userId: id.manager!, templateKey: 'MANAGER', hidden: [kpis.id], order: [] },
+      });
+      const hidden = (await phone('phone')).body.data as Phone;
+      expect(hidden.layout.widgets.find((w) => w.id === kpis.id)!.hidden).toBe(true);
+      expect(hidden.data.some((x) => x.id === kpis.id)).toBe(false);
+      await h.owner.userDashboard.deleteMany({ where: mine });
+    });
+
+    it('a card that fails has its error and the others stay', async () => {
+      const w = await stored('MANAGER', 'kpi_row');
+      const r = await phone('phone', { nodeId: o.n.Other! });
+      expect(r.status).toBe(200);
+      const d = r.body.data as Phone;
+      expect(d.data.find((x) => x.id === w.id)).toEqual({ id: w.id, data: null, error: 'NOT_FOUND' });
+      // approvals take no filter
+      expect(d.data.filter((x) => x.data).map((x) => x.data!.widget)).toContain('approvals_waiting');
+    });
+
+    it('somebody without any dashboard key has the own day, and no other', async () => {
+      const d = (await phone('workerPhone')).body.data as Phone;
+      expect(d.layout.key).toBe('EMPLOYEE');
+      expect(d.data.every((x) => x.error === null)).toBe(true);
+      expect((await phone('workerPhone', { key: 'MANAGER' })).status).toBe(404);
+      expect((await get('manager', '/mobile/dashboard')).status).toBe(403); // a session of the web
+    });
+  });
+});
