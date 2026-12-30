@@ -6,7 +6,7 @@ import { Prisma } from '../../src/generated/prisma/client.js';
 import { ExportAccessService } from '../../src/insights/exports/export-access.js';
 import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
-import type { ReportCursor } from '../../src/insights/reports/report-reader.js';
+import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
 import { ReportsService } from '../../src/insights/reports/reports.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
@@ -280,13 +280,13 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     ];
     const r = await run('RPT-05', { columns });
     expect(table(r).slice(0, 6)).toEqual([
-      '14 Moved@RX1 - - - 0 0 0 0 0.00 - no',
+      '14 Moved@RX1 - - - 0 0 0 0 0.00 0 no',
       '14 P1@RX1 14/09:00 14/18:00 PRESENT 1 1 0 1 12.50 2 no',
       '14 P2@RX1 14/09:00 14/17:00 PRESENT 0 0 0 0 7.25 1 yes',
       // joined the visit of P1, so not "present without visits"
-      '14 P3@RX2 14/09:00 14/18:00 PRESENT 0 0 1 0 0.00 - no',
-      '15 Moved@RX1 - - - 0 0 0 0 0.00 - no',
-      '15 P1@RX1 15/09:40 15/18:00 LATE 0 0 0 0 0.00 - yes',
+      '14 P3@RX2 14/09:00 14/18:00 PRESENT 0 0 1 0 0.00 0 no',
+      '15 Moved@RX1 - - - 0 0 0 0 0.00 0 no',
+      '15 P1@RX1 15/09:40 15/18:00 LATE 0 0 0 0 0.00 0 yes',
     ]);
     expect(r.totals.cells).toEqual({
       done: '1',
@@ -552,6 +552,54 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
   });
 
   // ───────────────────────────── audit ─────────────────────────────
+
+  it('asking the sources only for the people concerned changes no answer', async () => {
+    type Few = { few: () => Promise<string[] | null> };
+    const seen: (string[] | null)[] = [];
+    const few = (ReportReader.prototype as unknown as Few).few;
+    let off = false;
+    const spy = vi.spyOn(ReportReader.prototype as unknown as Few, 'few').mockImplementation(async function (
+      this: Few,
+      ...args
+    ) {
+      const list = off ? null : await few.apply(this, args);
+      seen.push(list);
+      return list;
+    });
+    const filters = [
+      {},
+      { includeInactive: true },
+      { nodeId: org.n.RX1 },
+      { nodeId: org.n.RX2 },
+      { userId: org.p.P1 },
+      { nodeId: org.n.RX2, includeInactive: true },
+    ];
+    let compared = 0;
+    try {
+      for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
+        for (const who of ['admin', 'lead', 'narrow'])
+          for (const f of filters)
+            for (const q of [undefined, 'P']) {
+              const answers: unknown[] = [];
+              for (off of [false, true]) {
+                const r = await h
+                  .http()
+                  .post(`/api/v1/reports/${code}/run`)
+                  .set(s[who]!.headers)
+                  .send({ filters: { period: BOTH, ...f }, ...(q ? { q } : {}), pageSize: 100 });
+                const { generatedAt: _g, asOf: _a, ...data } = (r.body.data ?? {}) as Record<string, unknown>;
+                answers.push([r.status, data]);
+              }
+              expect(answers[0], `${code} ${who} ${JSON.stringify(f)} ${q}`).toEqual(answers[1]);
+              if ((answers[0] as [number])[0] === 200) compared++;
+            }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(compared).toBeGreaterThan(150);
+    expect(seen.some((x) => x && x.length > 0)).toBe(true);
+    expect(seen.some((x) => x?.length === 0)).toBe(true);
+  }, 240_000);
 
   it('is noted once per run, and locations once per page', async () => {
     const views = () => h.owner.auditLog.count({ where: { tenantId: org.tenantId, action: 'report.viewed' } });

@@ -1,0 +1,246 @@
+import { addDays, type IsoDay } from '../../src/common/dates.js';
+import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
+import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  seedTestTenant,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+const N = Number(process.env.PERF_N ?? 5_000);
+const DAYS = Number(process.env.PERF_DAYS ?? 400);
+const RUNS = Number(process.env.PERF_RUNS ?? 20);
+/** Longer periods: fewer requests, they are measured to know them (REPORT_TIMEOUT_MS is what stops them) */
+const LONG_RUNS = Number(process.env.PERF_LONG_RUNS ?? 5);
+const MONTH_MS = Number(process.env.PERF_REPORT_CEILING_MS ?? 2_000);
+const LONG_MS = Number(process.env.PERF_REPORT_LONG_CEILING_MS ?? 10_000);
+const D = (day: string) => new Date(`${day}T00:00:00Z`);
+type Page = { pagination: { total: number }; rows: { cells: Record<string, unknown> }[] };
+
+/**
+ * PHASE11_CONTRACT §11.1: standard reports of an organization with 5 000 people and 400 days of facts, attendance,
+ * visits (2 a day) and location summaries: Root > 100 areas > 10 teams > 5 places, one person on each place. First page
+ * with totals over one month ≤ 2 s; last page, other orders and a year (or the longest period of the report) beside it.
+ */
+describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`, () => {
+  let h: Harness;
+  let app: PrismaClient;
+  let admin: WebSession;
+  let manager: WebSession;
+  let month: { from: IsoDay; to: IsoDay };
+  const times: Record<string, number> = {};
+  const log = (s: string) => process.stdout.write(`[perf] phase11 reports ${s}\n`);
+
+  beforeAll(async () => {
+    h = await createHarness();
+    app = createPrismaClient(h.appUrl);
+    const T = await seedTestTenant(h, 'P11RP');
+    const t = T.tenantId;
+    const id = `'${t}'::uuid`;
+    const t0 = performance.now();
+    const last = addDays(`${T.today.slice(0, 8)}01`, -1);
+    month = { from: `${last.slice(0, 8)}01`, to: last };
+    const sql = (q: string) => h.owner.$executeRawUnsafe(q);
+    const top = T.nodeIds.ORG_REPORTING!.root!;
+    let above = `n.id = '${top}'::uuid`;
+    let order = 100;
+    await h.owner.tenant.update({ where: { id: t }, data: { maxHierarchyLevels: 10 } });
+    for (const [key, per] of [
+      ['PAREA', 100],
+      ['PTEAM', 10],
+      ['PPLACE', Math.ceil(N / 1000)],
+    ] as const) {
+      const l = await h.owner.hierarchyLevel.create({
+        data: { tenantId: t, treeKey: 'ORG_REPORTING', levelOrder: (order += 10), key, labels: { en: key } },
+      });
+      await sql(
+        `INSERT INTO hierarchy_nodes (id, tenant_id, tree_key, level_id, parent_id, code, name, created_at, updated_at)
+         SELECT gen_random_uuid(), ${id}, 'ORG_REPORTING', '${l.id}'::uuid, n.id, '${key}-' || row_number() OVER (),
+                '${key} ' || row_number() OVER (), now() - interval '500 days', now()
+           FROM hierarchy_nodes n CROSS JOIN generate_series(1, ${per}) WHERE n.tenant_id = ${id} AND ${above}`,
+      );
+      above = `n.level_id = '${l.id}'::uuid`;
+    }
+    await sql('ANALYZE hierarchy_nodes');
+    await withTenantTx(app, t, (tx) => closureRebuildTree(tx, t, 'ORG_REPORTING'), { timeoutMs: 300_000 });
+    const own = `tenant_id = ${id} AND tree_key = 'ORG_REPORTING'`;
+    await sql(`DELETE FROM hierarchy_closure_history WHERE ${own}`);
+    await sql(
+      `INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
+       SELECT tenant_id, tree_key, ancestor_id, descendant_id, depth, current_date - 500 FROM hierarchy_closure WHERE ${own}`,
+    );
+    await sql(
+      `INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
+       SELECT gen_random_uuid(), ${id}, 'RP-' || g, 'Person ' || g, '6' || lpad(g::text, 9, '0'), now()
+         FROM generate_series(1, ${N}) g`,
+    );
+    await sql(
+      `WITH b AS (SELECT n.id, row_number() OVER (ORDER BY md5(n.code)) AS rn FROM hierarchy_nodes n WHERE ${above}),
+            u AS (SELECT id, row_number() OVER (ORDER BY employee_code) AS rn FROM users
+                   WHERE tenant_id = ${id} AND employee_code LIKE 'RP-%')
+       INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+       SELECT gen_random_uuid(), ${id}, 'ORG_REPORTING', b.id, u.id, true, current_date - 500 FROM b JOIN u USING (rn)`,
+    );
+    await sql(
+      `INSERT INTO user_roles (id, tenant_id, user_id, role_id)
+       SELECT gen_random_uuid(), ${id}, u.id, (SELECT r.id FROM roles r WHERE r.tenant_id = ${id} AND r.deleted_at IS NULL
+                              AND 'att.record.mark' = ANY(r.permission_keys) ORDER BY r.created_at LIMIT 1)
+         FROM users u WHERE u.tenant_id = ${id} AND u.employee_code LIKE 'RP-%'`,
+    );
+    // person-days; `g` spreads the values, so an order by any column has something to sort
+    await sql(
+      `CREATE UNLOGGED TABLE rp_days AS
+       SELECT a.user_id, a.node_id, d::date AS date, (hashtext(a.user_id::text || d::text) & 1023) AS g,
+              (d::date + time '09:00') AT TIME ZONE 'Asia/Kolkata' AS start
+         FROM node_user_assignments a JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'RP-%'
+        CROSS JOIN generate_series(current_date - ${DAYS}, current_date - 1, interval '1 day') d
+        WHERE a.tenant_id = ${id} AND a.tree_key = 'ORG_REPORTING'`,
+    );
+    // the marks of the KPI triggers are thrown away below; without the triggers the build takes minutes less
+    for (const x of ['attendance_days', 'visits', 'location_daily_summaries', 'leave_requests'])
+      await sql(`ALTER TABLE ${x} DISABLE TRIGGER USER`);
+    await sql(
+      `INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, working_day, attended_days,
+         planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
+         missed_visits, pending_visits, distance_km, half_days, absent_days, leave_days, late_days, early_exit_days,
+         late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, dyn)
+       SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, 2, 2, 0, 1, 0, 0, g / 10.0, 0, 0, 0,
+              (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2, '{}'::jsonb FROM rp_days`,
+    );
+    await sql(
+      `INSERT INTO attendance_days (id, tenant_id, user_id, date, check_in_at, check_out_at, status_code, status_codes,
+         late_minutes, early_exit_minutes, worked_minutes)
+       SELECT gen_random_uuid(), ${id}, user_id, date, start + (g % 60) * interval '1 minute', start + interval '9 hours',
+              CASE WHEN g % 5 = 0 THEN 'LATE' ELSE 'PRESENT' END, ARRAY[CASE WHEN g % 5 = 0 THEN 'LATE' ELSE 'PRESENT' END],
+              CASE WHEN g % 5 = 0 THEN g % 60 ELSE 0 END, 0, 540 - g % 60 FROM rp_days`,
+    );
+    await sql(
+      `INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, check_in_at, check_out_at, completed_at)
+       SELECT gen_random_uuid(), ${id}, '${T.customerIds[0]}'::uuid, user_id, date, 'COMPLETED', start + v * interval '2 hours',
+              start + v * interval '2 hours' + interval '30 minutes', start + v * interval '2 hours' + interval '30 minutes'
+         FROM rp_days CROSS JOIN generate_series(1, 2) v`,
+    );
+    await sql(
+      `INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
+         moving_minutes, idle_minutes, mock_count)
+       SELECT gen_random_uuid(), ${id}, user_id, date, start, start + interval '9 hours', 108, g / 10.0,
+              '[{"m":1},{"m":2},{"m":3}]'::jsonb, 200, 340, (g % 100 = 0)::int FROM rp_days`,
+    );
+    await sql(
+      `INSERT INTO leave_requests (id, tenant_id, user_id, type_code, from_date, to_date, days, status, reason, updated_at)
+       SELECT gen_random_uuid(), ${id}, user_id, 'CL', date, date, 1, 'APPROVED', 'x', now() FROM rp_days WHERE g % 20 = 0`,
+    );
+    for (const x of ['attendance_days', 'visits', 'location_daily_summaries', 'leave_requests'])
+      await sql(`ALTER TABLE ${x} ENABLE TRIGGER USER`);
+    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
+      await sql(`DELETE FROM ${x} WHERE tenant_id = ${id}`);
+    await sql('DROP TABLE rp_days');
+    for (const x of [
+      'kpi_daily_facts',
+      'attendance_days',
+      'visits',
+      'location_daily_summaries',
+      'leave_requests',
+      'hierarchy_closure',
+      'hierarchy_closure_history',
+      'node_user_assignments',
+      'users',
+    ])
+      await sql(`VACUUM ANALYZE ${x}`);
+    const area = await h.owner.hierarchyNode.findFirstOrThrow({ where: { tenantId: t, code: 'PAREA-1' } });
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { tenantId: t, userId: T.managerId },
+      data: { isPrimary: false },
+    });
+    await h.owner.nodeUserAssignment.create({
+      data: {
+        tenantId: t,
+        treeKey: 'ORG_REPORTING',
+        nodeId: area.id,
+        userId: T.managerId,
+        isPrimary: true,
+        effectiveFrom: D('2025-01-01'),
+      },
+    });
+    admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    const { mobile } = await h.owner.user.findUniqueOrThrow({ where: { id: T.managerId } });
+    manager = await webLogin(h, T.code, mobile, DEMO_PASSWORD);
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t } });
+    log(`built in ${Math.round((performance.now() - t0) / 1000)} s, ${await h.owner.visit.count()} visits`);
+  }, 1_800_000);
+  afterAll(async () => {
+    log(`p95 (ms, N=${N}, days=${DAYS}): ${JSON.stringify(times)}`);
+    await app?.$disconnect();
+    await h?.close();
+  });
+
+  const run = (s: WebSession, code: string, body: object) =>
+    h
+      .http()
+      .post(`/api/v1/reports/${code}/run`)
+      .set(s.headers)
+      .send({ pageSize: 100, ...body });
+  const slow: string[] = [];
+  const measure = async (name: string, limit: number, runs: number, ask: () => ReturnType<typeof run>) => {
+    const ms: number[] = [];
+    let page: Page | null = null;
+    for (let i = runs > 5 ? -2 : -1; i < runs; i++) {
+      const t0 = performance.now();
+      const r = await ask();
+      if (r.status !== 200) {
+        slow.push(`${name}: ${r.status} ${JSON.stringify(r.body.error).slice(0, 200)}`);
+        log(slow.at(-1)!);
+        return null;
+      }
+      page = r.body.data as Page;
+      if (i >= 0) ms.push(performance.now() - t0);
+    }
+    ms.sort((a, b) => a - b);
+    times[name] = Math.round(ms[Math.ceil(ms.length * 0.95) - 1]!);
+    log(`${name}: median ${Math.round(ms[Math.floor(ms.length / 2)]!)}, p95 ${times[name]}, limit ${limit}`);
+    if (times[name] > limit) slow.push(`${name}: ${times[name]} ms > ${limit}`);
+    return page;
+  };
+
+  // code, longest period in days, a number or percentage to sort by
+  it.each([
+    ['RPT-01', 365, 'worked'],
+    ['RPT-02', 365, 'worked'],
+    ['RPT-03', 365, 'minutes'],
+    ['RPT-04', 365, 'days'],
+    ['RPT-05', 365, 'done'],
+    ['RPT-06', 92, 'distance'],
+    ['RPT-07', 92, 'compliance'],
+  ] as const)(
+    '%s: first page with totals over a month ≤ 2 s; last page, another order, a long period, one area',
+    async (code, longest, key) => {
+      slow.length = 0;
+      const sort = { key, dir: 'DESC' };
+      const long = { from: addDays(month.to, 1 - longest), to: month.to };
+      for (const [span, period, limit, runs] of [
+        ['month', month, MONTH_MS, RUNS],
+        [`${longest} days`, long, LONG_MS, LONG_RUNS],
+      ] as const) {
+        const filters = { period };
+        const first = await measure(`${code} ${span} first`, limit, runs, () => run(admin, code, { filters }));
+        await measure(`${code} ${span} by ${key}`, limit, runs, () => run(admin, code, { filters, sort }));
+        if (!first) continue;
+        expect(first.rows).toHaveLength(100);
+        const page = Math.ceil(first.pagination.total / 100);
+        log(`${code} ${span}: ${first.pagination.total} rows`);
+        await measure(`${code} ${span} last`, limit, runs, () => run(admin, code, { filters, page }));
+      }
+      const area = await measure(`${code} month area`, MONTH_MS, RUNS, () =>
+        run(manager, code, { filters: { period: month } }),
+      );
+      expect(area?.rows.length).toBeGreaterThan(0);
+      expect(slow).toEqual([]);
+    },
+    1_800_000,
+  );
+});
