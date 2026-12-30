@@ -181,6 +181,9 @@ export class TransferService {
         select: { id: true, name: true },
       });
       const actor = (id: string | null) => actors.find((a) => a.id === id) ?? null;
+      // why somebody was moved or left is a personnel matter (P11-C65): the rule of the tree history
+      const held = RequestContext.get()?.scopes;
+      const personnel = !!held && [PERM.hierarchyAssign, PERM.employeeEdit].some((k) => held.has(k));
       return [
         ...st.map((s) => ({
           id: s.id,
@@ -188,7 +191,7 @@ export class TransferService {
           at: s.createdAt.toISOString(),
           effectiveOn: dateToDay(s.effectiveOn),
           actor: actor(s.actorUserId),
-          reason: s.reason,
+          reason: personnel ? s.reason : null,
           fromStatus: s.fromStatus,
           toStatus: s.toStatus,
           before: null,
@@ -201,7 +204,7 @@ export class TransferService {
           at: t.createdAt.toISOString(),
           effectiveOn: dateToDay(t.effectiveFrom),
           actor: actor(t.actorUserId),
-          reason: t.reason,
+          reason: personnel ? t.reason : null,
           fromStatus: null,
           toStatus: null,
           before: t.before,
