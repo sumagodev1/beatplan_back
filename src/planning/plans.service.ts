@@ -1969,13 +1969,17 @@ export class PlansService implements OnModuleInit {
    * Weekly plans stay within approved monthly commitments (PHASE8 §2): for every COMMITMENT of a VISIT-counting target
    * type (master target_type metadata kpiKey `completed_visits`) on an approved / running monthly plan of a node above
    * the owner, the visits planned in that month by everyone under the node must not exceed it → 409 EXCEEDS_PARENT.
+   * A week may lie in two months: every month with a live visit of the plan is checked, and always that of its first
+   * day. Who is under the node is decided on the first day of the week.
    * P11-C50: refused is only the plan's own work; what others put into this plan (`othersWorkSql`) comes back as a
-   * warning.
+   * warning. So does a month that was beyond its commitment already and that a change did not make worse: `before` =
+   * the plan's visits before the change (P11-C48); without it (submission) all of them are new.
    */
   async checkWithinCommitments(
     tx: Tx,
     plan: PlanWithPeriod,
     people: readonly (string | null)[],
+    before: readonly DayLoad[] = [],
   ): Promise<PlanLoadWarning[]> {
     const warnings: PlanLoadWarning[] = [];
     if (!plan.ownerUserId) return warnings;
@@ -1992,7 +1996,10 @@ export class PlansService implements OnModuleInit {
         JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = mp.workflow_version
        WHERE mp.kind = 'MONTH' AND mp.deleted_at IS NULL AND mp.node_id IS NOT NULL
          AND mv.metadata ->> 'kpiKey' = 'completed_visits'
-         AND pp.start_date <= ${weekStart}::date AND pp.end_date >= ${weekStart}::date
+         AND (${weekStart}::date BETWEEN pp.start_date AND pp.end_date
+              OR EXISTS (SELECT 1 FROM plan_items v
+                          WHERE v.plan_id = ${plan.id}::uuid AND v.deleted_at IS NULL AND v.item_type = 'VISIT'
+                            AND v.state = ANY(${LIVE_ITEM_STATES}::text[]) AND v.date BETWEEN pp.start_date AND pp.end_date))
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
                       WHERE s ->> 'code' = mp.status AND s ->> 'category' = 'IN_PROGRESS')
          AND mp.node_id IN (SELECT hc.ancestor_id FROM hierarchy_closure hc
@@ -2000,7 +2007,7 @@ export class PlansService implements OnModuleInit {
                              WHERE a.user_id = ${plan.ownerUserId}::uuid AND a.tree_key = ${REPORTING_TREE}
                                AND a.is_primary AND ${validOn('a', weekStart)})
        GROUP BY mp.id, mp.node_id, i.metric_code, pp.start_date, pp.end_date
-       ORDER BY mp.id, i.metric_code`;
+       ORDER BY pp.start_date, mp.id, i.metric_code`;
     if (!commitments.length) return warnings;
     // (a) serialise weekly submits under the same commitment: lock the monthly plans (id order: no deadlock)
     const monthIds = [...new Set(commitments.map((c) => c.plan_id))].sort();
@@ -2008,8 +2015,11 @@ export class PlansService implements OnModuleInit {
     for (const cm of commitments) {
       // (c) weekly plans that still count: this plan, live plans waiting for a decision (a state with an `approve`
       // action) or approved / running / done — never rejected, cancelled or drafts
-      const [row] = await tx.$queryRaw<{ n: number; own: number; others: number; customers: string[] | null }[]>`
+      const [row] = await tx.$queryRaw<
+        { n: number; mine: number; own: number; others: number; customers: string[] | null }[]
+      >`
         SELECT count(*)::int AS n,
+               count(*) FILTER (WHERE x.this AND x.customer_id IS NOT NULL)::int AS mine,
                count(*) FILTER (WHERE x.this AND NOT x.other)::int AS own,
                count(*) FILTER (WHERE x.other)::int AS others,
                array_agg(DISTINCT x.customer_id) FILTER (WHERE x.other AND x.customer_id IS NOT NULL) AS customers
@@ -2033,11 +2043,13 @@ export class PlansService implements OnModuleInit {
       const all = row?.n ?? 0;
       const planned = all - (row?.others ?? 0);
       if (all <= cm.value) continue;
-      if (!row?.own || planned <= cm.value) {
+      const [first, last] = [dateToDay(cm.start_date), dateToDay(cm.end_date)];
+      const worse = (row?.mine ?? 0) > before.filter((v) => v.date >= first && v.date <= last).length;
+      if (!row?.own || planned <= cm.value || !worse) {
         const names = await this.customerNames(tx, row?.customers ?? []);
         warnings.push({
           code: 'EXCEEDS_PARENT',
-          date: dateToDay(cm.start_date),
+          date: first,
           planned: all,
           max: cm.value,
           customers: (row?.customers ?? []).map((id) => ({ id, name: names.get(id) ?? null })),
@@ -2050,6 +2062,9 @@ export class PlansService implements OnModuleInit {
           allocated: planned,
           // §11.0 / §11.3: negative when over
           remaining: cm.value - planned,
+          // a week may lie in two months: the one this is about
+          periodStart: first,
+          periodEnd: last,
         });
     }
     return warnings;
