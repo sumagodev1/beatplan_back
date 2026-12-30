@@ -167,7 +167,7 @@ export type ReportDataset = DatasetBase & (PeopleRows | RecordRows);
  * assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is decided by the
  * customer, not by the person.
  */
-type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined };
+type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined; applies?: undefined };
 /**
  * Rows that belong to no person of the hierarchy (the audit list): the frame checks nobody, so the dataset has to say
  * which rows `s` the caller may see; `source` delivers no `user_id`. Such a report can have no location data and no column with keys of its own: both
@@ -175,9 +175,21 @@ type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: 
  */
 type RecordRows = {
   subject: 'RECORD';
+  /** From `run.open`, which also holds the narrower scope of an export */
   open(run: ReportRun): Prisma.Sql;
   /** Columns that are searched */
   search: readonly string[];
+  /** Common filters that `source` applies itself; a definition can offer no others, the frame applies none here */
+  applies?: readonly FilterKind[];
+  // these belong to the figures and days of a person, or to the frame's rule for customers: nobody would read them here
+  gap?: undefined;
+  missing?: undefined;
+  after?: undefined;
+  reasons?: undefined;
+  presence?: undefined;
+  frozen?: undefined;
+  closedRows?: undefined;
+  customer?: undefined;
 };
 type DatasetBase = {
   key: string;

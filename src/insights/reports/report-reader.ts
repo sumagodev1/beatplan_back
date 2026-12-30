@@ -178,8 +178,6 @@ export class ReportReader {
     { open, search }: Extract<ReportDataset, { subject: 'RECORD' }>,
     q: string | undefined,
   ): Promise<Prisma.Sql> {
-    if (run.columnOpen.size || run.def.columns.some((c) => this.isLocation(run, c)))
-      throw new Error(`Report dataset ${ds.key} has no person who could open a column`);
     const like = pattern(q);
     const found = [Prisma.sql`FALSE`, ...search.map((key) => Prisma.sql`${at('s', key)} ILIKE ${like}`)];
     return Prisma.sql`
