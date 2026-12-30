@@ -86,6 +86,8 @@ export type RelationDef = {
   dataset: string;
   /** Column of the related dataset's source that holds the key (`__key`) of this dataset's row */
   parent: string;
+  /** Instead of `parent`: the value (as text) that holds it, written in code (an entity reference, a parameter key) */
+  parentSql?: (s: Prisma.Sql) => Prisma.Sql;
 };
 
 export type DatasetDef = {

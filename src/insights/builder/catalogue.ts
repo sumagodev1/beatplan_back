@@ -7,7 +7,10 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import type { Viewer } from '../kpi/catalogue.js';
 import type { Labels } from '../reports/report-types.js';
-import type { DatasetDef, FieldDef, Owner } from './builder-types.js';
+import type { DatasetDef, FieldDef, Owner, RelationDef } from './builder-types.js';
+
+/** A key of a form field that may stand in a relation's key */
+const FIELD_KEY = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 import { CORE_DATASETS } from './datasets/core.js';
 import { ageingFields } from './datasets/ageing.js';
 import { customFields } from './datasets/custom.js';
@@ -80,9 +83,41 @@ export async function loadDatasets(tx: Tx): Promise<DatasetDef[]> {
     const extra = d.customTarget ? customFields(byTarget.get(d.customTarget) ?? [], 'custom.') : [];
     return extra.length ? { ...d, fields: [...d.fields, ...extra] } : d;
   });
-  const records = entities.map((e) =>
-    recordDataset(e.key, { ...(e.labels ?? {}), en: e.labels?.en || e.key }, asDefinition(e.definition)),
-  );
+  const defs = entities.map((e) => ({
+    key: e.key,
+    labels: { ...(e.labels ?? {}), en: e.labels?.en || e.key },
+    def: asDefinition(e.definition),
+  }));
+  const records = defs.map((e) => {
+    const d = recordDataset(e.key, e.labels, e.def);
+    // §5.5: the records of other entities that refer to this one (asset ← work order), one relation per reference
+    const relations: RelationDef[] = defs.flatMap((a) => [
+      // a reference field of the other entity's form
+      ...fieldsOf(a.def.schema)
+        .filter((f) => f.type === 'lookup' && f.lookup?.entity === e.key && !f.lookup.multiple && FIELD_KEY.test(f.key))
+        .map((f) => ({
+          key: `${a.key}.${f.key}`,
+          labels: a.labels,
+          dataset: `${RECORD_PREFIX}${a.key}`,
+          parent: '__custom',
+          parentSql: (src: Prisma.Sql) => Prisma.sql`${src}.__custom ->> ${f.key}::text`,
+        })),
+      // a relation of the other entity's definition (entity_relations): one row per link
+      ...a.def.relations
+        .filter((r) => r.target === e.key && FIELD_KEY.test(r.key))
+        .map((r) => ({
+          key: `${a.key}.${r.key}`,
+          labels: { ...a.labels, ...(r.labels ?? {}) },
+          dataset: `${RECORD_PREFIX}${a.key}`,
+          parent: '__id',
+          parentSql: (src: Prisma.Sql) => Prisma.sql`unnest(ARRAY(
+              SELECT er.to_id::text FROM entity_relations er
+               WHERE er.from_record_id = ${src}.__id AND er.entity_key = ${a.key} AND er.relation_key = ${r.key}
+                 AND er.target = ${e.key} AND er.deleted_at IS NULL))`,
+        })),
+    ]);
+    return relations.length ? { ...d, relations } : d;
+  });
   // §5.5: the ageing of records with a workflow
   return [...core, ...records].map((d) => {
     const ageing = ageingFields(d);

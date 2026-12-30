@@ -514,7 +514,7 @@ function rollupJoin(
   scope: Prisma.Sql,
   ctx: SourceContext,
 ): Prisma.Sql {
-  if (!/^__[a-z0-9_]+$/.test(r.rel.parent)) throw new Error(`bad parent column: ${r.rel.parent}`);
+  if (!r.rel.parentSql && !/^__[a-z0-9_]+$/.test(r.rel.parent)) throw new Error(`bad parent column: ${r.rel.parent}`);
   const v = r.value ? ref(r.value) : null;
   const agg =
     r.fn === 'COUNT'
@@ -522,7 +522,8 @@ function rollupJoin(
       : r.fn === 'AVG'
         ? Prisma.sql`sum(${v!}) AS v, count(${v!}) AS c`
         : Prisma.sql`${Prisma.raw(r.fn.toLowerCase())}(${v!}) AS v`;
-  const cols = [Prisma.sql`s.${Prisma.raw(`"${r.rel.parent}"`)}::text AS __parent`, ...slotColumns(r.slots, ctx)];
+  const parent = r.rel.parentSql ? r.rel.parentSql(Prisma.sql`s`) : Prisma.sql`s.${Prisma.raw(`"${r.rel.parent}"`)}`;
+  const cols = [Prisma.sql`(${parent})::text AS __parent`, ...slotColumns(r.slots, ctx)];
   const where = r.conds.length ? Prisma.sql`WHERE ${Prisma.join(r.conds, ' AND ')}` : Prisma.empty;
   const a = Prisma.raw(r.alias);
   return Prisma.sql`LEFT JOIN (
