@@ -433,6 +433,30 @@ describeDb('Phase 11 B3c — late positions, today, sources', () => {
     expect(got).toEqual(base.map((x, i) => (i === 1 || i === 2 ? 0 : x)));
   });
 
+  it('P11-K69: every status in which nobody can check in makes no working day — expired mid-week, active again, suspended', async () => {
+    const u = A.userId;
+    const days = [-33, -32, -31, -30, -29, -28, -27].map((b) => addDays(A.today, b));
+    await factsOf(u, days);
+    const base = [];
+    for (const d of days) base.push(await wd(u, d));
+    expect(base[1]! + base[5]!).toBeGreaterThan(0);
+    const [d0, , d2, , d4, , d6] = days;
+    const status = (from: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED', to: 'ACTIVE' | 'EXPIRED' | 'SUSPENDED', at: Date) =>
+      h.owner.tenantStatusHistory.create({
+        data: { tenantId: T, fromStatus: from, toStatus: to, action: 'TEST', actorType: 'SYSTEM', createdAt: at },
+      });
+    // expired at 10:00 on d0, active again at 15:00 on d2, suspended at 08:00 on d4, active again at 12:00 on d6:
+    // d1 and d5 had no moment in which anybody could check in
+    await status('ACTIVE', 'EXPIRED', ist(d0!, '10:00'));
+    await status('EXPIRED', 'ACTIVE', ist(d2!, '15:00'));
+    await status('ACTIVE', 'SUSPENDED', ist(d4!, '08:00'));
+    await status('SUSPENDED', 'ACTIVE', ist(d6!, '12:00'));
+    await runAll();
+    const got = [];
+    for (const d of days) got.push(await wd(u, d));
+    expect(got).toEqual(base.map((x, i) => (i === 1 || i === 5 ? 0 : x)));
+  });
+
   it('kpi_range_mark() cannot be called by the API role: organization A cannot make it mark B; a holiday of B cannot be written from A', async () => {
     const B = await seedTestTenant(h, 'B3CB');
     const before = await h.owner.kpiRangeMark.count({ where: { tenantId: B.tenantId } });

@@ -44,8 +44,12 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
   const post = (path: string, body: object, who: SA = sa) =>
     h.http().post(`${api}/platform${path}`).set(who.headers).send(body);
   // D4: manual runs are asynchronous — wait for the run to finish.
-  const runJob = async (key: string, asOf: string) => {
-    const r = await runJobAndWait(h, sa.headers, key, { asOf, reason: 'Integration test run' });
+  const runJob = async (key: string, asOf: string, tenantId?: string) => {
+    const r = await runJobAndWait(h, sa.headers, key, {
+      asOf,
+      ...(tenantId ? { tenantId } : {}),
+      reason: 'Integration test run',
+    });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     return r;
   };
@@ -325,8 +329,8 @@ describeDb('Phase 3 — plans & billing: catalogue, subscriptions, add-ons, paym
     const T = await seedTestTenant(h, 'USG');
     await login(h, T.code);
     const today = todayIn('Asia/Kolkata');
-    await runJob('usage.metering', today);
-    await runJob('usage.metering', today);
+    await runJob('usage.metering', today, T.tenantId);
+    await runJob('usage.metering', today, T.tenantId);
     const rows = await withTenantTx(app, T.tenantId, (tx) => tx.usageDaily.findMany());
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ activeUsersPeriod: 1, activeUsersDay: 1, totalUsers: expect.any(Number) });

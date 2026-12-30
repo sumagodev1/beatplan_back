@@ -12,7 +12,9 @@ import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
+import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
 import { FilterOptionsController, MobileFilterOptionsController } from './filters/filters.controller.js';
@@ -28,7 +30,7 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 import { FigureCards } from './widgets/figure-cards.js';
 import { WorkCards } from './widgets/work-cards.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B5: dashboards; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B7a: export frame. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule],
   controllers: [
@@ -48,6 +50,8 @@ import { WorkCards } from './widgets/work-cards.js';
     FactsReader,
     AttendanceFacts,
     TrackingFacts,
+    FactsBackfill,
+    FactsRetention,
     FigureReader,
     FigureEngine,
     FigureAccess,
