@@ -539,6 +539,8 @@ export class FiguresService {
     const user = p.subject.subject.kind === 'USER' ? p.subject.subject.id : null;
     const today = p.days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
     const yesterday = addDays(c.today, -1);
+    // the first day the rollover has to do: the backfill does the days before an upgrade
+    const first = c.since.upgraded ? addDays(c.since.upgraded, -1) : c.since.created;
     // the period and, in a comparison, the one before it: a change that waits there still moves the answer
     const parts = this.shownDays(p).flatMap((d) => {
       const stored =
@@ -559,7 +561,7 @@ export class FiguresService {
     });
     const [r] = await tx.$queryRaw<{ at: Date | null }[]>`
       SELECT LEAST(${Prisma.join(parts, ', ')}, CASE WHEN ${today} THEN st.today_at END) AS at
-        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed,
+        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${first}::date) AS missed,
                      max(f.period_at) AS period_at, max(f.today_at) AS today_at
                 FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) st`;
     return r?.at && r.at < c.now ? r.at : c.now;
