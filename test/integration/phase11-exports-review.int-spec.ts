@@ -289,7 +289,7 @@ describeDb('Phase 11 B7b — security review of the customer export', () => {
           },
         });
       const lost = await person('E3', '9876511103');
-      const keeps = await person('E4', '9876511104');
+      const keeps = await person('E4', '9876511106');
       const without = await person('E5', '9876511105');
       const roles = [lost, keeps, without].map((userId) => ({ tenantId, userId, roleId: own.id }));
       await h.owner.userRole.createMany({ data: [...roles, { tenantId, userId: keeps, roleId }] });
