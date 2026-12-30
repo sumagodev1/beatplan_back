@@ -250,6 +250,23 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
           { scope: 'TERRITORY_SUBTREE', keys: ['report.export.run'] },
         ],
       },
+      // may see customers, but no visits
+      shops: {
+        name: 'Viewer shops',
+        mobile: '9000007824',
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...STANDARD, 'customer.record.view'] }],
+      },
+      // customers of the whole organization, visits only of the north
+      half: {
+        name: 'Viewer half',
+        mobile: '9000007825',
+        places: [['ORG_REPORTING', f.nodes.north]],
+        grants: [
+          { scope: 'ORG', keys: [...STANDARD, 'customer.record.view'] },
+          { scope: 'REPORTING_SUBTREE', keys: ['visit.record.view'] },
+        ],
+      },
       // opens the reports without a view key: no phone numbers
       data: {
         name: 'Viewer data',
@@ -810,6 +827,51 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       const open = await run('RPT-10', { columns: ['customer', 'phone'] }, 'data');
       expect([open.columns.map((c) => c.key), open.hiddenFields]).toEqual([['customer'], ['Phone']]);
       expect((await post('RPT-10', { filters: { customerId: ids.One } }, 'north')).status).toBe(404);
+    });
+
+    it('when and how often a customer was visited needs the key for visits, in its scope', async () => {
+      const VISITS = ['last_before', 'visits', ...DATES];
+      const all = ['customer', 'due', 'covered', ...VISITS];
+      const said = ['Last visit before', 'Visits', 'Last visit', 'Days since', 'Next due'];
+      for (const who of ['shops', 'data']) {
+        const r = await run('RPT-10', { columns: [...all, 'coverage'] }, who);
+        expect([r.columns.map((c) => c.key), r.hiddenFields], who).toEqual([
+          ['customer', 'due', 'covered', 'coverage'],
+          said,
+        ]);
+        // neither a cell nor the totals line carries them
+        expect(JSON.stringify([r.rows, r.totals]), who).not.toMatch(
+          /"(last_before|visits|last_visit|days_since|next_due)"/,
+        );
+        for (const key of VISITS) {
+          const x = await post('RPT-10', { sort: { key, dir: 'DESC' } }, who);
+          expect([x.status, x.body.error.details], `${who} ${key}`).toEqual([
+            403,
+            { reason: 'FIELD_NOT_ALLOWED', field: key },
+          ]);
+        }
+        // c9 is not due: that nobody came is only known from visits
+        const none = table(
+          await run(
+            'RPT-10',
+            { columns: ['customer'], filters: { userId: org.f.users.A, state: ['NOT_VISITED'] } },
+            who,
+          ),
+        );
+        expect(none.sort(), who).toEqual(['c3', 'c7']);
+      }
+      const mine = { columns: ['customer'], filters: { userId: org.f.users.A, state: ['NOT_VISITED'] } };
+      expect(table(await run('RPT-10', mine)).sort()).toEqual(['c3', 'c7', 'c9']);
+
+      // both keys, but the visits only of a part of the customers: the others keep their row without them
+      const r = await run('RPT-10', { columns: all, pageSize: 100 }, 'half');
+      const whole = await run('RPT-10', { columns: all, pageSize: 100 });
+      expect(r.pagination.total).toBe(whole.pagination.total);
+      const by = (x: Run) => new Map(x.rows.map((row) => [shown(row, 'customer'), row]));
+      const [part, full] = [by(r), by(whole)];
+      expect(shown(part.get('c1')!, 'visits')).toBe(shown(full.get('c1')!, 'visits'));
+      for (const key of VISITS) expect(shown(part.get('One')!, key), key).toBe('(SCOPE)');
+      expect(shown(part.get('One')!, 'due')).toBe(shown(full.get('One')!, 'due'));
     });
 
     it('pages of the same calculation fit together, also with a search', async () => {

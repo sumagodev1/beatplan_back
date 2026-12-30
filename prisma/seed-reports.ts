@@ -189,6 +189,8 @@ const COVERAGE_STATES = coded({
   NO_INTERVAL: L('No visit interval', 'विज़िट अंतराल नहीं', 'भेटीचा कालावधी नाही'),
 });
 const CUSTOMERS = { module: 'customers' };
+/** When and how often somebody was at a customer: only for whoever may see visits, as in the customer's own timeline */
+const VISITED = { requires: ['visit.record.view'], module: 'visits' };
 const CUSTOMER = col('customer', 'CUSTOMER', L('Customer', 'ग्राहक', 'ग्राहक'), { term: 'customer', ...CUSTOMERS });
 const BEAT = col('beat', 'TEXT', L('Beat', 'बीट', 'बीट'), { term: 'beat' });
 const COUNTED = col('counted', 'BOOLEAN', L('Counted', 'गिना गया', 'मोजली'), {
@@ -581,14 +583,14 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       col('territory', 'TEXT', L('Territory', 'क्षेत्र', 'प्रदेश'), { term: 'territory' }),
       col('assigned', 'TEXT', L('Assigned to', 'किसे सौंपा', 'कोणाकडे')),
       col('interval', 'NUMBER', L('Interval (days)', 'अंतराल (दिन)', 'कालावधी (दिवस)')),
-      col('last_before', 'DATE', L('Last visit before', 'पहले की अंतिम विज़िट', 'आधीची शेवटची भेट')),
+      col('last_before', 'DATE', L('Last visit before', 'पहले की अंतिम विज़िट', 'आधीची शेवटची भेट'), VISITED),
       col('due', 'BOOLEAN', L('Due', 'देय', 'देय')),
-      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), SUM),
+      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), { ...SUM, ...VISITED }),
       col('covered', 'BOOLEAN', L('Covered', 'कवर हुआ', 'कव्हर झाले')),
       col('coverage', 'PERCENT', L('Coverage %', 'कवरेज %', 'कव्हरेज %'), { total: 'OWN', ...LATE }),
-      col('last_visit', 'DATE', L('Last visit', 'अंतिम विज़िट', 'शेवटची भेट')),
-      col('days_since', 'NUMBER', L('Days since', 'कितने दिन पहले', 'किती दिवस झाले')),
-      col('next_due', 'DATE', L('Next due', 'अगली देय तारीख', 'पुढील देय तारीख')),
+      col('last_visit', 'DATE', L('Last visit', 'अंतिम विज़िट', 'शेवटची भेट'), VISITED),
+      col('days_since', 'NUMBER', L('Days since', 'कितने दिन पहले', 'किती दिवस झाले'), VISITED),
+      col('next_due', 'DATE', L('Next due', 'अगली देय तारीख', 'पुढील देय तारीख'), VISITED),
       col('phone', 'TEXT', L('Phone', 'फ़ोन', 'फोन'), {
         ...CUSTOMERS,
         ...HIDDEN,
