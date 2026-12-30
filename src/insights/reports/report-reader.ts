@@ -179,7 +179,8 @@ export class ReportReader {
       cols.push(
         Prisma.sql`CASE WHEN ${open} THEN ${at('s', key)} END AS ${as}`,
         // always said, also when there is nothing behind it: otherwise the reason would tell that there is something
-        Prisma.sql`NOT ${open} AS ${Prisma.raw(`"${key}__h"`)}`,
+        // IS NOT TRUE: of a customer that nobody is assigned to, the scope answers neither yes nor no
+        Prisma.sql`(${open}) IS NOT TRUE AS ${Prisma.raw(`"${key}__h"`)}`,
       );
     }
     for (const x of (typeof ds.extra === 'function' ? ds.extra(run) : ds.extra) ?? []) {
@@ -791,7 +792,7 @@ export class ReportReader {
           isOnce(ds, run),
           () => tx.$queryRaw<{ some: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN customers cu ON cu.id = ${at('s', this.customerColumn(run, ds)!)}
-                          WHERE ${andAll(parts)} AND NOT ${this.access.customer(run.open, 'cu')}) AS some`,
+                          WHERE ${andAll(parts)} AND (${this.access.customer(run.open, 'cu')}) IS NOT TRUE) AS some`,
         );
         if (x?.some) why.add('NOT_VISIBLE');
         continue;

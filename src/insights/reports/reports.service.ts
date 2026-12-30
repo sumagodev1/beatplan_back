@@ -320,7 +320,8 @@ export class ReportsService {
     if (period && 'from' in period) refuseLong(period);
     const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
     refuseLong(days);
-    const closed = await this.figures.closedWeek(tx, days);
+    // the facts have no beat, so with one every value is counted live and nothing comes from the closure (§4.2b)
+    const closed = beatId ? null : await this.figures.closedWeek(tx, days);
     const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
 
     const wanted = input.columns ?? (group === null ? report.defaultColumns : asked.defaultColumns);
@@ -684,6 +685,8 @@ export class ReportsService {
           const v = values.get(r.userId!)?.find((x) => x.code === c.kpi);
           r.values[c.key] = v?.value ?? null;
           if (v?.reason) r.reasons[c.key] = v.reason;
+          // the source had no value here and said why; the figure has one
+          else if (v) delete r.reasons[c.key];
           r.changed ||= v?.changedSinceClosure === true;
         }
     }
