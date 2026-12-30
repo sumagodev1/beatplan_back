@@ -182,7 +182,12 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(before.length).toBeGreaterThan(5);
     await forget();
     await h.owner.kpiDirtyMark.createMany({
-      data: (await facts(past)).map((f) => ({ tenantId: org.tenantId, userId: f.userId, date: f.date, reason: 'test' })),
+      data: (await facts(past)).map((f) => ({
+        tenantId: org.tenantId,
+        userId: f.userId,
+        date: f.date,
+        reason: 'test',
+      })),
       skipDuplicates: true,
     });
     try {
