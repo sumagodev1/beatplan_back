@@ -681,30 +681,29 @@ export class WeekClosureService implements OnModuleInit {
     await tx.$executeRaw`CREATE TEMP TABLE kpi_daily_facts (LIKE public.kpi_daily_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
     await tx.$executeRaw`CREATE UNIQUE INDEX ON pg_temp.kpi_daily_facts (date, tenant_id, user_id, edition)`;
     await tx.$executeRaw`CREATE TEMP TABLE kpi_period_facts (LIKE public.kpi_period_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
-    try {
-      if (people.length) {
-        const c = await this.facts.context(tx, tenantId, today);
-        await tx.$executeRaw(
-          writeFactsSql(
-            c,
-            people.flatMap((u) => days.map(() => u)),
-            people.flatMap(() => days),
-          ),
-        );
-        const last = to < today ? to : today;
-        await this.periodFacts.blockInto(
-          tx,
-          tenantId,
-          { id: period.id, kind: 'WEEK', start: from, end: to },
-          last,
-          people,
-          'pg_temp.kpi_period_facts',
-        );
-      }
-      await this.freeze(tx, tenantId, randomUUID(), period, 'LIVE', 'week_preview', users);
-    } finally {
-      await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
+    // no `finally`: after an error the transaction is aborted, a DROP there would fail with 25P02 and hide the real cause;
+    // the rollback removes the temporary tables anyway
+    if (people.length) {
+      const c = await this.facts.context(tx, tenantId, today);
+      await tx.$executeRaw(
+        writeFactsSql(
+          c,
+          people.flatMap((u) => days.map(() => u)),
+          people.flatMap(() => days),
+        ),
+      );
+      const last = to < today ? to : today;
+      await this.periodFacts.blockInto(
+        tx,
+        tenantId,
+        { id: period.id, kind: 'WEEK', start: from, end: to },
+        last,
+        people,
+        'pg_temp.kpi_period_facts',
+      );
     }
+    await this.freeze(tx, tenantId, randomUUID(), period, 'LIVE', 'week_preview', users);
+    await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
   }
 
   private async row(tx: Tx, w: WeekClosure) {

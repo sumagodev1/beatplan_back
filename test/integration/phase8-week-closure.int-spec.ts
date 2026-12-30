@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { inject, vi } from 'vitest';
+import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -170,6 +172,32 @@ describeDb('Phase 8 module 6 — week closure: pending, summary frozen, carry to
     const mine = (await get(`/mobile/plans/week-summary?date=${A.today}`, field).expect(200)).body.data;
     expect(mine.employees).toHaveLength(1);
     expect(mine.employees[0]).toMatchObject({ planned: 3, completed: 1 });
+  });
+
+  it('an error inside the live preview comes out as itself, not as 25P02 of the aborted transaction', async () => {
+    const log = () => readFileSync(inject('errorLog'), 'utf8').split('\n').filter(Boolean);
+    const seen = log().length;
+    const spy = vi
+      .spyOn(PeriodFactsService.prototype, 'blockInto')
+      .mockImplementationOnce(async (tx) => tx.$executeRaw`SELECT 1 / 0`);
+    try {
+      await get(`/admin/planning/weeks/summary?date=${A.today}`, mgr).expect(500);
+    } finally {
+      spy.mockRestore();
+    }
+    // what the server logged (the test's own name is left out: it names 25P02)
+    const mine = log()
+      .slice(seen)
+      .map((l) => {
+        const { message, code, cause } = JSON.parse(l) as { message: string; code?: string; cause?: object };
+        return JSON.stringify({ message, code, cause });
+      });
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.join()).toContain('division by zero');
+    expect(mine.join()).not.toContain('25P02');
+    expect(mine.join()).not.toContain('current transaction is aborted');
+    // and the next preview works again
+    await get(`/admin/planning/weeks/summary?date=${A.today}`, mgr).expect(200);
   });
 
   it('closure (job at weekCloseTime on the last day): pending → summary frozen → carry to next week → plans done', async () => {
