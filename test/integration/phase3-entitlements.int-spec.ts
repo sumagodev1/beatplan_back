@@ -313,6 +313,7 @@ describeDb('Phase 3 — entitlements and quotas: module blocking, user quotas, o
     await login(h, T.code);
     // D4: manual runs are asynchronous — wait for the run to finish.
     const run = await runJobAndWait(h, sa.headers, 'usage.metering', {
+      tenantId: T.tenantId,
       asOf: todayIn('Asia/Kolkata'),
       reason: 'Dashboard test',
     });

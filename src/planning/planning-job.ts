@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { addDays, todayIn, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
+import { retryOnSerializationFailure } from '../common/prisma-errors.js';
 import type { JobContext, ScheduledJob } from '../jobs/scheduled-job.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
@@ -23,6 +24,9 @@ export type PlanningStep = {
    */
   runAlone?: (tenantId: string, day: IsoDay, nowHhMm: string) => Promise<Record<string, number>>;
 };
+
+/** How often a step (or a week closed by hand) that lost a deadlock starts again at once. */
+export const STEP_RETRIES = 2;
 
 /** Step order (lower first): the week closure runs before the daily plans so carried work reaches them (H2). */
 export const STEP_ORDER = {
@@ -114,9 +118,13 @@ export class PlanningMaintenanceJob implements ScheduledJob {
       try {
         const r = s.runAlone
           ? await s.runAlone(tenantId, localDay, now)
-          : await this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), {
-              timeoutMs: 600_000,
-            });
+          : // a step that lost a deadlock against somebody at work is rolled back whole: once more at once, not at the
+            // next run
+            await retryOnSerializationFailure(
+              () =>
+                this.prisma.withTenant(tenantId, (tx) => s.run(tx, tenantId, localDay, now), { timeoutMs: 600_000 }),
+              STEP_RETRIES,
+            );
         for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
       } catch (err) {
         totals.stepsFailed = (totals.stepsFailed ?? 0) + 1;

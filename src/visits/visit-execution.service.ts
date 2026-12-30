@@ -392,6 +392,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   ): Promise<VisitPatch & Record<string, unknown>> {
     const { tx, tenantId } = c;
     const p = VisitActionPayload.parse(raw);
+    // a visit that ends settles what is open on its work (exceptions, waiting records, their approvals)
+    if (category === 'DONE' || category === 'CANCELLED') await this.exceptions.lockWork(tx, before.id);
     const pol = await this.policyOf(tx, tenantId, before.userId);
     const flags = new Set(before.flags ?? []);
     // P10-BF65: evidence flags this transition established itself (always set, see flagChange)
