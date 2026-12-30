@@ -13,13 +13,15 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 import { leaveYearOf } from '../../src/leave/leave-rules.js';
 
 const api = '/api/v1';
-const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
+/** The weekly off of the test organization, never today (`weeklyOffAfter`) */
+let isOff: (d: string) => boolean;
 const nextWorking = (d: string) => {
   let x = addDays(d, 1);
-  while (isSunday(x)) x = addDays(x, 1);
+  while (isOff(x)) x = addDays(x, 1);
   return x;
 };
 const monday = (d: string) => addDays(d, -((new Date(`${d}T00:00:00Z`).getUTCDay() + 6) % 7));
@@ -56,6 +58,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     h = await createHarness();
     A = await seedTestTenant(h, 'P9L');
     B = await seedTestTenant(h, 'P9M');
+    isOff = await weeklyOffAfter(h, A.tenantId, A.today);
     field = await login(h, A.code);
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
@@ -88,7 +91,7 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
       [0, A.today],
       [1, d1],
       [2, d2],
-    ].filter(([, d]) => !isSunday(d as string)) as [number, string][];
+    ];
     const weeks = new Map<string, [number, string][]>();
     for (const it of items) weeks.set(monday(it[1]), [...(weeks.get(monday(it[1])) ?? []), it]);
     for (const list of weeks.values()) {
@@ -166,14 +169,14 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
     };
     const code = async (body: object, status: number): Promise<Err> =>
       (await apply(body).expect(status)).body.error as Err;
-    const sunday = (() => {
+    const off = (() => {
       let x = A.today;
-      while (!isSunday(x)) x = addDays(x, 1);
+      while (!isOff(x)) x = addDays(x, 1);
       return x;
     })();
-    expect(
-      (await code({ typeCode: 'CASUAL', fromDate: sunday, toDate: sunday, reason: 'r' }, 400)).details[0]!.code,
-    ).toBe('NO_WORKING_DAYS');
+    expect((await code({ typeCode: 'CASUAL', fromDate: off, toDate: off, reason: 'r' }, 400)).details[0]!.code).toBe(
+      'NO_WORKING_DAYS',
+    );
     expect(
       (await code({ typeCode: 'EARNED', fromDate: d1, toDate: d1, toHalf: 'FIRST', reason: 'r' }, 400)).details[0]!
         .code,
@@ -412,7 +415,6 @@ describeDb('Phase 9 module 4 — leave, balances, accrual, absence triggers (§4
   });
 
   it('no check-in by the cut-off → NO_CHECK_IN replanning to the manager; a late check-in cancels it', async () => {
-    if (isSunday(A.today)) return; // no planned work on the weekly off
     await send('/admin/planning/daily/generate', { date: A.today, ownerUserIds: [A.userId] }, mgr).expect(200);
     await send('/admin/planning/daily/publish', { date: A.today, ownerUserIds: [A.userId] }, mgr).expect(200);
     const job = h.app.get(FieldMaintenanceJob);

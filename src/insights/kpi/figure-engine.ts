@@ -172,6 +172,21 @@ export class FigureEngine {
     return out;
   }
 
+  /**
+   * How many ranges of these asks need their coverage calculated from the visits, because no stored week or month has
+   * exactly these days. `load` does this one range after the other.
+   */
+  async toCalculate(tx: Tx, c: FigureClock, since: FactsSince, asks: readonly Ask[]): Promise<number> {
+    const ranges = new Map<string, Range>();
+    for (const a of asks)
+      if (a.range.edition === 'LIVE' && a.range.from <= c.today && !this.gap(since, a.range, c.today))
+        if (partsOf(a).some((p) => ownMeasures(p.f).some((m) => measureOf(m)?.grain === 'PERIOD')))
+          ranges.set(rangeKey(a.range), a.range);
+    let n = 0;
+    for (const r of ranges.values()) if (!(await this.reader.storedPeriod(tx, r, r.edition))) n++;
+    return n;
+  }
+
   /** Values of the asks for these rows (default: the total only). */
   async cells(
     tx: Tx,

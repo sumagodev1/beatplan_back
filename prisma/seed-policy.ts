@@ -38,6 +38,7 @@ export const POLICY_SECTION_KEYS = [
   'expense',
   'files',
   'targets',
+  'insights',
 ] as const;
 
 export const POLICY_FIELDS: PolicyFieldSeed[] = [
@@ -719,6 +720,18 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     max: 100,
     unit: '%',
     integer: true,
+  },
+  // Phase 11 B3d (§2.6): how long the KPI facts of a day are kept; the GPS figures follow gps.summaryRetentionMonths
+  {
+    path: 'insights.factsRetentionMonths',
+    kind: 'number',
+    default: 25,
+    label: 'Keep daily KPI figures for',
+    min: 13,
+    max: 60,
+    unit: 'months',
+    integer: true,
+    orgOnly: true,
   },
 ];
 

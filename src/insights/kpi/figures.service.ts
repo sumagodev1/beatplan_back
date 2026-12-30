@@ -55,6 +55,8 @@ export type BreakdownInput = z.output<typeof KpiBreakdownRequest>;
 
 /** People whose open marks a request calculates itself (§2.6 "On demand"). */
 const REFRESH_PEOPLE = 200;
+/** The caller of a calculation that nobody asked for */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
 const SETTLED_BY_CLOSURE = 'pending_visits';
 
@@ -238,6 +240,54 @@ export class FiguresService {
   formulasFor(c: FigureContext, s: Spot): ReadonlyMap<string, KpiFormula | null> {
     s.formulas ??= new Map(c.kpis.map((k) => [k.code, this.versionFor(c, k, s)?.formula ?? null]));
     return s.formulas;
+  }
+
+  /**
+   * For the closure of a week (§2.7), not for a request: the figures of whole nodes, with the definitions the week is
+   * closed with. They come from the CLOSED facts; a figure of which the closure keeps no copy (location data, tasks, new
+   * customers …) from the live ones, which are then the values at the closure. Nobody is looking, so there is no scope, no key and no access log: the caller
+   * must not show them to anybody without the checks of `plan`. To be called in the transaction that closed the week,
+   * after its facts were copied. `nodeId|code` → value; null = no value.
+   */
+  async closedNodeValues(
+    tx: Tx,
+    tenantId: string,
+    periodId: string,
+    nodeIds: readonly string[],
+    kpiCodes: readonly string[],
+    modules: ReadonlySet<string>,
+  ): Promise<Map<string, string | null>> {
+    const keys = [...new Set(nodeIds)];
+    const out = new Map<string, string | null>(keys.flatMap((id) => kpiCodes.map((code) => [`${id}|${code}`, null])));
+    const p = await tx.planningPeriod.findUnique({ where: { id: periodId } });
+    if (!p || p.kind !== 'WEEK' || p.status !== 'CLOSED') throw new Error('Not a closed week');
+    const days = { from: dateToDay(p.startDate), to: dateToDay(p.endDate) };
+    const { timezone } = await this.org.settingsOf(tx, tenantId);
+    const c = { tenantId, actorId: NOBODY, today: todayIn(timezone, new Date()), timezone };
+    const kpis = await this.definitions.load(tx);
+    const last = days.to < c.today ? days.to : c.today;
+    const formulas = new Map(
+      kpis.map((k) => [k.code, versionAtClosure(k.versions, last, p.closedAt)?.formula ?? null]),
+    );
+    const periodic = new Set<string>();
+    const asks = [...new Set(kpiCodes)].flatMap((code): Ask[] => {
+      const formula = formulas.get(code);
+      const d = derive(formula ?? null, formulas);
+      if (!formula) return [];
+      const a = kpiAccess(formula, formulas, { permissions: new Set(), modules, own: true });
+      if (!a.allowed) return [];
+      if (d.period && d.frozenAtClosure) periodic.add(code);
+      const range: Range = { ...days, edition: d.frozenAtClosure ? 'CLOSED' : 'LIVE' };
+      return [{ id: code, range, formula, formulas, leftOut: a.leftOut, counts: null }];
+    });
+    if (!asks.length || !keys.length) return out;
+    const rows: RowsOf = { by: 'NODE', treeKey: REPORTING_TREE, ids: keys };
+    const scoped: Scoped = { subject: { kind: 'ORG' }, filters: {}, limit: null };
+    const loaded = await this.engine.load(tx, c, await this.engine.since(tx, c, kpis), scoped, asks, rows);
+    for (const [code, cells] of await this.engine.cells(tx, loaded, asks, keys))
+      if (!periodic.has(code) || loaded.stored.has(rangeKey({ ...days, edition: 'CLOSED' })))
+        for (const [id, cell] of cells) out.set(`${id}|${code}`, cell.value);
+    return out;
   }
 
   /**
@@ -546,6 +596,18 @@ export class FiguresService {
       ...(item.previous ? both('previous', item.previous.spot) : []),
       ...item.trend.flatMap((s, i) => both(`t${i}`, s)),
     ];
+  }
+
+  /** Ranges of this answer whose coverage has to be calculated; items with a different depth are read apart. */
+  async toCalculate(tx: Tx, p: FigurePlan): Promise<number> {
+    const groups = new Map<string, Ask[]>();
+    for (const item of p.items) {
+      const key = JSON.stringify(item.opening.limit);
+      groups.set(key, [...(groups.get(key) ?? []), ...this.asksOf(p, item)]);
+    }
+    let n = 0;
+    for (const asks of groups.values()) n += await this.engine.toCalculate(tx, p.c, p.c.since, asks);
+    return n;
   }
 
   private frozen(p: FigurePlan, item: Planned, s: Spot): boolean {

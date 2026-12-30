@@ -38,6 +38,7 @@ import type {
 } from '../sync/visit-hooks.js';
 import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
+import { doneTaskStates, productiveBy } from './visit-productive.js';
 import { VisitHandoverService } from './visit-handover.service.js';
 import {
   missingEvidence,
@@ -63,23 +64,28 @@ export async function decideProductive(
   form: boolean,
   visitId: string,
 ): Promise<boolean> {
+  let outcome = false;
   for (const code of codes) {
     const [r] = await tx.$queryRaw<{ metadata: unknown }[]>`
       SELECT mv.metadata FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
        WHERE ml.key = 'visit_outcome' AND mv.code = ${code} AND mv.active LIMIT 1`;
-    if (r && obj(r.metadata).productive === true) return true;
+    if (r && obj(r.metadata).productive === true) outcome = true;
   }
-  if ((rule === 'OUTCOME_OR_FORM' || rule === 'OUTCOME_OR_FORM_OR_TASK') && form) return true;
-  if (rule === 'OUTCOME_OR_TASK' || rule === 'OUTCOME_OR_FORM_OR_TASK') {
-    // review M5: a task linked to the visit is in a DONE-category state of the published task workflow
-    const wf = await loadPublishedWorkflow(tx, 'task');
-    const done = (wf?.definition.states ?? []).filter((st) => st.category === 'DONE').map((st) => st.code);
-    return (
+  // B3d review (P11-B76): the part of the outcome and the form, and the rule, are kept with the visit as decided now; a
+  // task that enters or leaves a DONE state later changes only its own part (recheckProductive)
+  const base = productiveBy(rule, { outcome, form, task: false });
+  await tx.$executeRaw`UPDATE visits SET productive_base = ${base}, productive_rule = ${rule} WHERE id = ${visitId}::uuid`;
+  // review M5: a task linked to the visit is in a DONE-category state of the published task workflow (read only when
+  // the rule counts tasks and nothing else made the visit productive)
+  const needTask = !base && productiveBy(rule, { outcome, form, task: true });
+  let task = false;
+  if (needTask) {
+    const done = await doneTaskStates(tx);
+    task =
       done.length > 0 &&
-      !!(await tx.task.findFirst({ where: { visitId, deletedAt: null, status: { in: done } }, select: { id: true } }))
-    );
+      !!(await tx.task.findFirst({ where: { visitId, deletedAt: null, status: { in: done } }, select: { id: true } }));
   }
-  return false;
+  return productiveBy(rule, { outcome, form, task });
 }
 
 const obj = (v: unknown): Record<string, unknown> =>
@@ -392,6 +398,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   ): Promise<VisitPatch & Record<string, unknown>> {
     const { tx, tenantId } = c;
     const p = VisitActionPayload.parse(raw);
+    // a visit that ends settles what is open on its work (exceptions, waiting records, their approvals)
+    if (category === 'DONE' || category === 'CANCELLED') await this.exceptions.lockWork(tx, before.id);
     const pol = await this.policyOf(tx, tenantId, before.userId);
     const flags = new Set(before.flags ?? []);
     // P10-BF65: evidence flags this transition established itself (always set, see flagChange)

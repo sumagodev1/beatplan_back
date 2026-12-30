@@ -21,6 +21,11 @@ export type TenantStep = {
    * status, its modules and its subscription. All other steps are work for people: only where the organization operates.
    */
   retention?: true;
+  /**
+   * Long work that nobody waits for (the KPI backfill, B3d review): in a run of the job it runs only after the other
+   * steps of EVERY organization, and all organizations share one {@link StepRound} (one budget for the whole round).
+   */
+  late?: true;
   /** the whole step in one transaction */
   run?: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
   /**
@@ -33,8 +38,17 @@ export type TenantStep = {
     day: IsoDay,
     nowHhMm: string,
     now: Date,
+    round: StepRound,
   ) => Promise<Record<string, number>>;
 };
+
+/**
+ * Shared by the late steps of all organizations in one run of the job: when they began (performance.now()), whether one
+ * of them has worked yet (the first always may, even on a spent budget), and the organization where the budget ran out:
+ * the next round begins with it when it got no work done (`stoppedWorked` false), else with the one after it, so the
+ * organizations really take turns (B3d code review).
+ */
+export type StepRound = { startedMs: number; worked?: boolean; stoppedAt?: string; stoppedWorked?: boolean };
 
 /** Runs `fn` in a new transaction of the step's organization (RLS tenant set). */
 export type StepTx = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -53,6 +67,9 @@ export abstract class TenantStepsJob implements ScheduledJob {
   readonly repeatEveryMinutes?: number;
   protected readonly steps: TenantStep[] = [];
   private readonly lastRun = new Map<string, number>();
+  /** the organization where the late steps of the last round ran out of budget, and whether it worked in that round */
+  private lateFrom: string | undefined;
+  private lateWorked = false;
 
   constructor(
     protected readonly prisma: PrismaService,
@@ -77,12 +94,22 @@ export abstract class TenantStepsJob implements ScheduledJob {
 
   /**
    * Every step for one organization (manual runs, tests). `only` limits to some step keys; `now` / `day` / `hhmm`
-   * simulate another moment (tests).
+   * simulate another moment (tests). `pass`: only the steps that are not late (`work`) or only the late ones (`late`);
+   * without it all of them, in order. `round`: the budget of the late steps (a new one without it).
    */
   async runTenant(
     tenantId: string,
-    o: { day?: IsoDay; hhmm?: string; now?: Date; only?: string[]; scheduled?: boolean } = {},
+    o: {
+      day?: IsoDay;
+      hhmm?: string;
+      now?: Date;
+      only?: string[];
+      scheduled?: boolean;
+      pass?: 'work' | 'late';
+      round?: StepRound;
+    } = {},
   ): Promise<Record<string, number>> {
+    const round = o.round ?? { startedMs: performance.now() };
     const totals: Record<string, number> = {};
     const t = await this.prisma.client.tenant.findUniqueOrThrow({
       where: { id: tenantId },
@@ -95,6 +122,7 @@ export abstract class TenantStepsJob implements ScheduledJob {
     const modules = new Set(operating ? await this.entitlements.enabledModules(tenantId) : []);
     for (const s of [...this.steps].sort((a, b) => a.order - b.order)) {
       if (o.only && !o.only.includes(s.key)) continue;
+      if (o.pass && (o.pass === 'late') !== !!s.late) continue;
       if (!operating && !s.retention) continue;
       if (s.modules?.some((m) => !modules.has(m))) {
         totals.stepsSkipped = (totals.stepsSkipped ?? 0) + 1;
@@ -106,7 +134,7 @@ export abstract class TenantStepsJob implements ScheduledJob {
       try {
         const inTx: StepTx = (fn) => this.prisma.withTenant(tenantId, fn, { timeoutMs: 600_000 });
         const r = s.runChunked
-          ? await s.runChunked(inTx, tenantId, day, hhmm, now)
+          ? await s.runChunked(inTx, tenantId, day, hhmm, now, round)
           : await inTx((tx) => s.run!(tx, tenantId, day, hhmm, now));
         this.lastRun.set(lk, now.getTime());
         for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
@@ -131,25 +159,45 @@ export abstract class TenantStepsJob implements ScheduledJob {
     let attempted = 0;
     let failed = 0;
     let skipped = 0;
-    for (const t of tenants) {
-      attempted++;
-      try {
-        const r = await this.prisma.withSessionLock(`${this.key}:${t.id}`, () =>
-          this.runTenant(t.id, {
-            day: ctx.asOfFixed ? ctx.asOf : undefined,
-            scheduled: ctx.trigger === 'SCHEDULE',
-          }),
-        );
-        if (!r.locked) {
-          skipped++;
-          continue;
-        }
-        for (const [k, v] of Object.entries(r.value)) totals[k] = (totals[k] ?? 0) + v;
-        if (r.value.stepsFailed) failed++;
-      } catch (err) {
-        failed++;
-        logger.error({ err, tenantId: t.id, job: this.key }, 'job failed for organization');
+    const late = this.steps.some((s) => s.late);
+    // first the work of every organization, then the late steps of all of them with one budget (B3d review): today's
+    // figures of the last organization never wait behind the backfill of the first
+    const passes: ('work' | 'late' | undefined)[] = late ? ['work', 'late'] : [undefined];
+    const round: StepRound = { startedMs: performance.now() };
+    for (const pass of passes) {
+      let list = tenants;
+      if (pass === 'late') {
+        round.startedMs = performance.now();
+        const at = this.lateFrom ? tenants.findIndex((t) => t.id === this.lateFrom) : -1;
+        const k = at < 0 ? 0 : (at + (this.lateWorked ? 1 : 0)) % tenants.length;
+        if (k > 0) list = [...tenants.slice(k), ...tenants.slice(0, k)];
       }
+      for (const t of list) {
+        if (pass !== 'late') attempted++;
+        try {
+          const r = await this.prisma.withSessionLock(`${this.key}:${t.id}`, () =>
+            this.runTenant(t.id, {
+              day: ctx.asOfFixed ? ctx.asOf : undefined,
+              scheduled: ctx.trigger === 'SCHEDULE',
+              pass,
+              round,
+            }),
+          );
+          if (!r.locked) {
+            if (pass !== 'late') skipped++;
+            continue;
+          }
+          for (const [k, v] of Object.entries(r.value)) totals[k] = (totals[k] ?? 0) + v;
+          if (r.value.stepsFailed && pass !== 'late') failed++;
+        } catch (err) {
+          if (pass !== 'late') failed++;
+          logger.error({ err, tenantId: t.id, job: this.key }, 'job failed for organization');
+        }
+      }
+    }
+    if (late) {
+      this.lateFrom = round.stoppedAt;
+      this.lateWorked = !!round.stoppedWorked;
     }
     return { organizations: tenants.length, attempted, failed, skipped, ...totals };
   }

@@ -4,6 +4,8 @@ import pg from 'pg';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
 
 const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
@@ -452,6 +454,48 @@ describeDb('Phase 11 B3c — the cases of §2.4', () => {
       await run([[u, d]]);
       const f = await fact(u, d);
       expect([f.expectedMinutes, f.trackedMinutes]).toEqual([1440, 1440]);
+    } finally {
+      await zone('Asia/Kolkata');
+    }
+  });
+
+  it('security check L1: after a change of the time zone a day that still has all its positions gets its minutes (the positions of its window are counted, not its old recorded_on)', async () => {
+    const u = await person();
+    const d = addDays(A.today, -3);
+    // a whole day of Singapore, recorded while the organization was in Kolkata: the first 2½ hours have the day before
+    // as recorded_on
+    const t0 = new Date(`${d}T00:00:00+08:00`).getTime();
+    for (let k = 0; k < 96; k++)
+      await c.query(
+        `INSERT INTO location_samples (id, tenant_id, user_id, recorded_at, recorded_on, lat, lng, accuracy_m)
+         VALUES (gen_random_uuid(), $1, $2, $3, ($3::timestamptz AT TIME ZONE 'Asia/Kolkata')::date, 18.52 + $4 * 0.0001, 73.85, 10)`,
+        [T, u, new Date(t0 + k * 15 * 60_000), k],
+      );
+    await zone('Asia/Singapore');
+    try {
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: T,
+          userId: u,
+          date: D(d),
+          checkInAt: new Date(`${d}T00:05:00+08:00`),
+          checkOutAt: new Date(`${d}T23:50:00+08:00`),
+          source: 'SYNC',
+        },
+      });
+      // the summary of the day in the new zone counts all 96
+      await h.app.get(PrismaService).withTenant(T, async (tx) => {
+        await tx.$executeRaw`INSERT INTO location_summary_dirty (tenant_id, user_id, date) VALUES (${T}::uuid, ${u}::uuid, ${d}::date)`;
+        await h.app.get(TrackingAdminService).summarize(tx, T, addDays(d, 1));
+      });
+      expect(
+        (await h.owner.locationDailySummary.findFirstOrThrow({ where: { tenantId: T, userId: u, date: D(d) } }))
+          .samples,
+      ).toBe(96);
+      await run([[u, d]]);
+      const f = await fact(u, d);
+      expect(f.trackedMinutes).toBeGreaterThan(1300);
     } finally {
       await zone('Asia/Kolkata');
     }

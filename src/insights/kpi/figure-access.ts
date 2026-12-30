@@ -72,11 +72,12 @@ export class FigureAccess {
   async candidates(tx: Tx, auth: AuthContext, surfaces: readonly string[], today: IsoDay): Promise<SubjectInput[]> {
     const scopes = new Set(surfaces.map((k) => this.scope.grantOf(k).scope));
     const out: SubjectInput[] = scopes.has('ORG') ? [{ kind: 'ORG' }] : [];
-    for (const scope of ['REPORTING_SUBTREE', 'TERRITORY_SUBTREE'] as const) {
-      if (!scopes.has(scope)) continue;
-      const id = await this.myNode(tx, auth, this.scope.treeOf(scope), today);
-      if (id) out.push({ kind: 'NODE', id });
-    }
+    // also when the screen is open for everybody: a figure's own key may reach only my node
+    if ([...scopes].some((x) => x !== 'OWN'))
+      for (const tree of TREES) {
+        const id = await this.myNode(tx, auth, tree, today);
+        if (id) out.push({ kind: 'NODE', id });
+      }
     return [...out, { kind: 'ME' }];
   }
 

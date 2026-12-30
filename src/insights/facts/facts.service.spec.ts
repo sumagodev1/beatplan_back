@@ -84,7 +84,9 @@ describe('KPI facts job: chunk size and lock timeout (PHASE11 §2.6)', () => {
         clock += n * msPerDay;
         return Promise.resolve(n);
       });
-      const r = await svc.runMarks((fn) => fn(null as never), 't', '2027-01-10');
+      // the only statement of its own: the count of person-days set aside (B3d code review M1)
+      const tx = { $queryRaw: () => Promise.resolve([{ n: 0 }]) };
+      const r = await svc.runMarks((fn) => fn(tx as never), 't', '2027-01-10');
       expect(r.factDays).toBe(20_000);
       expect(sizes[0]).toBe(200);
       expect(sizes[5]).toBeGreaterThan(sizes[0]!); // it grew while fast
