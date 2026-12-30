@@ -89,7 +89,7 @@ export type FigureClock = {
   timezone: string;
   /** The caller */
   actorId: string;
-  /** Coverage of many people is not calculated from their visits here: BUILDING until the job has stored it */
+  /** Coverage of many people that the job is about to store is not calculated here: BUILDING until then */
   storedOnly?: boolean;
 };
 /** Measures that count the whole period, also the days after today (§2.2 "Running period"). */
@@ -527,6 +527,11 @@ export class FigureReader {
              : Prisma.sql`EXISTS (SELECT 1 FROM kpi_period_facts f WHERE f.period_id = pp.id AND f.edition = ${edition})`
          } LIMIT 1`;
     return p?.id ?? null;
+  }
+
+  /** The next run of the job stores coverage of exactly these days (at most about 30 minutes, P11-K72). */
+  storedNext(tx: Tx, c: FigureClock, r: Range): Promise<boolean> {
+    return r.edition === 'LIVE' ? this.periods.storedNext(tx, r, c.today) : Promise.resolve(false);
   }
 
   /** Coverage rows of a range in one edition (alias `f`), or null when that edition has none. */

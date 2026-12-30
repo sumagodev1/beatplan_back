@@ -62,7 +62,7 @@ export type Loaded = {
   gaps: Map<string, Missing>;
   /** Coverage of these ranges comes from the stored week or month, not from the gap rule */
   stored: Set<string>;
-  /** Coverage of these ranges was not calculated (`storedOnly`) */
+  /** Coverage of these ranges was not calculated: the job is about to store it (`storedOnly`) */
   waiting: Set<string>;
   /** Reason of a gap for one row by its own days (§2.8a); without it the days of the range count */
   rowGap: (key: string, r: Range) => Missing | null;
@@ -167,8 +167,10 @@ export class FigureEngine {
       if (period.length) {
         const has = ready && (await this.reader.storedPeriod(tx, r, r.edition));
         if (has) out.stored.add(k);
-        // an old week or month is read when it is stored; calculating it from its visits is the work of the backfill
-        if (!has && !gap && c.storedOnly && !personOf(scoped)) out.waiting.add(k);
+        // BUILDING must end: only for days that the job will store; any other range is calculated here
+        const waits = !has && !gap && c.storedOnly && !personOf(scoped) && (await this.reader.storedNext(tx, c, r));
+        if (waits) out.waiting.add(k);
+        // with a gap: an old week or month is read when it is stored; calculating it is the work of the backfill
         else if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
       }
     }

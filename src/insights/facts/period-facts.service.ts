@@ -50,7 +50,27 @@ export class PeriodFactsService {
        ORDER BY kind, start_date`;
   }
 
-  /** Step `period`: every period of `periodsOn`, in blocks of people. */
+  /** What the next run writes: the periods of `periodsOn`, and every older one that a mark reached (ids of the marks). */
+  private async nextRun(tx: Tx, today: IsoDay): Promise<{ periods: PeriodRow[]; marks: Map<string, bigint[]> }> {
+    const on = await this.periodsOn(tx, today);
+    const rows = await tx.$queryRaw<(PeriodRow & { ids: bigint[] })[]>`
+      SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end", array_agg(m.id) AS ids
+        FROM kpi_period_marks m JOIN planning_periods pp ON pp.id = m.period_id
+       GROUP BY pp.id ORDER BY pp.start_date DESC, pp.kind`;
+    const seen = new Set(on.map((p) => p.id));
+    return {
+      periods: [...on, ...rows.filter((p) => !seen.has(p.id)).map(({ ids: _i, ...p }) => p)],
+      marks: new Map(rows.map((r) => [r.id, r.ids])),
+    };
+  }
+
+  /** Will the next run store coverage of exactly these days? All other ranges are never stored. */
+  async storedNext(tx: Tx, d: { from: IsoDay; to: IsoDay }, today: IsoDay): Promise<boolean> {
+    const { periods } = await this.nextRun(tx, today);
+    return periods.some((p) => p.start === d.from && p.end === d.to && p.start <= today);
+  }
+
+  /** Step `period`: every period of `nextRun`, in blocks of people. */
   async run(
     inTx: StepTx,
     tenantId: string,
@@ -61,18 +81,7 @@ export class PeriodFactsService {
   ): Promise<Record<string, number>> {
     // §2.6 "Older periods" (v2.2): the periods a mark reached, however old. Marks are append-only (review P11-B42):
     // the ids read here are deleted after their period is calculated; a mark written meanwhile stays for the next run
-    const { periods, marks } = await inTx(async (tx) => {
-      const on = await this.periodsOn(tx, today);
-      const rows = await tx.$queryRaw<(PeriodRow & { ids: bigint[] })[]>`
-        SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end", array_agg(m.id) AS ids
-          FROM kpi_period_marks m JOIN planning_periods pp ON pp.id = m.period_id
-         GROUP BY pp.id ORDER BY pp.start_date DESC, pp.kind`;
-      const seen = new Set(on.map((p) => p.id));
-      return {
-        periods: [...on, ...rows.filter((p) => !seen.has(p.id)).map(({ ids: _i, ...p }) => p)],
-        marks: new Map(rows.map((r) => [r.id, r.ids])),
-      };
-    });
+    const { periods, marks } = await inTx((tx) => this.nextRun(tx, today));
     let rows = 0;
     for (const p of periods) {
       // a period that has not begun has no coverage yet (review should): its marks go, it is calculated once it begins

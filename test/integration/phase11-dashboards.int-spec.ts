@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
 import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS, grantFix } from '../fixtures/kpi-fix.js';
 import {
@@ -41,6 +42,8 @@ const ORG = 'dashboard.org.view';
 const WEB = 'portal.org.access';
 const PHONE = 'portal.mobile.access';
 const WEEK = { from: FIX.from, to: FIX.to };
+
+const PRESETS = 'TODAY YESTERDAY THIS_WEEK LAST_WEEK THIS_MONTH LAST_MONTH LAST_7_DAYS LAST_30_DAYS'.split(' ');
 
 /**
  * Dashboards (PHASE11_CONTRACT §3, §8.2). Reporting tree: Root > Region > Team T, Team U; Root > Other. Territory tree:
@@ -873,6 +876,79 @@ describeDb('Phase 11 B5 — dashboards', () => {
       )!;
       expect(items(mine.data!).map((x) => x[2])).not.toContain('BUILDING');
       await h.owner.kpiPeriodCalculated.createMany({ data: calculated });
+    });
+
+    it('coverage of every period: as the web, and BUILDING only for days that the next run of the job stores', async () => {
+      const { tenantId } = o;
+      const row = await stored('BUSINESS_HEAD', 'kpi_row');
+      const { templateId } = await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: row.id } });
+      const card2 = await h.owner.dashboardWidget.create({
+        data: { tenantId, templateId, widgetKey: 'coverage', config: {}, sortOrder: 999 },
+      });
+      type Item = Figures['items'][number] & { previous?: string | null };
+      const coverage = (d: Data): Item[] => {
+        const all = ('value' in d.data ? [(d.data as { value: Item }).value] : (d.data as Figures).items) as Item[];
+        return all.filter((i) => i.code === 'coverage_pct');
+      };
+      const both = (list: Item[]) => list.map((i) => [i.value, i.reason, i.previous]);
+      const onPhone = async (period: string) => {
+        const d = (await phone('headPhone', { period })).body.data as Phone;
+        return both([row.id, card2.id].flatMap((x) => coverage(d.data.find((y) => y.id === x)!.data!)));
+      };
+      const onWeb = async (preset: string) => {
+        const cards = [
+          await data('head', row.id, { period: { preset } }),
+          await data('head', card2.id, { period: { preset } }),
+        ];
+        return both(cards.flatMap(coverage));
+      };
+      /** Coverage is compared with the whole week or month before, which can be one that waits too */
+      const before: Record<string, string> = { THIS_WEEK: 'LAST_WEEK', THIS_MONTH: 'LAST_MONTH' };
+      const waiting = async () => {
+        const seen = new Map<string, unknown[][]>();
+        for (const p of PRESETS) seen.set(p, await onPhone(p));
+        const out = PRESETS.filter((p) => seen.get(p)!.some(([, reason]) => reason === 'BUILDING'));
+        for (const p of PRESETS) {
+          const web = await onWeb(p);
+          expect(web, p).toHaveLength(2);
+          expect(web.flat(), p).not.toContain('BUILDING');
+          const waits = (x: string | undefined) => out.includes(x ?? '');
+          const expected = web.map(([value, reason, previous]) => [
+            ...(waits(p) ? [null, 'BUILDING'] : [value, reason]),
+            waits(before[p]) ? null : previous,
+          ]);
+          expect(seen.get(p), p).toEqual(expected);
+        }
+        return out;
+      };
+      const job = () =>
+        h.app
+          .get(InsightsFactsJob)
+          .runTenant(tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['period'] });
+      const forget = () => h.owner.kpiPeriodCalculated.deleteMany({ where: { tenantId } });
+      try {
+        await forget();
+        expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH', 'LAST_MONTH']);
+        await job();
+        expect(await waiting()).toEqual([]);
+        // an organization created this month: nothing keeps the month before, so nobody waits for it
+        const december = { tenantId, kind: 'MONTH', startDate: D('2026-12-01') };
+        await h.owner.planningPeriod.updateMany({
+          where: december,
+          data: { startDate: D('1990-12-01'), endDate: D('1990-12-31') },
+        });
+        await forget();
+        expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH']);
+        await job();
+        expect(await waiting()).toEqual([]);
+        await h.owner.planningPeriod.updateMany({
+          where: { ...december, startDate: D('1990-12-01') },
+          data: { startDate: D('2026-12-01'), endDate: D('2026-12-31') },
+        });
+        await job();
+      } finally {
+        await h.owner.dashboardWidget.delete({ where: { id: card2.id } });
+      }
     });
 
     it('somebody without any dashboard key has the own day, and no other', async () => {
