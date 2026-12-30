@@ -21,7 +21,7 @@ import { keepRoleManagers } from '../rbac/role-managers.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { EmployeesService } from './employees.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { visitInCategory } from '../visits/visit-states.js';
 import { entityPermissionKey } from '../entities/entity-permissions.js';
 import { TeamsService } from './teams.service.js';
 import { contactWarnings, phoneContact, unsentAfter, type WorkingDaysProvider } from './phone-contact.js';
@@ -906,14 +906,10 @@ export const CUSTOMERS_GROUP: DependentGroupDef = {
                     WHERE assigned_user_id = ${userId}::uuid AND deleted_at IS NULL`,
 };
 
-/**
- * Codes of the OPEN-category states of the published visit workflow (review H4: data, never a literal 'PLANNED' — a
- * renamed or second open state is handed over too). No published workflow → no open visits.
- */
-async function openVisitStates(tx: Tx): Promise<string[]> {
-  const wf = await loadPublishedWorkflow(tx, 'visit');
-  return (wf?.definition.states ?? []).filter((s) => s.category === 'OPEN').map((s) => s.code);
-}
+/** The person's open visits from a day on: open as the version of the workflow says that each visit runs in (H4). */
+const openVisitsOf = (userId: string, from: IsoDay) =>
+  Prisma.sql`v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.planned_date >= ${dayToDate(from)}
+             AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}`;
 
 export const VISITS_GROUP: DependentGroupDef = {
   key: 'visits',
@@ -923,40 +919,24 @@ export const VISITS_GROUP: DependentGroupDef = {
   module: 'visits',
   datedHandover: true,
   permissions: () => Promise.resolve([PERM.planReassign]),
-  count: async (tx, userId, from) =>
-    tx.visit.count({
-      where: {
-        userId,
-        deletedAt: null,
-        status: { in: await openVisitStates(tx) },
-        plannedDate: { gte: dayToDate(from) },
-      },
-    }),
+  count: async (tx, userId, from) => {
+    const [r] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM visits v WHERE ${openVisitsOf(userId, from)}`;
+    return r?.n ?? 0;
+  },
   sample: async (tx, userId, from) =>
-    (
-      await tx.visit.findMany({
-        where: {
-          userId,
-          deletedAt: null,
-          status: { in: await openVisitStates(tx) },
-          plannedDate: { gte: dayToDate(from) },
-        },
-        orderBy: [{ plannedDate: 'asc' }, { sequence: 'asc' }],
-        take: 5,
-        select: { id: true, plannedDate: true, customer: { select: { name: true } } },
-      })
-    ).map((v) => ({ id: v.id, label: `${dateToDay(v.plannedDate)} ${v.customer.name}` })),
+    tx.$queryRaw<{ id: string; label: string }[]>`
+      SELECT v.id::text, v.planned_date::text || ' ' || c.name AS label
+        FROM visits v JOIN customers c ON c.id = v.customer_id WHERE ${openVisitsOf(userId, from)}
+       ORDER BY v.planned_date, v.sequence, v.id LIMIT 5`,
   apply: async (tx, ctx, userId, _mode, toUserId, from) => {
-    const open = await openVisitStates(tx);
-    if (!open.length) return 0;
     // review M12: plan items stay in step with their moved visits — the work now belongs to the new person, so the
     // old person's planned items (weekly + daily copies) of those visits end as REASSIGNED (history kept)
     const [r] = await tx.$queryRaw<{ n: number }[]>`
       WITH moved AS (
-        UPDATE visits SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
-         WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
-           AND planned_date >= ${dayToDate(from)}
-        RETURNING id, version, planned_date, plan_item_id),
+        UPDATE visits v SET user_id = ${toUserId}::uuid, ${touch(ctx.actorUserId)}
+         WHERE ${openVisitsOf(userId, from)}
+        RETURNING v.id, v.version, v.planned_date, v.plan_item_id),
       -- P11-C49: the moment the visit left its first person, with the visit as that person's phone knows it
       trail AS (
         INSERT INTO visit_events (tenant_id, visit_id, kind, at, actor_user_id, source, data)

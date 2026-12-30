@@ -13,15 +13,106 @@ export const visitInCategory = (visit: Prisma.Sql, category: string): Prisma.Sql
     SELECT wd.version, s ->> 'code' FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
      WHERE wd.key = 'visit' AND s ->> 'category' = ${category} AND s ->> 'code' IS NOT NULL)`;
 
-/** What the states of these visits mean (as `visitInCategory`), by visit. */
-export async function visitCategories(tx: Tx, ids: string[]): Promise<Map<string, VisitState['category']>> {
-  const rows = await tx.$queryRaw<{ id: string; category: VisitState['category'] }[]>`
-    SELECT v.id::text, s ->> 'category' AS category
+/** The workflow version each of these visits runs in and what its state means there (as `visitInCategory`). */
+export async function visitMeanings(
+  tx: Tx,
+  ids: string[],
+): Promise<Map<string, { version: number; category?: VisitState['category'] }>> {
+  const rows = await tx.$queryRaw<{ id: string; version: number; category: VisitState['category'] | null }[]>`
+    SELECT v.id::text, v.workflow_version AS version, st.category
       FROM visits v
-      JOIN workflow_definitions wd ON wd.key = 'visit' AND wd.version = v.workflow_version,
-           jsonb_array_elements(wd.definition -> 'states') s
-     WHERE v.id = ANY(${ids}::uuid[]) AND s ->> 'code' = v.status`;
-  return new Map(rows.map((r) => [r.id, r.category]));
+      LEFT JOIN (SELECT wd.version, s ->> 'code' AS code, min(s ->> 'category') AS category
+                   FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+                  WHERE wd.key = 'visit' GROUP BY 1, 2) st ON st.version = v.workflow_version AND st.code = v.status
+     WHERE v.id = ANY(${ids}::uuid[])`;
+  return new Map(rows.map((r) => [r.id, { version: r.version, category: r.category ?? undefined }]));
+}
+
+type Version = { version: number; definition: WorkflowDefinition };
+type VisitTransition = WorkflowDefinition['transitions'][number];
+/** The workflow version a visit runs in, and the one published last. */
+export type VisitWorkflows = { own: Version; newest: Version };
+
+/**
+ * The transition an action makes on a visit in this state (build guide, decision 34: work under way stays on the old
+ * version). The visit's own version decides. Only when it has no such action there, the newest one does (a phone knows
+ * only that one): the same action from the same state, or from the states of the same category when all of them do the
+ * same. The visit then runs in that version. Null = neither fits, or more than one could be meant.
+ */
+export function visitTransition(
+  w: VisitWorkflows,
+  status: string,
+  action: string,
+): (Version & { transition: VisitTransition }) | null {
+  const mine = w.own.definition.transitions.find((t) => t.from === status && t.action === action);
+  if (mine) return { ...w.own, transition: mine };
+  if (w.own.version === w.newest.version) return null;
+  const { states, transitions } = w.newest.definition;
+  const category = w.own.definition.states.find((s) => s.code === status)?.category;
+  const from = (t: VisitTransition) => states.find((s) => s.code === t.from);
+  const fits = transitions.filter((t) => t.action === action && (!category || from(t)?.category === category));
+  const same = fits.find((t) => t.from === status);
+  if (same) return { ...w.newest, transition: same };
+  const effect = (t: VisitTransition) => JSON.stringify({ ...t, from: 0, labels: 0, onExit: from(t)?.onExit });
+  if (!category || new Set(fits.map(effect)).size !== 1) return null;
+  return { ...w.newest, transition: fits[0]! };
+}
+
+/** Every version of the visit workflow, by its number, and the one published last. */
+export async function visitWorkflows(tx: Tx): Promise<{ all: Map<number, Version>; newest: Version | null }> {
+  const rows = await tx.workflowDefinition.findMany({
+    where: { key: 'visit' },
+    select: { version: true, definition: true, isPublished: true },
+    orderBy: { version: 'desc' },
+  });
+  const all = new Map(
+    rows.flatMap((r) => {
+      const d = WorkflowDefinition.safeParse(r.definition);
+      return d.success ? [[r.version, { version: r.version, definition: d.data }] as const] : [];
+    }),
+  );
+  return { all, newest: all.get(rows.find((r) => r.isPublished)?.version ?? -1) ?? null };
+}
+
+/** Both workflows of one visit; a visit whose version is gone or cannot be read runs in the newest one. */
+export async function workflowsOfVisit(tx: Tx, visitId: string, newest: Version): Promise<VisitWorkflows> {
+  const v = await tx.visit.findUnique({ where: { id: visitId }, select: { workflowVersion: true } });
+  if (!v || v.workflowVersion === newest.version) return { own: newest, newest };
+  const row = await tx.workflowDefinition.findFirst({ where: { key: 'visit', version: v.workflowVersion } });
+  const d = WorkflowDefinition.safeParse(row?.definition);
+  return { own: d.success ? { version: v.workflowVersion, definition: d.data } : newest, newest };
+}
+
+/**
+ * Visits not checked in yet end through the workflow action `cancel` (`visitTransition`); a state without that action
+ * stays. `which`: condition on `v`. Returns how many ended.
+ */
+export async function cancelOpenVisits(
+  tx: Tx,
+  which: Prisma.Sql,
+  actorId: string | null,
+  note: string,
+): Promise<number> {
+  const visits = await tx.$queryRaw<{ id: string; version: number; status: string }[]>`
+    SELECT v.id::text, v.workflow_version AS version, v.status FROM visits v
+     WHERE v.check_in_at IS NULL AND v.deleted_at IS NULL AND ${which} ORDER BY v.id FOR UPDATE OF v`;
+  if (!visits.length) return 0;
+  const { all, newest } = await visitWorkflows(tx);
+  if (!newest) return 0;
+  const groups = new Map<string, typeof visits>();
+  for (const v of visits)
+    groups.set(`${v.version}:${v.status}`, [...(groups.get(`${v.version}:${v.status}`) ?? []), v]);
+  let n = 0;
+  for (const group of groups.values()) {
+    const { version, status } = group[0]!;
+    const to = visitTransition({ own: all.get(version) ?? newest, newest }, status, 'cancel');
+    if (!to) continue;
+    n += await tx.$executeRaw`
+      UPDATE visits SET status = ${to.transition.to}, workflow_version = ${to.version}, notes = COALESCE(notes, ${note}),
+             version = version + 1, updated_by = ${actorId}::uuid, updated_at = now()
+       WHERE id = ANY(${group.map((v) => v.id)}::uuid[])`;
+  }
+  return n;
 }
 
 /**
@@ -29,15 +120,9 @@ export async function visitCategories(tx: Tx, ids: string[]): Promise<Map<string
  * same code for something else.
  */
 export async function visitStates(tx: Tx) {
-  const rows = await tx.workflowDefinition.findMany({
-    where: { key: 'visit' },
-    select: { version: true, definition: true },
-  });
   const states = new Map<string, VisitState>();
-  for (const r of rows) {
-    const d = WorkflowDefinition.safeParse(r.definition);
-    for (const s of d.success ? d.data.states : []) states.set(`${r.version}:${s.code}`, s);
-  }
+  for (const w of (await visitWorkflows(tx)).all.values())
+    for (const x of w.definition.states) states.set(`${w.version}:${x.code}`, x);
   return {
     of: (v: { workflowVersion: number; status: string }): VisitState | undefined =>
       states.get(`${v.workflowVersion}:${v.status}`),

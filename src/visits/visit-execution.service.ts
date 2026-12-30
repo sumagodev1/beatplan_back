@@ -40,7 +40,7 @@ import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { doneTaskStates, productiveBy } from './visit-productive.js';
 import { VisitHandoverService } from './visit-handover.service.js';
-import { visitCategories } from './visit-states.js';
+import { visitMeanings } from './visit-states.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -790,7 +790,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   async enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]> {
     if (!rows.length) return rows;
     const ids = rows.map((r) => r.id);
-    const [outcomes, files, parts, customers, categories] = await Promise.all([
+    const [outcomes, files, parts, customers, meanings] = await Promise.all([
       tx.visitOutcome.findMany({ where: { visitId: { in: ids } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
       tx.fileMetadata.findMany({
         where: { parentType: 'visit', parentId: { in: ids }, deletedAt: null, status: { not: 'DELETED' } },
@@ -803,7 +803,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         where: { id: { in: uniq(rows.map((r) => r.customerId)) } },
         select: { id: true, name: true },
       }),
-      visitCategories(tx, ids),
+      visitMeanings(tx, ids),
     ]);
     const customerNames = new Map(customers.map((c) => [c.id, c.name] as const));
     const names = new Map(
@@ -819,7 +819,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       return {
         ...r,
         customerName: customerNames.get(r.customerId) ?? null,
-        statusCategory: categories.get(r.id),
+        statusCategory: meanings.get(r.id)?.category,
         outcomes: outcomes
           .filter((o) => o.visitId === r.id)
           .map((o) => ({ code: o.code, value: o.value === null ? null : Number(o.value), note: o.note })),

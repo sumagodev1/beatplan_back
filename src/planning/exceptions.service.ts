@@ -28,6 +28,7 @@ import {
 import { logger } from '../common/logging/logger.js';
 import { CommitOutcomeUnknownError, retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { cancelOpenVisits, visitInCategory, visitMeanings } from '../visits/visit-states.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
 import { SYSTEM_CANCEL_ACTION } from '../customers/customer-writer.service.js';
@@ -282,7 +283,7 @@ export class ExceptionsService implements OnModuleInit {
       data: { state: 'MISSED', version: { increment: 1 }, updatedAt: new Date() },
     });
     if (waiting.length && (await this.wasCancelled(tx, e))) {
-      // cancelled by somebody entitled to: the work ends with the visit (its reason stays on the visit)
+      // cancelled by somebody entitled to, not missed: the work ends with the visit (its reason stays on the visit)
       await this.endWaiting(tx, e, waiting, 'VISIT_CANCELLED');
       return;
     }
@@ -552,7 +553,7 @@ export class ExceptionsService implements OnModuleInit {
     const rows = await tx.$queryRaw<{ id: string; visit: string; status: string }[]>`
       SELECT r.id::text, v.id::text AS visit, v.status FROM carry_forward_records r JOIN visits v ON v.id = r.from_visit_id
        WHERE r.customer_id = ANY(${customerIds}::uuid[]) AND r.to_item_id IS NULL AND r.closed_at IS NULL
-         AND r.decision <> 'FOLLOW_UP' AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])
+         AND r.decision <> 'FOLLOW_UP' AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}
        ORDER BY r.id`;
     if (!rows.length) return;
     const recs = await tx.carryForwardRecord.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
@@ -948,17 +949,10 @@ export class ExceptionsService implements OnModuleInit {
   /** Open (not checked-in) visits of the items and their daily copies → the visit workflow's `cancel` (bulk). */
   async cancelOpenVisitsOf(tx: Tx, itemIds: string[], actorId: string | null, note: string): Promise<number> {
     if (!itemIds.length) return 0;
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    if (!wf) return 0;
-    let n = 0;
-    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel'))
-      n += await tx.$executeRaw`
-        UPDATE visits v SET status = ${t.to}, notes = COALESCE(v.notes, ${note}), version = v.version + 1,
-               updated_by = ${actorId}::uuid, updated_at = now()
-          FROM plan_items i
-         WHERE (i.id = ANY(${itemIds}::uuid[]) OR i.source_item_id = ANY(${itemIds}::uuid[]))
-           AND i.visit_id = v.id AND v.status = ${t.from} AND v.check_in_at IS NULL AND v.deleted_at IS NULL`;
-    return n;
+    const ids = Prisma.sql`${itemIds}::uuid[]`;
+    const carried = Prisma.sql`v.id IN (
+      SELECT i.visit_id FROM plan_items i WHERE i.id = ANY(${ids}) OR i.source_item_id = ANY(${ids}))`;
+    return cancelOpenVisits(tx, carried, actorId, note);
   }
 
   // ───────────────────────────── reads ─────────────────────────────
@@ -1234,16 +1228,16 @@ export class ExceptionsService implements OnModuleInit {
    * work in lock them), and whether that visit has begun or is done: then nobody else can get the work any more.
    */
   private async lockWaiting(tx: Tx, id: string): Promise<{ record: CarryForwardRecord | null; begun: boolean }> {
-    const [visit] = await tx.$queryRaw<{ status: string }[]>`
-      SELECT v.status FROM visits v WHERE v.deleted_at IS NULL AND v.id = (
+    const [visit] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT v.id::text FROM visits v WHERE v.deleted_at IS NULL AND v.id = (
         SELECT r.from_visit_id FROM carry_forward_records r WHERE r.id = ${id}::uuid AND r.decision <> 'FOLLOW_UP')
          FOR UPDATE`;
     await tx.$queryRaw`SELECT 1 FROM carry_forward_records WHERE id = ${id}::uuid FOR UPDATE`;
     const record = await tx.carryForwardRecord.findUnique({ where: { id } });
     if (!visit) return { record, begun: false };
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const category = wf?.definition.states.find((x) => x.code === visit.status)?.category;
-    return { record, begun: category === 'IN_PROGRESS' || category === 'DONE' };
+    const category = (await visitMeanings(tx, [visit.id])).get(visit.id)?.category;
+    // a state nobody knows counts as begun: the work ends with its visit instead of being done twice
+    return { record, begun: category !== 'OPEN' && category !== 'CANCELLED' };
   }
 
   /** `r` as locked by `lockWaiting`, still waiting and not begun. */
@@ -1291,7 +1285,7 @@ export class ExceptionsService implements OnModuleInit {
                version = v.version + 1, updated_at = now()
           FROM (SELECT id, version, planned_date, plan_item_id FROM visits WHERE id = ${r.fromVisitId}::uuid FOR UPDATE) b
          WHERE v.id = b.id AND v.user_id = ${r.newUserId}::uuid AND v.deleted_at IS NULL
-           AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])
+           AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}
         RETURNING b.version, b.planned_date::text AS day, b.plan_item_id::text AS item`;
       // P11-C49: the moment the visit left the first person, for their offline work that arrives later
       if (moved)
@@ -1977,8 +1971,7 @@ export class ExceptionsService implements OnModuleInit {
    * before to a person without a weekly plan). In the order of the stops: day, stop number, time.
    */
   private async handOverItems(tx: Tx, userId: string, from: IsoDay): Promise<HandOverItem[]> {
-    const open = await this.store.openVisitStates(tx);
-    if (!open.length) return [];
+    const open = visitInCategory(Prisma.sql`v`, 'OPEN');
     // the order of a decision, of a push and of a plan that takes waiting work in: approval requests (of a waiting
     // record, of an exception on this work), exceptions, visits, records
     await tx.$queryRaw`
@@ -1990,13 +1983,13 @@ export class ExceptionsService implements OnModuleInit {
       await tx.$queryRaw<{ id: string }[]>`
         SELECT DISTINCT COALESCE(i.source_item_id, i.id)::text AS id
           FROM visits v JOIN plan_items i ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
-         WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
+         WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND ${open}
            AND v.planned_date >= ${dayToDate(from)}`
     ).map((r) => r.id);
     await this.lockOpen(tx, planned);
     await tx.$queryRaw`
-      SELECT 1 FROM visits WHERE user_id = ${userId}::uuid AND deleted_at IS NULL AND status IN (${Prisma.join(open)})
-         AND planned_date >= ${dayToDate(from)} ORDER BY id FOR UPDATE`;
+      SELECT 1 FROM visits v WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND ${open}
+         AND v.planned_date >= ${dayToDate(from)} ORDER BY v.id FOR UPDATE OF v`;
     const waiting = await tx.$queryRaw<
       { id: string; visit: string | null; key: string; stop: number | null; time: string | null }[]
     >`
@@ -2024,7 +2017,7 @@ export class ExceptionsService implements OnModuleInit {
         -- the weekly item may be cancelled (its week, after the day was published): the live daily item is still planned
         LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id))
                ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
-       WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
+       WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND ${open}
          AND v.planned_date >= ${dayToDate(from)}
        ORDER BY v.id, (i.source_item_id IS NULL) DESC`;
     // a waiting record belongs to the visit it names; one that names none, to the visit of its customer and day (as
@@ -2443,13 +2436,8 @@ export class ExceptionsService implements OnModuleInit {
   private async cancelOpenVisit(tx: Tx, ex: ExceptionEvent, actorId: string | null, note: string) {
     if (ex.planItemId) await this.cancelOpenVisitsOf(tx, [ex.planItemId], actorId, note);
     if (!ex.visitId) return;
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    if (!wf) return;
-    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel'))
-      await tx.$executeRaw`
-        UPDATE visits SET status = ${t.to}, notes = COALESCE(notes, ${note}), version = version + 1,
-               updated_by = ${actorId}::uuid, updated_at = now()
-         WHERE id = ${ex.visitId}::uuid AND user_id = ${ex.userId}::uuid AND status = ${t.from} AND check_in_at IS NULL`;
+    const own = Prisma.sql`v.id = ${ex.visitId}::uuid AND v.user_id = ${ex.userId}::uuid`;
+    await cancelOpenVisits(tx, own, actorId, note);
   }
 
   /** Ownership one level up the reporting line (back traversal); 409 when nobody is above. */
@@ -2735,17 +2723,13 @@ export class ExceptionsService implements OnModuleInit {
   private async notBegun(tx: Tx, recs: CarryForwardRecord[]): Promise<CarryForwardRecord[]> {
     if (!recs.length) return recs;
     const named = recs.filter((r) => r.fromVisitId && r.decision !== 'FOLLOW_UP').map((r) => r.fromVisitId!);
-    const visits = new Map(
-      named.length
-        ? (
-            await tx.$queryRaw<{ id: string; status: string }[]>`
-              SELECT id::text, status FROM visits WHERE id = ANY(${named}::uuid[]) ORDER BY id FOR UPDATE SKIP LOCKED`
-          ).map((v) => [v.id, v.status])
-        : [],
-    );
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const running = new Set(
-      (wf?.definition.states ?? []).filter((s) => s.category === 'IN_PROGRESS').map((s) => s.code),
+    const locked = named.length
+      ? await tx.$queryRaw<{ id: string }[]>`
+          SELECT id::text FROM visits WHERE id = ANY(${named}::uuid[]) ORDER BY id FOR UPDATE SKIP LOCKED`
+      : [];
+    const means = await visitMeanings(
+      tx,
+      locked.map((v) => v.id),
     );
     // a record can have been closed or given to somebody else since it was read; one that is being changed right now
     // waits for the next round. Locked until the plan is saved, so nobody reassigns work that gets its item here
@@ -2760,8 +2744,8 @@ export class ExceptionsService implements OnModuleInit {
     return recs.filter((r) => {
       if (!still.has(r.id)) return false;
       if (!r.fromVisitId || r.decision === 'FOLLOW_UP') return true;
-      const status = visits.get(r.fromVisitId);
-      return status !== undefined && !running.has(status);
+      const category = means.get(r.fromVisitId)?.category;
+      return category !== undefined && category !== 'IN_PROGRESS';
     });
   }
 
@@ -2780,7 +2764,7 @@ export class ExceptionsService implements OnModuleInit {
         JOIN carry_forward_records r ON r.id = x.rec_id AND r.to_item_id = x.item_id
         JOIN plan_items i ON i.id = x.item_id
         JOIN visits v ON v.id = r.from_visit_id AND v.user_id = i.user_id AND v.deleted_at IS NULL
-                     AND v.status = ANY(${await this.store.openVisitStates(tx)}::text[])`;
+                     AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}`;
     if (!visits.length) return;
     const vs = visits.map((x) => x.v);
     const is = visits.map((x) => x.i);
