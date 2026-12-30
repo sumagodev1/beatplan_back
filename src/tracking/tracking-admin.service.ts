@@ -142,12 +142,15 @@ export class TrackingAdminService implements OnModuleInit {
         if (this.partitionsDroppedOn !== day) {
           this.partitionsDroppedOn = day;
           try {
-            r.droppedPartitions = await inTx(async (tx) => {
+            const d = await inTx(async (tx) => {
               await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-              const [d] = await tx.$queryRaw<{ n: number }[]>`
-                SELECT drop_location_partitions_before(${addDays(day, -400)}::date) AS n`;
-              return d?.n ?? 0;
+              const [x] = await tx.$queryRaw<{ dropped: number; busy: number }[]>`
+                SELECT dropped, busy FROM drop_location_partitions_before(${addDays(day, -400)}::date)`;
+              return x;
             });
+            r.droppedPartitions = d?.dropped ?? 0;
+            // B3d second look: a partition in use is left for the next night; in the summary so it is noticed
+            if (d?.busy) r.locationPartitionsBusy = d.busy;
           } catch {
             this.partitionsDroppedOn = null;
           }

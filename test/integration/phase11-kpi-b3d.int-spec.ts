@@ -255,7 +255,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     expect(await h.owner.kpiDailyFact.count({ where: { tenantId: T, userId: bad.user, date: D(bad.day) } })).toBe(0);
   });
 
-  it('backfill (B3d review): in a run of the job it comes after the other steps of every organization, with one budget for all', async () => {
+  it('backfill and retention (B3d review): in a run of the job they come after the other steps of every organization, with one budget for all', async () => {
     await seedTestTenant(h, 'B3DO');
     await seedTestTenant(h, 'B3DQ');
     const steps = Reflect.get(job, 'steps') as TenantStep[];
@@ -276,11 +276,14 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     } finally {
       for (const sp of spies) sp.mockRestore();
     }
-    const late = ran.map((x, i) => (x.key === 'backfill' ? i : -1)).filter((i) => i >= 0);
-    const work = ran.map((x, i) => (x.key !== 'backfill' ? i : -1)).filter((i) => i >= 0);
-    expect(new Set(ran.filter((x) => x.key === 'backfill').map((x) => x.tenant)).size).toBeGreaterThan(1);
+    // B3d second look: the retention is late too, after today's figures, in the same round
+    const LATE = new Set(['backfill', 'retention']);
+    const late = ran.map((x, i) => (LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
+    const work = ran.map((x, i) => (!LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
+    for (const k of LATE)
+      expect(new Set(ran.filter((x) => x.key === k).map((x) => x.tenant)).size, k).toBeGreaterThan(1);
     expect(Math.min(...late)).toBeGreaterThan(Math.max(...work));
-    const rounds = new Set(ran.filter((x) => x.key === 'backfill').map((x) => x.round));
+    const rounds = new Set(ran.filter((x) => LATE.has(x.key)).map((x) => x.round));
     expect(rounds.size).toBe(1);
     expect([...rounds][0]).toMatchObject({ startedMs: expect.any(Number) });
   });
@@ -890,7 +893,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     });
     expect(await app(A.tenantId, `SELECT kpi_purge_daily_facts($1::date, 0)`, [old])).toMatchObject({ ok: false });
     expect(
-      await app(A.tenantId, `SELECT drop_kpi_fact_partitions_before($1::date)`, [monthsBefore(today, 30)]),
+      await app(A.tenantId, `SELECT * FROM drop_kpi_fact_partitions_before($1::date)`, [monthsBefore(today, 30)]),
     ).toMatchObject({
       ok: false,
       error: expect.stringMatching(/may be kept 60 months/),

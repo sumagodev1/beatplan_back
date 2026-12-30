@@ -68,15 +68,25 @@ export const SET_ASIDE = 'failed:';
  * recognisable, so a run whose only failures are such marks does not fail the organization.
  */
 export const RETRY = 'range:retry:';
-/** The person-day's try is noted; it is given back after 1, 2, 4 … days (B3d code review M1). */
+/**
+ * The person-day's try is noted; it is given back after 1, 2, 4 … 32 days (B3d code review M1). A try counts only when
+ * the day was due again, so at most one per organization day (second look).
+ */
 export function setAsideSql(tenantId: string, userIds: string[], days: string[], today: IsoDay): Prisma.Sql {
   return Prisma.sql`
     INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, tries, retry_on)
     SELECT ${tenantId}::uuid, x.u, x.d, 1, ${today}::date + 1
       FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(u, d)
     ON CONFLICT (tenant_id, user_id, date) DO UPDATE
-      SET tries = kpi_set_aside_days.tries + 1, updated_at = now(),
-          retry_on = ${today}::date + LEAST(power(2, kpi_set_aside_days.tries)::int, ${FACTS.setAsideRetryMaxDays}::int)`;
+      -- second look: a try counts only when the day was due again (at most one per organization day), not for every
+      -- failed change before it; the power is capped before the cast (2^31 overflows an integer)
+      SET tries = CASE WHEN kpi_set_aside_days.retry_on <= ${today}::date
+                       THEN kpi_set_aside_days.tries + 1 ELSE kpi_set_aside_days.tries END,
+          retry_on = CASE WHEN kpi_set_aside_days.retry_on <= ${today}::date
+                          THEN ${today}::date + LEAST(power(2, LEAST(kpi_set_aside_days.tries, 30))::bigint,
+                                                      ${FACTS.setAsideRetryMaxDays}::bigint)::int
+                          ELSE kpi_set_aside_days.retry_on END,
+          updated_at = now()`;
 }
 
 /** Advisory lock keys (one namespace per organization; persons inside it). */
@@ -184,6 +194,11 @@ export class FactsService implements OnModuleInit {
     await this.attendance.write(tx, c, pairs.userIds, pairs.days);
     await this.gps.write(tx, c, pairs.userIds, pairs.days, cuts.rawFrom);
     await tx.$executeRaw(zeroFutureSql(c, pairs.userIds, pairs.days));
+    // written: no longer set aside (B3d code review M1), whoever wrote it — the job, a request or the backfill (second
+    // look: a day repaired by a request stayed counted, and the retention then waited for it)
+    await tx.$executeRaw`
+      DELETE FROM kpi_set_aside_days s USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
+       WHERE s.tenant_id = ${c.tenantId}::uuid AND s.user_id = x.user_id AND s.date = x.date`;
     return n;
   }
 
@@ -233,10 +248,6 @@ export class FactsService implements OnModuleInit {
     await this.requeueLate(tx, tenantId, today, gone);
     await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
-    // written: no longer set aside (B3d code review M1)
-    await tx.$executeRaw`
-      DELETE FROM kpi_set_aside_days s USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
-       WHERE s.tenant_id = ${tenantId}::uuid AND s.user_id = x.user_id AND s.date = x.date`;
     return picked.length;
   }
 
@@ -365,6 +376,8 @@ export class FactsService implements OnModuleInit {
       (tx) => tx.$queryRaw<{ n: number }[]>`
         SELECT count(*)::int AS n FROM kpi_set_aside_days WHERE tenant_id = ${tenantId}::uuid`,
     );
+    // second look: per organization in the log (the job's totals add every organization up)
+    if (open?.n) logger.warn({ tenantId, setAsideOpen: open.n }, 'insights.facts person-days set aside');
     return {
       factDays: days,
       factChunks: chunks,

@@ -3,7 +3,7 @@ import pg from 'pg';
 import { inject, vi } from 'vitest';
 import { addDays, type IsoDay, todayIn } from '../../src/common/dates.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
-import { FactsService } from '../../src/insights/facts/facts.service.js';
+import { FactsService, setAsideSql } from '../../src/insights/facts/facts.service.js';
 import { FactsRetention, monthsBefore, RETENTION } from '../../src/insights/facts/retention.js';
 import { InProcessJobScheduler } from '../../src/jobs/in-process-scheduler.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
@@ -202,14 +202,16 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     ).rows;
     const drop = (day: IsoDay) =>
       refused(
-        app(A.tenantId, async (a) => n0(await a.query('SELECT drop_kpi_fact_partitions_before($1::date) n', [day]))),
+        app(A.tenantId, async (a) =>
+          n0(await a.query('SELECT dropped n FROM drop_kpi_fact_partitions_before($1::date)', [day])),
+        ),
       );
     expect(await drop(monthsBefore(ahead, hi))).toMatch(/^passed/);
     expect(await drop(monthsBefore(addDays(ahead, 1), hi))).toMatch(/may be kept/);
     expect(
       await refused(
         app(null, async (a) =>
-          n0(await a.query('SELECT drop_location_partitions_before($1::date) n', [addDays(d, -394)])),
+          n0(await a.query('SELECT dropped n FROM drop_location_partitions_before($1::date)', [addDays(d, -394)])),
         ),
       ),
     ).toMatch(/^passed/);
@@ -230,8 +232,12 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       await long.query(`SELECT set_config('app.current_tenant_id', $1, true)`, [B.tenantId]);
       await long.query(`SELECT count(*) FROM kpi_daily_facts WHERE date = $1`, [today]);
       const t0 = performance.now();
-      const drop = app(A.tenantId, async (a) =>
-        n0(await a.query('SELECT drop_kpi_fact_partitions_before($1::date) n', [monthsBefore(today, 61)])),
+      // second look: the partition left is counted (the job's summary shows it as factPartitionsBusy)
+      const drop = app(
+        A.tenantId,
+        async (a) =>
+          (await a.query('SELECT * FROM drop_kpi_fact_partitions_before($1::date)', [monthsBefore(today, 61)]))
+            .rows[0] as unknown,
       );
       await new Promise((r) => setTimeout(r, 300));
       await reader.query(`SET statement_timeout = '4s'`);
@@ -241,7 +247,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
         (e: unknown) => String(e),
       );
       expect(read).toBe('read');
-      expect(await drop).toBe(0);
+      expect(await drop).toEqual({ dropped: 0, busy: 1 });
       expect(performance.now() - t0).toBeLessThan(3_000);
       await long.query('COMMIT');
       // the next night it goes
@@ -249,7 +255,9 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       expect(await exists()).toBe(true);
       expect(
         await app(A.tenantId, async (a) =>
-          n0(await a.query('SELECT drop_kpi_fact_partitions_before($1::date) n', [monthsBefore(today, 61)])),
+          n0(
+            await a.query('SELECT dropped n FROM drop_kpi_fact_partitions_before($1::date)', [monthsBefore(today, 61)]),
+          ),
         ),
       ).toBeGreaterThanOrEqual(1);
       expect(await exists()).toBe(false);
@@ -436,16 +444,18 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       // the job's summary says so, so that somebody notices
       expect(runs.some((r) => (r.summary?.setAsideOpen ?? 0) === bad)).toBe(true);
       if (bad > 10) expect(runs.some((r) => r.summary?.setAsideStopped)).toBe(true);
-      // the same bad day waits longer each time: 1, 2, 4 … days
+      // the same bad day waits longer each time it was due and failed again: 1, 2, 4 … days (second look: a try counts
+      // once the day is due, the next organization day here)
       await c.query(
         `UPDATE kpi_dirty_marks SET reason = 'range:retry:backfill' WHERE tenant_id = $1 AND reason LIKE 'failed:%'`,
         [T],
       );
-      await h.app.get(PrismaService).withTenant(T, (tx) => f.setAsideOldest(tx, T, day));
+      const next = addDays(day, 1);
+      await h.app.get(PrismaService).withTenant(T, (tx) => f.setAsideOldest(tx, T, next));
       const [y] = (
         await c.query(
           `SELECT tries, (retry_on - $2::date)::int AS wait FROM kpi_set_aside_days WHERE tenant_id = $1 ORDER BY date DESC LIMIT 1`,
-          [T, day],
+          [T, next],
         )
       ).rows;
       expect(y).toEqual({ tries: 2, wait: 2 });
@@ -538,4 +548,161 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     }
     expect(await h.owner.visit.findUniqueOrThrow({ where: { id: vid } })).toMatchObject({ productive: true });
   });
+
+  // ───────────────────────────── second look (a27d68e, 2026-12-30) ─────────────────────────────
+
+  /** an organization with a filled backfill and one old GPS day of person `u` */
+  const oldGps = async (prefix: string, months: number) => {
+    const X = await seedTestTenant(h, prefix);
+    const day = monthsBefore(today, months);
+    await c.query(`SELECT ensure_kpi_fact_partitions($1::date, 1)`, [monthOf(day)]);
+    await c.query(
+      `INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, distance_km) VALUES ($1, $2, $3, 'LIVE', 5)`,
+      [X.tenantId, X.userId, day],
+    );
+    await c.query(
+      `INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at)
+       VALUES ($1, $2::date - 500, $2::date - 500, now(), now())
+       ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now()`,
+      [X.tenantId, today],
+    );
+    return { X, day };
+  };
+  const kmOf = async (T: string) =>
+    Number(n0(await c.query(`SELECT count(distance_km) AS n FROM kpi_daily_facts WHERE tenant_id = $1`, [T])));
+  /** night n of a wait: the wait (if it runs) began n − 1 days ago; every night runs on the real day */
+  const night = async (T: string, n: number) => {
+    if (n > 1)
+      await c.query(
+        `UPDATE kpi_fact_state SET retention_day = NULL,
+                retention_waiting_since = CASE WHEN retention_waiting_since IS NULL THEN NULL ELSE $2::date END
+          WHERE tenant_id = $1`,
+        [T, addDays(today, 1 - n)],
+      );
+    return h.app.get(InsightsFactsJob).runTenant(T, { day: today, hhmm: '03:00', only: ['retention'] });
+  };
+
+  it('M1 (second look) a person-day set aside 40 times: the next retry is capped, at most one try per day', async () => {
+    const day = addDays(today, -3);
+    const aside = () =>
+      h.app
+        .get(PrismaService)
+        .withTenant(A.tenantId, (tx) => tx.$executeRaw(setAsideSql(A.tenantId, [A.managerId], [day], today)));
+    const row = async () =>
+      (
+        await c.query<{ tries: number; r: string }>(
+          `SELECT tries, retry_on::text AS r FROM kpi_set_aside_days WHERE tenant_id = $1 AND user_id = $2 AND date = $3`,
+          [A.tenantId, A.managerId, day],
+        )
+      ).rows[0];
+    await c.query(
+      `INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, tries, retry_on) VALUES ($1, $2, $3, 40, $4)`,
+      [A.tenantId, A.managerId, day, today],
+    );
+    await aside();
+    expect(await row()).toEqual({ tries: 41, r: addDays(today, 32) });
+    // six more failed changes of the same day before it is due again: no try counted, the day stays
+    for (let i = 0; i < 6; i++) await aside();
+    expect(await row()).toEqual({ tries: 41, r: addDays(today, 32) });
+    // a day set aside for the first time is due the next organization day, and a second failure today changes nothing
+    await c.query(`DELETE FROM kpi_set_aside_days WHERE tenant_id = $1`, [A.tenantId]);
+    await aside();
+    await aside();
+    expect(await row()).toEqual({ tries: 1, r: addDays(today, 1) });
+    // a request that writes the facts of the day (refresh) takes it out of the set-aside days (the seed's year of marks
+    // of this person is more than a request calculates)
+    await c.query(`DELETE FROM kpi_dirty_marks WHERE tenant_id = $1 AND user_id = $2`, [A.tenantId, A.managerId]);
+    await c.query(`INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason) VALUES ($1, $2, $3, 'visits')`, [
+      A.tenantId,
+      A.managerId,
+      day,
+    ]);
+    await h.app.get(FactsService).refresh(A.tenantId, [A.managerId], today);
+    expect(
+      Number(
+        n0(
+          await c.query(
+            `SELECT count(*) AS n FROM kpi_dirty_marks WHERE tenant_id = $1 AND user_id = $2 AND date = $3`,
+            [A.tenantId, A.managerId, day],
+          ),
+        ),
+      ),
+    ).toBe(0);
+    expect(await row()).toBeUndefined();
+  });
+
+  it('S1 (second look) deletion off: the nights do not count — the month waits, nothing is skipped, then it is written', async () => {
+    const { X, day } = await oldGps('B3SW', 14);
+    const T = X.tenantId;
+    expect(h.app.get(FactsRetention).limits.deletes).toBe(false);
+    await c.query(`INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, retry_on) VALUES ($1, $2, $3, $4)`, [
+      T,
+      X.managerId,
+      day,
+      addDays(today, 30),
+    ]);
+    // a clock left from an earlier night is reset while deletion is off (it starts afresh when deletion is switched on)
+    await c.query(`UPDATE kpi_fact_state SET retention_waiting_since = $2::date - 30 WHERE tenant_id = $1`, [T, today]);
+    const out = [];
+    for (let n = 1; n <= RETENTION.waitDays + 1; n++) out.push(await night(T, n));
+    for (const r of out) expect(r).toEqual({ nodeMonthsWaiting: 1 });
+    const st = async (): Promise<{ since: string | null; m: string | null } | undefined> =>
+      (
+        await c.query<{ since: string | null; m: string | null }>(
+          `SELECT retention_waiting_since::text AS since, node_months_through::text AS m FROM kpi_fact_state
+            WHERE tenant_id = $1`,
+          [T],
+        )
+      ).rows[0];
+    expect(await st()).toEqual({ since: null, m: null });
+    await c.query(`DELETE FROM kpi_set_aside_days WHERE tenant_id = $1`, [T]);
+    expect((await night(T, 1)).nodeMonthsSkipped).toBeUndefined();
+    expect((await st())!.m! >= monthOf(day)).toBe(true);
+    expect(await kmOf(T)).toBe(1); // nothing deleted while deletion is off
+  }, 240_000);
+
+  it('S2 (second look) the node sums of a month fail every night: after the wait the deletion still comes', async () => {
+    const { X } = await oldGps('B3SE', 16);
+    const T = X.tenantId;
+    const ret = h.app.get(FactsRetention);
+    vi.spyOn(ret, 'writeNodeMonths').mockRejectedValue(new Error('cannot be calculated'));
+    ret.limits.deletes = true;
+    const out: Record<string, number>[] = [];
+    try {
+      for (let n = 1; n <= RETENTION.waitDays + 1; n++) out.push(await night(T, n));
+    } finally {
+      ret.limits.deletes = false;
+    }
+    for (const r of out) expect(r.stepsFailed).toBeUndefined();
+    for (const r of out.slice(0, RETENTION.waitDays)) expect(r).toMatchObject({ nodeMonthsWaiting: 1 });
+    expect(out[RETENTION.waitDays]).toMatchObject({ nodeMonthsSkipped: expect.any(Number) });
+    expect(await kmOf(T)).toBe(0);
+  }, 240_000);
+
+  it('L (second look) person-days set aside go with the facts of their day; the step is late, with the budget of the round', async () => {
+    const { X } = await oldGps('B3SL', 30);
+    const T = X.tenantId;
+    const old = monthsBefore(today, 30);
+    await c.query(
+      `INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, retry_on) VALUES ($1, $2, $3, $4), ($1, $2, $5, $4)`,
+      [T, X.managerId, old, addDays(today, 30), addDays(today, -2)],
+    );
+    const ret = h.app.get(FactsRetention);
+    ret.limits.deletes = true;
+    try {
+      // the old set-aside day makes its month wait first (its node sums cannot be made): run the wait out
+      let r: Record<string, number> = {};
+      for (let n = 1; n <= RETENTION.waitDays + 1 && !r.setAsideDaysPurged; n++) r = await night(T, n);
+      expect(r.setAsideDaysPurged).toBe(1);
+    } finally {
+      ret.limits.deletes = false;
+    }
+    const left = await c.query(`SELECT date::text AS d FROM kpi_set_aside_days WHERE tenant_id = $1`, [T]);
+    expect(left.rows).toEqual([{ d: addDays(today, -2) }]);
+    // a round whose budget is spent: the organization waits for the next round, which begins with it
+    const round = { startedMs: performance.now() - 10 * RETENTION.budgetMs, worked: true };
+    const none = () => Promise.reject(new Error('no transaction expected'));
+    expect(await ret.run(none as never, T, today, '03:00', round)).toEqual({});
+    expect(round).toMatchObject({ stoppedAt: T, stoppedWorked: false });
+  }, 240_000);
 });
