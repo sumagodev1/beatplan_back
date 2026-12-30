@@ -1086,7 +1086,8 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       h.owner.locationAccessAudit.findMany({
         where: { tenantId, actorUserId: { in: [ids.lead!, ids.mgr!] }, kind: 'VISIT_DETAIL' },
       });
-    const before = (await logs()).length;
+    // rows of before, by id: the table has no order to rely on, so only the rows that are new are compared
+    const before = new Set((await logs()).map((x) => x.id));
     // the lead's own visit: own places exact, the participant's not
     const lead = await get(s.lead!, `/admin/visits/${v.id}`).expect(200);
     noPlace(lead.body);
@@ -1098,11 +1099,13 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     // mgr follows both: both exact, and the location log names each person shown
     const m = await ok<Detail>(s.mgr!, `/admin/visits/${v.id}`);
     expect(m.events.find((e) => e.kind === 'JOINED')!.lat).toBe(LAT);
-    const after = (await logs()).slice(before);
+    const after = (await logs()).filter((x) => !before.has(x.id));
     const mgrRows = after.filter((x) => x.actorUserId === ids.mgr);
     expect(mgrRows.map((x) => x.subjectUserId).sort()).toEqual([ids.lead!, org.p.Pos!].sort());
     // the lead: a row for the lead's own places only, none for the participant
     expect(after.filter((x) => x.actorUserId === ids.lead).map((x) => x.subjectUserId)).toEqual([ids.lead!]);
+    // and no other rows than these
+    expect(after).toHaveLength(mgrRows.length + 1);
   });
 
   it('form answers of a visit: the place only for who may follow the person, on every route that gives them out', async () => {
@@ -1687,13 +1690,14 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       ['mgr', '9000008393', ['gps.timeline.view']],
     ];
     const who: Record<string, WebSession> = {};
+    const ids2: Record<string, string> = {};
     for (const [k, mobile, extra] of viewers) {
-      const id = await addFixViewer(h, f, {
+      const id = (ids2[k] = await addFixViewer(h, f, {
         name: `Approver ${k}`,
         mobile,
         places: [],
         grants: [{ scope: 'ORG', keys: [...KEYS, 'approval.inbox.view', ...extra] }],
-      });
+      }));
       await o.approvalStepApprover.create({
         data: {
           tenantId,
@@ -1724,8 +1728,14 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       stopLat: null,
     });
     expect(r.positionsHidden).toBe(true);
+    const logs = (kind: string) =>
+      o.locationAccessAudit.findMany({ where: { tenantId, kind, actorUserId: { in: Object.values(ids2) } } });
+    const before = new Set((await logs('FORM_ANSWER')).map((x) => x.id));
     const mgr = await ok<Rec>(who.mgr!, `/approvals/requests/${req.id}`);
     expect(mgr.record.data.from).toEqual(place);
     expect(mgr.record.positionsHidden).toBeUndefined();
+    // the exact place of another person was shown: one row of the location log (P11-B179), none for the lead
+    const added = (await logs('FORM_ANSWER')).filter((x) => !before.has(x.id));
+    expect(added.map((x) => [x.actorUserId, x.subjectUserId])).toEqual([[ids2.mgr, org.p.Pos]]);
   });
 });

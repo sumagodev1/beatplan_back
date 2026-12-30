@@ -16,6 +16,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
 import {
   fileMetaFor,
+  geoKeysOf,
   hidePositions,
   limitDistance,
   PositionAccess,
@@ -462,7 +463,11 @@ export class VisitsAdminService {
         };
       });
       const formCut = !pos.exact(formBy);
-      const formValues = form ? (formCut ? hidePositions(form.values) : { value: form.values, hidden: false }) : null;
+      const formValues = form
+        ? formCut
+          ? hidePositions(form.values, { geoKeys: geoKeysOf(form.schema) })
+          : { value: form.values, hidden: false }
+        : null;
       const custom = hide(obj(visit.customData));
       const hiddenAny =
         (limited && own.some((x) => x !== null)) ||
@@ -475,7 +480,7 @@ export class VisitsAdminService {
       const shown = new Set<string>();
       if (!limited && own.some((x) => x !== null)) shown.add(visit.userId);
       for (const x of shownEvents) if (!x.cut && (x.e.lat !== null || x.e.lng !== null)) shown.add(personOf(x.e));
-      if (form && !formCut && hidePositions(form.values).hidden) shown.add(formBy);
+      if (form && !formCut && hidePositions(form.values, { geoKeys: geoKeysOf(form.schema) }).hidden) shown.add(formBy);
       for (const [i, x] of evidence.entries())
         if (!x.hidden && x.meta.exif?.lat != null) shown.add(files[i]!.ownerUserId ?? visit.userId);
       for (const person of shown)

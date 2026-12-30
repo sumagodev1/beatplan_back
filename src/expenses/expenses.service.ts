@@ -1229,7 +1229,13 @@ export class ExpensesService implements OnModuleInit {
       const own = !caller || c.userId === caller.userId;
       const view = this.claimView(c, i, rows, items, files, caller, own, pending, wf);
       if (own || !pos) return view;
-      const cut = hidePositions({ customData: view.customData, items: view.items.map((x) => x.customData) });
+      // each document by itself: custom data of only a latitude and a longitude stays an object (clients read its fields)
+      const head = hidePositions(view.customData);
+      const lines = view.items.map((x) => hidePositions(x.customData));
+      const cut = {
+        hidden: head.hidden || lines.some((x) => x.hidden),
+        value: { customData: head.value, items: lines.map((x) => x.value) },
+      };
       if (!cut.hidden) return view;
       if (pos.exact(c.userId)) {
         exactOthers.add(c.userId);
