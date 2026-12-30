@@ -12,7 +12,7 @@ import { FigureEngine } from '../../kpi/figure-engine.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { among, ReportDatasets } from '../report-datasets.js';
-import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
+import { dailyFacts, factColumn, locationSummaries, summaryGap, worstOf } from '../report-facts.js';
 import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
@@ -126,6 +126,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
   lateColumns: ['first_place', 'last_place'],
   filters: ['mock'],
   figures: true,
+  once: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
     const why = summaryGap(run);
@@ -137,7 +138,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
              f."distance_km__r" AS "distance__r", ${Prisma.join(cols, ', ')},
              COALESCE(s.samples > 0 OR f.distance_km > 0, FALSE) AS "__shown"
         FROM ${dailyFacts(run, ['distance_km'])} f
-        LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+        LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
        ${run.own.mock === true ? Prisma.sql`WHERE s.mock_count > 0` : Prisma.empty}`;
   },
   async late(run, tx, rows) {
@@ -253,7 +254,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
     // asked for a reason, a day whose gaps nobody knows (any more or yet) may be a row or not
     presence: { always: '__shown', also: {} },
     unsure: '__open',
-    once: (run) => reasonsOf(run) !== null,
+    once: true,
     // a file takes only stored gaps, and those of today: the step `gaps` is filling the others
     async waits(run, tx) {
       if (!reasonsOf(run)) return false;
@@ -309,7 +310,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                      CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
                    ${storedInterval('f')} AS "__sec", ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
                    ${totals.length ? Prisma.join(totals, '') : Prisma.empty}
-              FROM ${daily} f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+              FROM ${daily} f LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
               ${hits ?? Prisma.empty}
              WHERE ${base} ${hits ? Prisma.sql`AND (hit.user_id IS NOT NULL OR ${open} IS NOT NULL)` : Prisma.empty}) x`;
     },

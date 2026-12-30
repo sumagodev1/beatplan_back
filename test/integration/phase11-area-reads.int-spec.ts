@@ -140,8 +140,9 @@ describeDb('Phase 11 — one area without statistics', () => {
     await h?.close();
   }, 120_000);
 
-  /** Rows of the tree's history that were read so far, every repetition counted. */
-  const read = async (): Promise<number> => {
+  /** Rows that were read so far, every repetition counted: of the tree's history, and of the records of the days. */
+  type Read = { tree: number; days: number };
+  const read = async (): Promise<Read> => {
     // a connection hands in its counts with the first transaction that ends a second after the last time
     await new Promise((done) => setTimeout(done, 1_100));
     const prisma = h.app.get(PrismaService);
@@ -149,10 +150,14 @@ describeDb('Phase 11 — one area without statistics', () => {
     await Promise.all(
       Array.from({ length: 20 }, () => prisma.withTenant(tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
     );
-    const [r] = await h.owner.$queryRaw<{ n: number }[]>`
-      SELECT (t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
-        FROM pg_stat_user_tables t WHERE t.relname = 'hierarchy_closure_history'`;
-    return r!.n;
+    const [r] = await h.owner.$queryRaw<Read[]>`
+      SELECT (sum(x.n) FILTER (WHERE x.name = 'hierarchy_closure_history'))::float8 AS tree,
+             (sum(x.n) FILTER (WHERE x.name <> 'hierarchy_closure_history'))::float8 AS days
+        FROM (SELECT t.relname AS name, t.seq_tup_read
+                     + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid) AS n
+                FROM pg_stat_user_tables t
+               WHERE t.relname IN ('hierarchy_closure_history', 'location_daily_summaries', 'attendance_days')) x`;
+    return r!;
   };
   it('the list gives the rows of the history itself: a large tree, a place that moved, a limit in depth, and nobody', async () => {
     const reader = h.app.get(FigureReader);
@@ -215,14 +220,18 @@ describeDb('Phase 11 — one area without statistics', () => {
     expect([seen['a node without any row'], seen['a viewer without a place']]).toEqual([0, 0]);
   }, 120_000);
 
-  /** One request may read the whole tree for each of its statements, but not the area for each fact or person. */
+  /**
+   * One request may read the whole tree, and all days of everybody, for each of its statements; but not the area for each
+   * fact or person, nor the records of everybody for each row.
+   */
   const LIMIT = 100_000;
   const costs = async (ask: () => Promise<{ status: number; body: { data?: unknown } }>, name: string) => {
     const before = await read();
     const r = await ask();
     expect(r.status, `${name}: ${JSON.stringify(r.body).slice(0, 300)}`).toBe(200);
-    const n = (await read()) - before;
-    expect(n, `${name} reads ${n} rows of the tree`).toBeLessThan(LIMIT);
+    const after = await read();
+    for (const k of ['tree', 'days'] as const)
+      expect(after[k] - before[k], `${name}: rows read of the ${k}`).toBeLessThan(LIMIT);
     return r.body.data;
   };
 
