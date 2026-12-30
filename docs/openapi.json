@@ -56618,6 +56618,47 @@
               "visit"
             ]
           },
+          "workflowVersions": {
+            "type": "object",
+            "properties": {
+              "visit": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "visit"
+            ]
+          },
+          "olderWorkflows": {
+            "type": "object",
+            "properties": {
+              "visit": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "definition": {
+                      "$ref": "#/components/schemas/WorkflowDefinition"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "definition"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "visit"
+            ]
+          },
           "hierarchy": {
             "$ref": "#/components/schemas/UserHierarchySummary"
           },
@@ -72948,6 +72989,16 @@
             "type": "string",
             "pattern": "^-?\\d+\\.\\d{2}$"
           },
+          "previousReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL"
+            ]
+          },
           "previousPeriod": {
             "type": "object",
             "properties": {
@@ -85139,6 +85190,20 @@
             "nullable": true,
             "type": "string"
           },
+          "workflowVersion": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "statusCategory": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "IN_PROGRESS",
+              "DONE",
+              "CANCELLED"
+            ]
+          },
           "source": {
             "type": "string"
           },
@@ -92979,6 +93044,9 @@
               "UNPLANNED"
             ]
           },
+          "moved": {
+            "type": "boolean"
+          },
           "checkInAt": {
             "nullable": true,
             "type": "string"
@@ -93066,6 +93134,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",
@@ -93179,6 +93248,11 @@
             "maximum": 9007199254740991
           },
           "unplanned": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "rejected": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
@@ -93298,6 +93372,7 @@
           "missed",
           "pending",
           "unplanned",
+          "rejected",
           "productive",
           "outOfRadius",
           "evidenceMissing",
@@ -93503,6 +93578,9 @@
               "PLANNED",
               "UNPLANNED"
             ]
+          },
+          "moved": {
+            "type": "boolean"
           },
           "checkInAt": {
             "nullable": true,
@@ -93821,6 +93899,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",

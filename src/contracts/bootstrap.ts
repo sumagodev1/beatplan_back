@@ -218,6 +218,15 @@ export const BootstrapResponse = z
       task: WorkflowDefinition.optional(),
       expense_claim: WorkflowDefinition.optional(),
     }),
+    /** Version of the visit workflow in `workflows.visit`; a visit's own version is `VisitRecord.workflowVersion` */
+    workflowVersions: z.object({ visit: z.number().int() }).optional(),
+    /**
+     * Older versions that the user's own open and running visits still use (work under way stays on its version);
+     * usually empty. A visit with a version in neither place: read the bootstrap again.
+     */
+    olderWorkflows: z
+      .object({ visit: z.array(z.object({ version: z.number().int(), definition: WorkflowDefinition })) })
+      .optional(),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
     /** Phase 7 §1: organization settings needed offline */

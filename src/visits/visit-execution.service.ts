@@ -818,6 +818,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       return {
         ...r,
         customerName: customerNames.get(r.customerId) ?? null,
+        workflowVersion: meanings.get(r.id)?.version,
         statusCategory: meanings.get(r.id)?.category,
         outcomes: outcomes
           .filter((o) => o.visitId === r.id)

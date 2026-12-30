@@ -119,7 +119,7 @@ describeDb('Phase 11 — visits under an older workflow version', () => {
         .set(first.headers)
         .expect(200);
       const { record } = (pull.body.data.changes as Change[]).find((c) => c.id === w.visitId)!;
-      expect(record).toMatchObject({ status: 'FINISHED', statusCategory: 'DONE' });
+      expect(record).toMatchObject({ status: 'FINISHED', statusCategory: 'DONE', workflowVersion: V.doneRenamed });
     });
 
     it('renamed open code: the visit can be worked on', async () => {
@@ -239,6 +239,34 @@ describeDb('Phase 11 — visits under an older workflow version', () => {
       expect((await h.owner.planItem.findUniqueOrThrow({ where: { id: w.itemId } })).visitId).toBe(w.visitId);
       expect(await h.owner.visit.count({ where: { customerId: w.customerId } })).toBe(1);
     });
+  });
+
+  it('the phone gets the older versions its own unfinished visits run in, and no other', async () => {
+    type Boot = { workflowVersions: object; olderWorkflows: { visit: { version: number; definition: Definition }[] } };
+    const boot = async (s: Session) =>
+      (await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(200)).body.data as Boot;
+    const versions = async (s: Session) => (await boot(s)).olderWorkflows.visit.map((w) => w.version);
+    const today = { tenantId: F.tenantId, userId: { in: [F.first, F.taker, F.third] } };
+    await h.owner.visit.updateMany({ where: today, data: { deletedAt: new Date() } });
+    expect(await versions(first)).toEqual([]);
+    await work(V.doneRenamed, 'FINISHED');
+    await work(NEWEST, 'PLANNED');
+    expect(await versions(first)).toEqual([]);
+    const open = await work(V.openRenamed, 'WAITING');
+    await work(V.actionRenamed, 'IN_PROGRESS');
+    const b = await boot(first);
+    expect(b.workflowVersions).toEqual({ visit: NEWEST });
+    expect(b.olderWorkflows.visit.map((w) => w.version)).toEqual([V.actionRenamed, V.openRenamed]);
+    const { definition } = b.olderWorkflows.visit[1]!;
+    expect(definition.states.map((x) => x.code)).toContain('WAITING');
+    expect(definition.transitions).toContainEqual(expect.objectContaining({ from: 'WAITING', action: 'check_in' }));
+    // handed over: the new person's phone needs it now
+    const taker = await login(h, F.A.code, F.mobiles.taker);
+    expect(await versions(taker)).toEqual([]);
+    await F.handOver(F.first, F.taker).expect(200);
+    expect((await visit(open.visitId)).userId).toBe(F.taker);
+    expect(await versions(taker)).toEqual([V.openRenamed]);
+    expect(await versions(first)).toEqual([V.actionRenamed]);
   });
 
   it('afterwards the state of every visit is one of its version', async () => {

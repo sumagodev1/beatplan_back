@@ -28,6 +28,18 @@ export async function visitMeanings(
   return new Map(rows.map((r) => [r.id, { version: r.version, category: r.category ?? undefined }]));
 }
 
+/** The older versions this person's own unfinished visits still run in, newest first. */
+export async function olderVisitWorkflows(tx: Tx, userId: string, newest: number): Promise<Version[]> {
+  const used = await tx.$queryRaw<{ version: number }[]>`
+    SELECT DISTINCT v.workflow_version AS version FROM visits v
+     WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.workflow_version <> ${newest}
+       AND (${visitInCategory(Prisma.sql`v`, 'OPEN')} OR ${visitInCategory(Prisma.sql`v`, 'IN_PROGRESS')})
+     ORDER BY 1 DESC`;
+  if (!used.length) return [];
+  const { all } = await visitWorkflows(tx);
+  return used.flatMap((u) => all.get(u.version) ?? []);
+}
+
 type Version = { version: number; definition: WorkflowDefinition };
 type VisitTransition = WorkflowDefinition['transitions'][number];
 /** The workflow version a visit runs in, and the one published last. */
