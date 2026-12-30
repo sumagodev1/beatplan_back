@@ -204,7 +204,7 @@ type DatasetBase = {
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).
    */
-  groups?: { of: ReportDataset & { groups?: undefined }; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
+  groups?: { of: ReportDataset; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
   /** Column (type CUSTOMER) with the customer of a row; `source` delivers the id. Name and code are also searched. */
   customer?: string;
   /** Columns that follow the order of the report, before the key of the row */
