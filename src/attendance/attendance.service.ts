@@ -28,6 +28,7 @@ import {
   AttendanceContext,
   ATTENDANCE_MODULE,
   attPolicy,
+  autoCheckoutAt,
   type AttMasters,
   type AttPolicy,
   type DayClass,
@@ -36,7 +37,6 @@ import {
   correctedDay,
   geofenceCheck,
   isOvernight,
-  localInstant,
   recordedTime,
   type GeofenceAnchor,
   type GeofenceResult,
@@ -826,25 +826,9 @@ export class AttendanceService implements OnModuleInit {
     return r?.t && r.t < def ? r.t : def;
   }
 
-  /**
-   * Instant of the automatic check-out of an open day (review L11): the policy clock time on the day; a shift that ends
-   * after it closes at its end + grace; a check-in after the clock time closes after a full day (policy hours).
-   * `capped` = not the plain policy time (flag AUTO_CHECKOUT_CAPPED).
-   */
-  autoCheckoutAt(
-    row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>,
-    policy: AttPolicy,
-    tz: string,
-  ): { at: Date; capped: boolean } {
-    const at = localInstant(dateToDay(row.date), policy.autoCheckoutTime, tz);
-    if (row.expectedEnd && row.expectedEnd > at && row.expectedEnd > row.checkInAt!)
-      return { at: new Date(row.expectedEnd.getTime() + policy.lateGraceMin * 60_000), capped: true };
-    if (at <= row.checkInAt!)
-      return {
-        at: new Date(row.checkInAt!.getTime() + Math.max(1, policy.fullDayMinHours) * 3_600_000),
-        capped: true,
-      };
-    return { at, capped: false };
+  /** {@link autoCheckoutAt} */
+  autoCheckoutAt(row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>, policy: AttPolicy, tz: string) {
+    return autoCheckoutAt(row, policy, tz);
   }
 
   /**

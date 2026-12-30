@@ -1,0 +1,224 @@
+import { randomUUID } from 'node:crypto';
+import { AttendanceService } from '../../src/attendance/attendance.service.js';
+import { localInstant } from '../../src/attendance/attendance-rules.js';
+import { addDays, dayToDate } from '../../src/common/dates.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
+import { TrackingService } from '../../src/tracking/tracking.service.js';
+import { createHarness, describeDb, type Harness, login, type Session, seedTestTenant } from '../support/harness.js';
+
+const api = '/api/v1';
+const TZ = 'Asia/Kolkata';
+/** An open shift is closed so long after its end (policy `lateGraceMin`, default). */
+const GRACE = 15;
+const addMin = (d: Date, min: number) => new Date(d.getTime() + min * 60_000);
+type Res = { stored: number; dropped: Record<string, number> };
+
+/**
+ * P11-B182: a shift counts as one day. SAT is a working day, SUN the weekly off, MON a working day (moved so that all
+ * three lie in the past, whenever the suite runs).
+ */
+describeDb('Phase 11 — a night shift counts as one day', () => {
+  let h: Harness;
+  let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  let phone: Session;
+  let SAT = '';
+  let SUN = '';
+  let MON = '';
+  const at = (day: string, hhmm: string) => localInstant(day, hhmm, TZ);
+
+  const setGps = async (gps: Record<string, unknown>) => {
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const pd = (t.policyDefaults ?? {}) as Record<string, Prisma.InputJsonObject>;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: {
+        policyDefaults: { ...pd, gps: { ...(pd.gps ?? {}), ...(gps as Prisma.InputJsonObject) } },
+        configVersion: { increment: 1 },
+      },
+    });
+    const c = (await h.http().get(`${api}/mobile/tracking/config`).set(phone.headers).expect(200)).body.data as {
+      consent: { disclosureVersion: string; policyHash: string };
+    };
+    await h
+      .http()
+      .post(`${api}/mobile/tracking/consent`)
+      .set({ ...phone.headers, 'Idempotency-Key': randomUUID() })
+      .send({ disclosureVersion: c.consent.disclosureVersion, policyHash: c.consent.policyHash })
+      .expect(200);
+  };
+  const NIGHT = { workWindowOnly: true, trackingStart: '22:00', trackingEnd: '06:00' };
+  const NONE = { workWindowOnly: false };
+  const attend = (day: string, from: Date, to: Date | null, expectedEnd: Date | null = null) =>
+    h.owner.attendanceDay.create({
+      data: {
+        id: randomUUID(),
+        tenantId: A.tenantId,
+        userId: A.userId,
+        date: dayToDate(day),
+        checkInAt: from,
+        checkOutAt: to,
+        expectedEnd,
+        source: 'SYNC',
+      },
+    });
+  /** Sends one position for each moment; answers which were kept, as `<day of the row> HH:MM`. */
+  let n = 0;
+  const kept = async (...times: Date[]): Promise<string[]> => {
+    const batchId = randomUUID();
+    const r = (
+      await h
+        .http()
+        .post(`${api}/mobile/tracking/batches`)
+        .set({ ...phone.headers, 'Idempotency-Key': batchId })
+        .send({
+          batchId,
+          deviceTime: new Date().toISOString(),
+          samples: times.map((t) => ({
+            recordedAt: t.toISOString(),
+            lat: 19.99 + ++n / 1000,
+            lng: 73.78,
+            accuracyM: 8,
+          })),
+        })
+        .expect(200)
+    ).body.data as Res;
+    const rows = await h.owner.$queryRaw<{ x: string }[]>`
+      SELECT recorded_on::text || ' ' || to_char(recorded_at AT TIME ZONE ${TZ}, 'HH24:MI') AS x FROM location_samples
+       WHERE tenant_id = ${A.tenantId}::uuid AND batch_id = ${batchId} ORDER BY recorded_at`;
+    expect(r.stored).toBe(rows.length);
+    expect(r.dropped.outsideWorkWindow).toBe(times.length - rows.length);
+    return rows.map((x) => x.x);
+  };
+  const said = async (now: Date) => {
+    const c = await h.app
+      .get(PrismaService)
+      .withTenant(A.tenantId, (tx) => h.app.get(TrackingService).configIn(tx, A.tenantId, A.userId, now));
+    return [c.active, c.inactiveReason, c.decidedBy?.date, c.decidedBy?.trackingDay, c.decidedBy?.until ?? null];
+  };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    A = await seedTestTenant(h, 'NSH');
+    phone = await login(h, A.code);
+    [SAT, SUN, MON] = [-4, -3, -2].map((d) => addDays(A.today, d)) as [string, string, string];
+    const weekday = dayToDate(SUN).getUTCDay() || 7;
+    const { count } = await h.owner.weeklyOff.updateMany({ where: { tenantId: A.tenantId }, data: { weekday } });
+    expect(count).toBeGreaterThan(0);
+  });
+  beforeEach(async () => {
+    await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId } });
+    await h.owner.$executeRaw`DELETE FROM location_samples WHERE tenant_id = ${A.tenantId}::uuid`;
+  });
+  afterAll(async () => h?.close());
+
+  it('hours over midnight: a shift from a working day into the weekly off is kept to its end, nothing around it', async () => {
+    await setGps(NIGHT);
+    await attend(SAT, at(SAT, '21:50'), at(SUN, '06:30'), at(SUN, '06:00'));
+    expect(
+      await kept(
+        at(SAT, '21:55'),
+        at(SAT, '23:00'),
+        at(SUN, '02:00'),
+        at(SUN, '05:59'),
+        at(SUN, '06:10'),
+        at(SUN, '23:00'),
+      ),
+    ).toEqual([`${SAT} 23:00`, `${SUN} 02:00`, `${SUN} 05:59`]);
+    const closing = addMin(at(SUN, '06:00'), GRACE).toISOString();
+    expect(await said(at(SAT, '23:00'))).toEqual([true, null, SAT, true, closing]);
+    expect(await said(at(SUN, '02:00'))).toEqual([true, null, SAT, true, closing]);
+    expect(await said(at(SUN, '12:00'))).toEqual([false, 'NOT_TRACKING_DAY', SUN, false, null]);
+  });
+
+  it('checked out in the night: nothing of the weekly off after it', async () => {
+    await setGps(NIGHT);
+    await attend(SAT, at(SAT, '21:50'), at(SUN, '01:00'), at(SUN, '06:00'));
+    expect(await kept(at(SUN, '00:59'), at(SUN, '01:01'), at(SUN, '03:00'))).toEqual([`${SUN} 00:59`]);
+    expect(await said(at(SUN, '03:00'))).toEqual([false, 'NOT_TRACKING_DAY', SUN, false, null]);
+  });
+
+  it.each([
+    ['hours over midnight', NIGHT],
+    ['no hours', NONE],
+  ])('check-out forgotten (%s): until the automatic closing at most, before the job and after it', async (_n, gps) => {
+    await setGps(gps);
+    // no shift: closed after a full day of 8 hours, at 06:00
+    const day = await attend(SAT, at(SAT, '22:00'), null);
+    const before = [`${SUN} 04:00`, `${SUN} 05:58`];
+    expect(
+      await kept(at(SUN, '04:00'), at(SUN, '05:58'), at(SUN, '06:01'), at(SUN, '11:00'), at(SUN, '22:30')),
+    ).toEqual(before);
+    expect(await said(at(SUN, '11:00'))).toEqual([
+      false,
+      'NOT_TRACKING_DAY',
+      SUN,
+      false,
+      gps === NONE ? at(SUN, '06:00').toISOString() : null,
+    ]);
+    const closed = await h.app
+      .get(PrismaService)
+      .withTenant(A.tenantId, (tx) => h.app.get(AttendanceService).autoCheckout(tx, A.tenantId, at(SUN, '11:05')));
+    expect(closed).toBe(1);
+    expect((await h.owner.attendanceDay.findUniqueOrThrow({ where: { id: day.id } })).checkOutAt).toEqual(
+      at(SUN, '06:00'),
+    );
+    expect(await kept(at(SUN, '04:01'), at(SUN, '06:02'), at(SUN, '11:01'), at(SUN, '22:31'))).toEqual([
+      `${SUN} 04:01`,
+    ]);
+  });
+
+  it('the weekly off without a shift of the day before stays closed, also with a check-in of its own', async () => {
+    for (const gps of [NIGHT, NONE]) {
+      await setGps(gps);
+      await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId } });
+      expect(await kept(at(SUN, '01:30'), at(SUN, '12:00'), at(SUN, '23:00'))).toEqual([]);
+      await attend(SUN, at(SUN, '01:00'), at(SUN, '23:30'));
+      expect(await kept(at(SUN, '01:31'), at(SUN, '12:01'), at(SUN, '23:01'))).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['hours over midnight', NIGHT],
+    ['no hours', NONE],
+  ])('from the weekly off into a working day (%s): the whole shift is of the day off', async (_n, gps) => {
+    await setGps(gps);
+    await attend(SUN, at(SUN, '22:00'), at(MON, '05:00'), at(MON, '06:00'));
+    expect(await kept(at(SUN, '23:00'), at(MON, '00:30'), at(MON, '04:00'))).toEqual([]);
+    // never NOT_TRACKING_DAY: a phone of today would hold that for the whole Monday
+    expect(await said(at(MON, '04:00'))).toEqual([
+      false,
+      'OUTSIDE_HOURS',
+      SUN,
+      false,
+      addMin(at(MON, '06:00'), GRACE).toISOString(),
+    ]);
+    // the next shift of that working day is its own
+    await attend(MON, at(MON, '22:00'), addMin(at(MON, '22:00'), 120));
+    expect(await kept(at(MON, '22:30'))).toEqual([`${MON} 22:30`]);
+  });
+
+  it('hours inside one day and working nights: as before', async () => {
+    await setGps({ workWindowOnly: true, trackingStart: '09:00', trackingEnd: '19:00' });
+    await attend(SAT, at(SAT, '08:30'), at(SUN, '12:00'));
+    expect(await kept(at(SAT, '08:45'), at(SAT, '10:00'), at(SUN, '10:00'))).toEqual([`${SAT} 10:00`]);
+  });
+
+  it('the positions after midnight keep their calendar date in the daily summary', async () => {
+    await setGps(NIGHT);
+    await attend(SAT, at(SAT, '21:50'), at(SUN, '06:30'), at(SUN, '06:00'));
+    await kept(at(SAT, '23:00'), at(SAT, '23:10'), at(SUN, '02:00'), at(SUN, '02:10'));
+    await h.app.get(PrismaService).withTenant(A.tenantId, async (tx) => {
+      for (const d of [SAT, SUN]) await h.app.get(TrackingAdminService).summarize(tx, A.tenantId, d);
+    });
+    const s = await h.owner.locationDailySummary.findMany({
+      where: { tenantId: A.tenantId },
+      orderBy: { date: 'asc' },
+    });
+    expect(s.map((x) => [x.date.toISOString().slice(0, 10), x.samples])).toEqual([
+      [SAT, 2],
+      [SUN, 2],
+    ]);
+  });
+});

@@ -52931,6 +52931,29 @@
               "NOT_CHECKED_IN"
             ]
           },
+          "decidedBy": {
+            "nullable": true,
+            "description": "The date that decided at `serverTime`, and whether it is a tracking day. A shift counts as one day: with tracking hours over midnight it is the date on which the hours began, without hours the date of the open attendance day until that day closes by itself, else the calendar date. `inactiveReason` NOT_TRACKING_DAY always speaks of the calendar date of `serverTime`; a shift of a day off that runs into a tracking day is OUTSIDE_HOURS with `trackingDay` false. `until`: when the open attendance day that was looked at closes by itself; nothing after it counts for that shift (null: none is open at `serverTime`, or it is outside the tracking hours). Null with MODE_DISABLED. A server that does not send it judges every position by its own calendar date.",
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "trackingDay": {
+                "type": "boolean"
+              },
+              "until": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "trackingDay",
+              "until"
+            ]
+          },
           "consent": {
             "$ref": "#/components/schemas/TrackingConsentState"
           },
@@ -52966,6 +52989,7 @@
           "mockLocationAction",
           "active",
           "inactiveReason",
+          "decidedBy",
           "consent",
           "uploadEveryMinutes",
           "batchMaxSamples",
@@ -53221,6 +53245,29 @@
               "NOT_CHECKED_IN"
             ]
           },
+          "decidedBy": {
+            "nullable": true,
+            "description": "The date that decided at `serverTime`, and whether it is a tracking day. A shift counts as one day: with tracking hours over midnight it is the date on which the hours began, without hours the date of the open attendance day until that day closes by itself, else the calendar date. `inactiveReason` NOT_TRACKING_DAY always speaks of the calendar date of `serverTime`; a shift of a day off that runs into a tracking day is OUTSIDE_HOURS with `trackingDay` false. `until`: when the open attendance day that was looked at closes by itself; nothing after it counts for that shift (null: none is open at `serverTime`, or it is outside the tracking hours). Null with MODE_DISABLED. A server that does not send it judges every position by its own calendar date.",
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "trackingDay": {
+                "type": "boolean"
+              },
+              "until": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "trackingDay",
+              "until"
+            ]
+          },
           "serverTime": {
             "type": "string"
           }
@@ -53233,6 +53280,7 @@
           "geofenceEvents",
           "active",
           "inactiveReason",
+          "decidedBy",
           "serverTime"
         ]
       },

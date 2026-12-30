@@ -32,6 +32,8 @@ describeDb('Phase 11 — positions of a phone whose clock is ahead', () => {
       where: { id: A.tenantId },
       data: { policyDefaults: { ...pd, gps: { ...pd.gps, ...gps } }, configVersion: { increment: 1 } },
     });
+    // the clock stands still here: two consents of the same moment have no order, and the older one could count
+    if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 1);
     const { consent } = (await h.http().get('/api/v1/mobile/tracking/config').set(me.headers).expect(200)).body.data;
     const { disclosureVersion, policyHash } = consent as { disclosureVersion: string; policyHash: string };
     await h
