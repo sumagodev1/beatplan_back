@@ -138,6 +138,8 @@ export const TaskDetail = TaskRow.extend({
   attachments: z.array(FileMeta),
   evidenceRule: TaskEvidenceRule,
   customData: z.record(z.string(), z.unknown()),
+  /** §4.2d (P11-B179): a place somebody else filled in was left out (sent only when true) */
+  positionsHidden: z.literal(true).optional(),
 }).meta({ id: 'TaskDetail' });
 
 export const TaskEvidence = z

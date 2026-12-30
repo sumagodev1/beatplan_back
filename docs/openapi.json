@@ -36524,7 +36524,8 @@
                 "DISTANCE_VIEW",
                 "DAY_DETAIL",
                 "EXPORT",
-                "VISIT_DETAIL"
+                "VISIT_DETAIL",
+                "FORM_ANSWER"
               ]
             }
           },
@@ -54707,7 +54708,8 @@
               "DISTANCE_VIEW",
               "DAY_DETAIL",
               "EXPORT",
-              "VISIT_DETAIL"
+              "VISIT_DETAIL",
+              "FORM_ANSWER"
             ]
           },
           "rangeFrom": {
@@ -92174,6 +92176,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -99199,6 +99207,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -99380,6 +99394,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "history": {
             "type": "array",

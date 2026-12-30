@@ -16,7 +16,7 @@ import { storedBytes } from '../saas/usage.js';
 import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
 import { FileParents } from './file-parents.js';
 import { stripPositions } from './position-strip.js';
-import { fileMetaFor, PositionAccess } from '../rbac/position-access.js';
+import { fileMetaFor, PositionAccess, type PositionView } from '../rbac/position-access.js';
 import { FileStorageAdapter, LocalDiskStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
 import type { Readable } from 'node:stream';
 
@@ -85,7 +85,13 @@ export type FileRefResult = { ids: string[]; pending: boolean };
 const FORM_FILE_PURPOSE = 'FORM_FILE';
 const PURPOSES_TTL_MS = 5 * 60_000;
 /** §4.2d: what a caller gets of a stored image; `strip`: a copy without the position is needed (made outside the transaction) */
-type Delivery = { key: string; positionRemoved: boolean; strip?: { mime: string } };
+type Delivery = {
+  key: string;
+  positionRemoved: boolean;
+  strip?: { mime: string; tenantId: string; fileId: string };
+};
+/** What the store part gives: the key to deliver, null when the position can't be removed, GONE when the file was deleted meanwhile */
+type Delivered = { key: string; positionRemoved: boolean } | null | 'GONE';
 /** Copies of photos made at once for one list */
 const COPIES_AT_ONCE = 4;
 /** `fn` over `items`, `size` at a time, the results in the order of `items` */
@@ -471,16 +477,17 @@ export class FilesService {
    * Two steps (review of B6d): `deliverable` decides inside the transaction (who may see what); `delivered` reads and
    * writes the store outside it, so a slow store never holds a database connection.
    */
-  private async deliverable(tx: Tx, auth: AuthContext, f: FileMetadata): Promise<Delivery> {
+  private async deliverable(tx: Tx, auth: AuthContext, f: FileMetadata, view?: PositionView): Promise<Delivery> {
     const original: Delivery = { key: f.storageKey, positionRemoved: false };
     if (!f.mime?.startsWith('image/') || (f.ownerUserId && f.ownerUserId === auth.userId)) return original;
-    if ((await this.positions.view(tx, auth, [f.ownerUserId])).exact(f.ownerUserId)) return original;
+    const pos = view ?? (await this.positions.view(tx, auth, [f.ownerUserId]));
+    if (pos.exact(f.ownerUserId)) return original;
     if (this.withoutPosition.has(f.storageKey)) return original;
-    return { key: f.storageKey, positionRemoved: false, strip: { mime: f.mime } };
+    return { key: f.storageKey, positionRemoved: false, strip: { mime: f.mime, tenantId: f.tenantId, fileId: f.id } };
   }
 
   /** The store's part of `deliverable`: the copy without the position, made when it is not there yet. */
-  private async delivered(d: Delivery): Promise<{ key: string; positionRemoved: boolean } | null> {
+  private async delivered(d: Delivery): Promise<Delivered> {
     if (!d.strip) return { key: d.key, positionRemoved: d.positionRemoved };
     const copy = FilesService.positionFreeKey(d.key);
     if (await this.storage.head(copy)) return { key: copy, positionRemoved: true };
@@ -495,6 +502,15 @@ export class FilesService {
       return { key: d.key, positionRemoved: false };
     }
     await this.storage.put(copy, r.body, d.strip.mime);
+    // deleted (and perhaps purged) while the copy was made: the copy goes too, and nothing is delivered (review of B6d)
+    const { tenantId, fileId } = d.strip;
+    const still = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.fileMetadata.findUnique({ where: { id: fileId }, select: { deletedAt: true, purgedAt: true, status: true } }),
+    );
+    if (!still || still.deletedAt || still.purgedAt || still.status !== 'READY') {
+      await this.storage.delete(copy);
+      return 'GONE';
+    }
     return { key: copy, positionRemoved: true };
   }
 
@@ -514,6 +530,7 @@ export class FilesService {
     });
     // the copy is made outside the transaction (store reads and writes)
     const shown = await this.delivered(decided);
+    if (shown === 'GONE') throw new AppError('NOT_FOUND', 'File not found');
     if (!shown)
       throw new AppError('CONFLICT', 'Only people who may see locations can open this photo.', {
         reason: 'POSITION_NOT_REMOVABLE',
@@ -567,14 +584,21 @@ export class FilesService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,
       });
+      // one decision about the places of all uploaders (review of B6d)
+      const view = await this.positions.view(
+        tx,
+        auth,
+        files.map((f) => f.ownerUserId),
+      );
       const out: { f: FileMetadata; decided: Delivery }[] = [];
-      for (const f of files) out.push({ f, decided: await this.deliverable(tx, auth, f) });
+      for (const f of files) out.push({ f, decided: await this.deliverable(tx, auth, f, view) });
       return out;
     });
     // copies outside the transaction, a few at a time (review of B6d: 50 photos and a slow store)
     const shown = await inBatches(rows, COPIES_AT_ONCE, ({ decided }) => this.delivered(decided));
     const sensitive: FileMetadata[] = [];
-    for (const { f } of rows) if ((await this.purpose(f.purpose))?.sensitive) sensitive.push(f);
+    for (const [i, { f }] of rows.entries())
+      if (shown[i] !== 'GONE' && (await this.purpose(f.purpose))?.sensitive) sensitive.push(f);
     if (sensitive.length)
       await this.prisma.withTenant(auth.tenantId, async (tx) => {
         for (const f of sensitive)
@@ -598,6 +622,7 @@ export class FilesService {
       };
       // §4.2d: one photo whose position can't be removed never fails the list: no link, and why
       const one = shown[i];
+      if (one === 'GONE') continue; // deleted while the list was made
       if (!one) {
         items.push({ ...entry, downloadUrl: null, expiresAt: null, reason: 'POSITION_NOT_REMOVABLE' as const });
         continue;

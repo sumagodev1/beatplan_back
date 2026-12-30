@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { jpegWithExif, plainJpeg } from '../../test/support/files.js';
 import { chunk, heic, png, riff, webp } from '../../test/support/images.js';
 import { readJpegExif } from './content.js';
@@ -215,6 +218,190 @@ describe('a photo without its position (§4.2d)', () => {
       }
       // a packet larger than the limit is refused
       expect(stripPositions(iTXt(`<x:xmpmeta>${'a'.repeat(3 * mb)}</x:xmpmeta>`)).kind).toBe('UNREADABLE');
+    });
+  });
+  /**
+   * Second review of B6d (a24b), with real files: made by Pillow (JPEG with an EXIF thumbnail, MPO, PNG eXIf, WebP), by
+   * sips (HEIC) and by ffmpeg (an MP4 with a ©xyz place); the place is 18°7'24.44" N 74°39'15.55" E, nobody's.
+   */
+  describe('second review of B6d: real files, check sums, what lies behind, XMP forms', () => {
+    const real = (f: string) => readFileSync(path.join(__dirname, '..', '..', 'test', 'fixtures', 'images', f));
+    const MP4_PLACE = '+18.1234+074.6543';
+    const video = () => Buffer.concat([real('m2.mp4'), mp4Place()]);
+    const mp4Place = () =>
+      Buffer.concat([
+        Buffer.from([0, 0, 0, 34]),
+        Buffer.from('udta', 'latin1'),
+        Buffer.from([0, 0, 0, 26]),
+        Buffer.from(`\u00a9xyz\0\x12${MP4_PLACE}/`, 'latin1'),
+      ]);
+    const stripped = (b: Buffer) => {
+      const r = stripPositions(b);
+      expect(r.kind).toBe('STRIPPED');
+      return (r as { body: Buffer }).body;
+    };
+    /** every chunk of a PNG with its check sum, up to IEND; and what lies behind it */
+    const pngChunks = (b: Buffer) => {
+      const out: { type: string; ok: boolean }[] = [];
+      let o = 8;
+      while (o + 12 <= b.length) {
+        const n = b.readUInt32BE(o);
+        const type = b.toString('latin1', o + 4, o + 8);
+        out.push({ type, ok: b.readUInt32BE(o + 8 + n) === crc32(b.subarray(o + 4, o + 8 + n)) });
+        o += 12 + n;
+        if (type === 'IEND') break;
+      }
+      return { chunks: out, behind: b.length - o };
+    };
+    const box = (type: string, body: Buffer) => {
+      const l = Buffer.alloc(4);
+      l.writeUInt32BE(body.length + 8);
+      return Buffer.concat([l, Buffer.from(type, 'latin1'), body]);
+    };
+
+    it('real JPEG: only the EXIF segment changes, picture and thumbnail stay, a second pass finds nothing', () => {
+      const f = real('thumb.jpg');
+      expect(readJpegExif(f)).toMatchObject({ lat: expect.any(Number) });
+      const b = stripped(f);
+      expect(b.length).toBe(f.length);
+      const exifAt = f.indexOf('Exif\0\0', 0, 'latin1');
+      const app1End = exifAt - 2 + f.readUInt16BE(exifAt - 2);
+      for (let i = 0; i < f.length; i++) if (b[i] !== f[i]) expect(i).toBeLessThan(app1End);
+      expect(readJpegExif(b)).toMatchObject({ lat: null, lng: null });
+      expect(stripPositions(b).kind).toBe('NONE');
+    });
+
+    it('real MPO: only the first picture goes out; a JPEG without its end marker is accepted once its picture data began', () => {
+      const mpo = stripped(real('mpo.jpg'));
+      expect(mpo.length).toBeLessThan(real('mpo.jpg').length);
+      expect(mpo.subarray(-2).equals(Buffer.from([0xff, 0xd9]))).toBe(true);
+      expect(stripPositions(mpo).kind).toBe('NONE');
+      const noEnd = real('noeoi.jpg');
+      const b = stripped(noEnd);
+      expect(b.length).toBe(noEnd.length);
+      expect(readJpegExif(b)).toMatchObject({ lat: null, lng: null });
+      // the end missing before any picture data: not a picture that can be read for sure
+      expect(stripPositions(noEnd.subarray(0, 200)).kind).toBe('UNREADABLE');
+    });
+
+    it('PNG: every changed chunk gets its check sum again (eXIf and iTXt); data behind IEND is cut off', () => {
+      const f = real('p.png');
+      const b = stripped(Buffer.concat([f, video()]));
+      expect(pngChunks(b)).toEqual({ chunks: pngChunks(f).chunks, behind: 0 });
+      expect(pngChunks(b).chunks.every((c) => c.ok)).toBe(true);
+      expect(b.includes(MP4_PLACE)).toBe(false);
+      expect(b.length).toBe(f.length);
+      expect(stripPositions(b).kind).toBe('NONE');
+      // XMP in iTXt: blanked, and its check sum written again
+      const i = f.indexOf('IDAT', 0, 'latin1') - 4;
+      const text = Buffer.from(
+        'XML:com.adobe.xmp\0\0\0\0\0<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude="18,7.4074N"/></rdf:RDF></x:xmpmeta>',
+        'latin1',
+      );
+      const it = Buffer.alloc(12 + text.length);
+      it.writeUInt32BE(text.length);
+      it.write('iTXt', 4, 'latin1');
+      text.copy(it, 8);
+      it.writeUInt32BE(crc32(it.subarray(4, 8 + text.length)), 8 + text.length);
+      const withXmp = stripped(Buffer.concat([f.subarray(0, i), it, f.subarray(i)]));
+      expect(withXmp.includes('18,7.4074N')).toBe(false);
+      expect(pngChunks(withXmp).chunks.every((c) => c.ok)).toBe(true);
+    });
+
+    it('WebP: the picture ends at its own length; what lies behind is cut off', () => {
+      const f = real('w.webp');
+      const b = stripped(Buffer.concat([f, video()]));
+      expect(b.length).toBe(f.length);
+      expect(b.includes(MP4_PLACE)).toBe(false);
+      expect(stripPositions(b).kind).toBe('NONE');
+    });
+
+    it('HEIC motion photo: the video box (mpvd) is zeroed with its length kept; the picture boxes stay', () => {
+      const f = real('h.heic');
+      const motion = Buffer.concat([f, box('mpvd', video())]);
+      const b = stripped(motion);
+      expect(b.length).toBe(motion.length);
+      expect(b.includes(MP4_PLACE)).toBe(false);
+      expect(b.subarray(f.length + 8).every((x) => x === 0)).toBe(true);
+      expect(b.toString('latin1', f.length + 4, f.length + 8)).toBe('mpvd');
+      expect(stripPositions(b).kind).toBe('NONE');
+      // the still picture alone: only its Exif item changes
+      const still = stripped(f);
+      expect(still.length).toBe(f.length);
+      expect(stripPositions(still).kind).toBe('NONE');
+    });
+
+    const P = '18.123457';
+    const forms: [string, string][] = [
+      ['rdf:value on the element itself', `<rdf:Description><exif:GPSLatitude rdf:value="${P}"/></rdf:Description>`],
+      [
+        'rdf:value on an open element',
+        `<rdf:Description><exif:GPSLatitude rdf:value="${P}"></exif:GPSLatitude></rdf:Description>`,
+      ],
+      [
+        'an inner attribute in single quotes',
+        `<rdf:Description><exif:GPSLatitude><rdf:Description rdf:value='${P}'/></exif:GPSLatitude></rdf:Description>`,
+      ],
+      ['gps:latitude', `<rdf:Description gps:latitude="${P}"/>`],
+      ['geo:lat', `<rdf:Description geo:lat = '${P}'/>`],
+      ['a plain drone', `<rdf:Description drone-dji:GpsLatitude="+${P}" drone-dji:RelativeAltitude="1"/>`],
+      [
+        'LocationShown of IPTC',
+        `<Iptc4xmpExt:LocationShown><rdf:Bag><rdf:li>${P}</rdf:li></rdf:Bag></Iptc4xmpExt:LocationShown>`,
+      ],
+    ];
+    it.each(forms)('XMP, %s: no position in what goes out', (_n, inner) => {
+      const b = stripped(jpegWithXmp(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF>${inner}</rdf:RDF></x:xmpmeta>`));
+      expect(b.includes(P)).toBe(false);
+    });
+
+    it('XMP: a place named in a text or a value is no property; the picture goes out as it is', () => {
+      const f = jpegWithXmp(
+        '<x:xmpmeta><rdf:RDF><rdf:Description dc:source="geo:lat in the note"><dc:description>see exif:GPSLatitude there; lat 18</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>',
+      );
+      expect(stripPositions(f).kind).toBe('NONE');
+    });
+
+    it('a long XMP over several segments (portrait photos): the extended segments are left out of the copy', () => {
+      const app1 = (x: Buffer) => {
+        const l = Buffer.alloc(2);
+        l.writeUInt16BE(x.length + 2);
+        return Buffer.concat([Buffer.from([0xff, 0xe1]), l, x]);
+      };
+      const ext = (text: string) =>
+        app1(
+          Buffer.concat([
+            Buffer.from('http://ns.adobe.com/xmp/extension/\0', 'latin1'),
+            Buffer.alloc(40, 1),
+            Buffer.from(text),
+          ]),
+        );
+      const f = real('thumb.jpg');
+      const parts = [
+        ext(`<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude="${P}" a="${'a'.repeat(60000)}`),
+        ext('"/></rdf:RDF></x:xmpmeta>'),
+      ];
+      const portrait = Buffer.concat([f.subarray(0, 2), ...parts, f.subarray(2)]);
+      const b = stripped(portrait);
+      expect(b.includes(P)).toBe(false);
+      expect(b.length).toBe(f.length);
+      expect(readJpegExif(b)).toMatchObject({ lat: null, lng: null });
+    });
+
+    it('time grows with the length only: 1.8 MB of each element pattern of the review', () => {
+      const iTXt = (text: string) => png(chunk('iTXt', Buffer.from(`XML:com.adobe.xmp\0\0\0\0\0${text}`, 'latin1')));
+      for (const p of [
+        '<a:GPS/>',
+        '<a:GPS></a:GPS>',
+        `<a:GPS>${'<b/>'.repeat(900)}</a:GPS>`,
+        'a:GPS="" ',
+        ' xmlns:gps',
+      ]) {
+        const f = iTXt(`<x:xmpmeta>${p.repeat(Math.floor(1.8e6 / p.length))}</x:xmpmeta>`);
+        const t = performance.now();
+        expect(['NONE', 'STRIPPED']).toContain(stripPositions(f).kind);
+        expect(performance.now() - t, p).toBeLessThan(1000);
+      }
     });
   });
 });

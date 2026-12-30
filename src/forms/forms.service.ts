@@ -526,12 +526,21 @@ export class FormsService {
             rows.map((r) => r.submittedBy),
           )
         : null;
-    return rows.map((r) => {
+    const shown = new Set<string>();
+    const out = rows.map((r) => {
       const v = this.submissionView(r, names, customers);
-      if (!pos || pos.exact(r.submittedBy)) return v;
+      if (!pos) return v;
       const cut = hidePositions(v.data);
-      return cut.hidden ? { ...v, data: cut.value, positionsHidden: true as const } : v;
+      if (!cut.hidden) return v;
+      if (pos.exact(r.submittedBy)) {
+        shown.add(r.submittedBy);
+        return v;
+      }
+      return { ...v, data: cut.value, positionsHidden: true as const };
     });
+    // exact places of somebody else were shown: the location access log, once per person (review of B6d)
+    if (auth && this.positions && shown.size) await this.positions.logShown(tx, auth, 'FORM_ANSWER', shown);
+    return out;
   }
 
   private submissionView(s: FormSubmission, names: Map<string, string>, customers = new Map<string, string>()) {
