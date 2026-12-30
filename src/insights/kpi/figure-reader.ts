@@ -607,7 +607,7 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
-          AND ${this.dailyWithin(s, c.today)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
+          AND ${await this.nodesFirst(tx, s)} AND ${this.dailyWithin(s, c.today)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, r, last) : null;
     if (rel) {
@@ -620,6 +620,23 @@ export class FigureReader {
       SELECT DISTINCT w.user_id::text AS id FROM (${Prisma.join(parts, ' UNION ALL ')}) w
        ${limit ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`;
     return rows.map((x) => x.id);
+  }
+
+  /**
+   * For an area (a node below the top): the facts whose place was ever below it, as one set read once, in front of the
+   * dated check of the subtree, which stays. Without it the dated check runs for every fact of the organization (an area
+   * manager's hidden people: 711 000 of 722 000 pages, 727 → 104 ms, B9 speed review). Not for the top node: there it
+   * gains nothing and cost more in a24b0e4d's measurement (489 → 934 ms). IS TRUE keeps it a hashed subplan.
+   */
+  private async nodesFirst(tx: Tx, s: Scoped): Promise<Prisma.Sql> {
+    if (s.subject.kind !== 'NODE') return Prisma.sql`TRUE`;
+    const { treeKey, id } = s.subject;
+    const [n] = await tx.$queryRaw<{ top: boolean }[]>`
+      SELECT parent_id IS NULL AS top FROM hierarchy_nodes WHERE id = ${id}::uuid`;
+    if (!n || n.top) return Prisma.sql`TRUE`;
+    const place = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_node_id` : Prisma.sql`f.org_node_id`;
+    return Prisma.sql`(${place} IN (SELECT x.descendant_id FROM hierarchy_closure_history x
+      WHERE x.tree_key = ${treeKey} AND x.ancestor_id = ${id}::uuid)) IS TRUE`;
   }
 
   /**
