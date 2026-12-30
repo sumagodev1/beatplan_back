@@ -326,6 +326,8 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       ...['carry_forward_count', 'rescheduled_visits', 'reassigned_visits', 'planned_activities', 'activities_done'],
       ...['new_customers', 'tasks_due', 'tasks_closed', 'tasks_on_time', 'approvals_decided', 'approval_minutes'],
       'expense_approved',
+      // the place in the structure that a closed week keeps, no position
+      ...['org_path', 'territory_path'],
     ];
     const cols = await h.owner.$queryRaw<{ c: string }[]>`
       SELECT attname AS c FROM pg_attribute WHERE attrelid = 'kpi_daily_facts'::regclass AND attnum > 0 AND NOT attisdropped`;
