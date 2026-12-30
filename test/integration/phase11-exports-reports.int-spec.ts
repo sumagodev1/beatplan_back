@@ -200,6 +200,52 @@ describeDb('Phase 11 B7b — a standard report as a file', () => {
     expect(new Set(all.rows.map((r) => nameOf(r.cells.person)))).toContain('P3');
   });
 
+  it('ORG on the view keys, RX1 on report.export.run: figure columns and totals of the file are those of RX1', async () => {
+    const body = { filters: { period: WEEK } };
+    // `mover` holds every key on RX1 only: the file of `exporter` must be the same, figures and totals included
+    const a = await ask('exporter', 'RPT-02', body);
+    const b = await ask('mover', 'RPT-02', body);
+    const pa = await ask('exporter', 'RPT-02', body, 'PDF');
+    const pb = await ask('mover', 'RPT-02', body, 'PDF');
+    await runner().drain();
+    const fa = await csv('exporter', a.id);
+    const fb = await csv('mover', b.id);
+    const shown = await screen('exporter', 'RPT-02', body);
+    const pct = fa.header.indexOf(shown.columns.find((c) => c.key === 'attendance_pct')!.label);
+    expect(pct).toBeGreaterThanOrEqual(0);
+    expect(fa.header).toEqual(fb.header);
+    expect(fa.rows).toEqual(fb.rows);
+    expect(fa.rows.some((r) => !!r[pct])).toBe(true);
+    const totals = async (who: string, id: string) =>
+      /Total:.*/.exec(
+        readPdf(await bytes(who, id))
+          .pages.map((x) => x.text)
+          .join('\n')
+          .replace(/\s+/g, ' '),
+      )?.[0];
+    const ta = await totals('exporter', pa.id);
+    expect(ta).toBeTruthy();
+    expect(ta).toBe(await totals('mover', pb.id));
+  });
+
+  it('a file of RPT-05 may hold a longer period than its page (fileMaxDays, P11-C90)', async () => {
+    const period = { from: '2026-06-01', to: RPT.to };
+    const page = await post('admin', '/reports/RPT-05/run', { filters: { period } });
+    expect([page.status, page.body.error?.details?.[0]?.code]).toEqual([400, 'OUT_OF_RANGE']);
+    const j = await ask('admin', 'RPT-05', { filters: { period } });
+    await runner().drain();
+    expect((await job('admin', j.id)).status).toBe('READY');
+    expect(await h.owner.exportJob.findUniqueOrThrow({ where: { id: j.id } })).toMatchObject({
+      definition: expect.objectContaining({
+        definition: expect.objectContaining({
+          input: expect.objectContaining({ filters: expect.objectContaining({ period }) }),
+        }),
+      }),
+    });
+    const info = Object.fromEntries((await job('admin', j.id)).info.map((x) => [x.label, x.value]));
+    expect(info.Period).toBe(`${period.from} – ${period.to}`);
+  }, 120_000);
+
   it('a key taken away before the file is made: the job ends, nothing is written', async () => {
     const j = await ask('loser', 'RPT-01', { filters: { period: WEEK } });
     await h.owner.userRole.deleteMany({ where: { userId: ids.loser } });
