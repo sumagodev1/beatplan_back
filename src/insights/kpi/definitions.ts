@@ -30,7 +30,10 @@ export type KpiVersionView = {
 export type LoadedKpi = {
   id: string;
   code: string;
+  /** With the organization's words: what every answer shows */
   labels: Record<string, string>;
+  /** As stored: only for writing them again */
+  storedLabels: Record<string, string>;
   unit: string;
   aggregation: string;
   active: boolean;

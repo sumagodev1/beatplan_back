@@ -14,11 +14,13 @@ import {
   WIDGETS,
 } from '../../contracts/dashboards.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { type Terms, termsOf, withoutTerms, withTerms } from '../../masters/term-text.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
 import { TenantConfigService } from '../../tenants/tenant-config.service.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { CARD_TERM_LABELS, DASHBOARD_TERM_LABELS, titleTermLabels } from '../term-labels.js';
 import { ALERT_ACCESS, CONFIG, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 import { DASHBOARD_TEMPLATES, FALLBACK_TEMPLATE, type TemplateSeed, widgetRows } from './defaults.js';
 import { type TemplateRow, templateRow, type WidgetRow, widgetsOf } from './store.js';
@@ -55,11 +57,12 @@ export class DashboardAdminService {
   list(auth: AuthContext): Promise<z.output<typeof DashboardTemplateList>> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const rows = await tx.dashboardTemplate.findMany({ orderBy: [{ priority: 'asc' }, { key: 'asc' }] });
+      const terms = await termsOf(tx);
       const out: z.output<typeof DashboardTemplateList> = [];
       for (const r of rows) {
         const t = templateRow(r);
         const cards = await widgetsOf(tx, t.id);
-        out.push({ ...this.head(t, cards), widgetCount: cards.length });
+        out.push({ ...this.head(t, cards, terms), widgetCount: cards.length });
       }
       return out;
     });
@@ -79,9 +82,12 @@ export class DashboardAdminService {
         throw invalid('Everybody needs this dashboard when no other one fits', [
           { path: 'active', code: 'NOT_ALLOWED' },
         ]);
-      const cards = input.widgets && (await this.checked(tx, auth, input.widgets, before));
+      const terms = await termsOf(tx);
+      const cards = input.widgets && (await this.checked(tx, input.widgets, t.key, before, terms));
       return {
-        labels: input.labels ? texts(input.labels) : t.labels,
+        labels: input.labels
+          ? withoutTerms(texts(input.labels), t.labels, DASHBOARD_TERM_LABELS.get(t.key), terms)
+          : t.labels,
         active: input.active ?? t.active,
         cards: cards ?? before.map((w) => ({ id: w.id, card: saved(w) })),
       };
@@ -177,9 +183,10 @@ export class DashboardAdminService {
   /** Every card of the request: its id is one of this dashboard, its settings fit, and what it names exists. */
   private async checked(
     tx: Tx,
-    auth: AuthContext,
     list: NonNullable<Update['widgets']>,
+    dashboard: string,
     before: readonly WidgetRow[],
+    terms: Terms,
   ): Promise<{ id?: string; card: Saved }[]> {
     const have = new Map(before.map((w) => [w.id, w]));
     const kpis = await this.kpis.load(tx);
@@ -208,8 +215,8 @@ export class DashboardAdminService {
       const r = CONFIG[w.widget].safeParse(w.config);
       const config = (r.success ? r.data : {}) as Record<string, unknown>;
       if (!r.success) for (const { path } of zodIssues(r.error)) say(path ? `config.${path}` : 'config', 'INVALID');
-      const old = (w.id && have.get(w.id)?.config) || {};
-      const had = new Set([...((old.codes as string[] | undefined) ?? []), old.code]);
+      const old = w.id ? have.get(w.id) : undefined;
+      const had = new Set([...((old?.config.codes as string[] | undefined) ?? []), old?.config.code]);
       const check = (code: string, path: string) => {
         if (!known.has(code)) say(path, 'UNKNOWN_KPI', { code });
         // a card that has the figure already may keep it: the other cards of the dashboard can still be saved
@@ -224,9 +231,10 @@ export class DashboardAdminService {
       (config.types as string[] | undefined)?.forEach((code, n) => {
         if (!types.has(code)) say(`config.types.${n}`, 'NOT_IN_LIST', { list: 'target_type' });
       });
+      const own = w.labels ? texts(w.labels) : null;
       const card: Saved = {
         widget: w.widget,
-        labels: w.labels ? texts(w.labels) : null,
+        labels: own && old?.labels ? withoutTerms(own, old.labels, titleTermLabels(dashboard, w.widget), terms) : own,
         config,
         enabled: w.enabled,
         size: w.size,
@@ -241,7 +249,7 @@ export class DashboardAdminService {
 
   // ───────────────────────────── views ─────────────────────────────
 
-  private head(t: TemplateRow, cards: readonly WidgetRow[]) {
+  private head(t: TemplateRow, cards: readonly WidgetRow[], terms: Terms) {
     const seed = seedOf(t.key);
     const same =
       !!seed &&
@@ -250,7 +258,7 @@ export class DashboardAdminService {
       isDeepStrictEqual(cards.map(saved), seedCards(seed));
     return {
       key: t.key,
-      labels: t.labels,
+      labels: withTerms(t.labels, DASHBOARD_TERM_LABELS.get(t.key), terms),
       surface: t.surface as Template['surface'],
       match: t.match,
       priority: t.priority,
@@ -262,16 +270,22 @@ export class DashboardAdminService {
 
   private async view(tx: Tx, t: TemplateRow): Promise<Template> {
     const cards = await widgetsOf(tx, t.id);
+    const terms = await termsOf(tx);
     const types = [...(await masterValues(tx, 'target_type')).keys()];
     return {
-      ...this.head(t, cards),
-      widgets: cards.map(({ id, sortOrder: _, ...w }) => ({ id, ...w, surface: w.surface as Template['surface'] })),
+      ...this.head(t, cards, terms),
+      widgets: cards.map(({ id, sortOrder: _, ...w }) => ({
+        id,
+        ...w,
+        labels: w.labels && withTerms(w.labels, titleTermLabels(t.key, w.widget), terms),
+        surface: w.surface as Template['surface'],
+      })),
       catalogue: WIDGETS.map((widget) => {
         const e = WIDGET_CATALOGUE[widget];
         const defaults = CONFIG[widget].parse({}) as Record<string, unknown>;
         return {
           widget,
-          labels: e.labels,
+          labels: withTerms(e.labels, CARD_TERM_LABELS[widget], terms),
           requires: [...e.requires],
           ...(e.anyOf ? { anyOf: [...e.anyOf] } : {}),
           module: e.module,

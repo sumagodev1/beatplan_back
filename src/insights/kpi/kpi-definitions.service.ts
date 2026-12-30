@@ -12,9 +12,11 @@ import type {
 } from '../../contracts/insights.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { ORG_SETTINGS_DEFAULTS } from '../../org-setup/org-defaults.js';
+import { termsOf, withoutTerms, withTerms } from '../../masters/term-text.js';
 import { KPI_CATALOGUE } from '../../planning/planning-defaults.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
+import { KPI_TERM_LABELS } from '../term-labels.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import {
   defaultScale,
@@ -97,10 +99,12 @@ export class KpiDefinitionsService {
       });
       byKpi.set(v.kpiId, list);
     }
+    const terms = await termsOf(tx);
     return rows.map((r) => ({
       id: r.id,
       code: r.code,
-      labels: (r.labels ?? {}) as Record<string, string>,
+      labels: withTerms((r.labels ?? {}) as Record<string, string>, KPI_TERM_LABELS.get(r.code), terms),
+      storedLabels: (r.labels ?? {}) as Record<string, string>,
       unit: r.unit,
       aggregation: r.aggregation,
       active: r.active,
@@ -280,6 +284,7 @@ export class KpiDefinitionsService {
       id: k?.id ?? '',
       code,
       labels: k?.labels ?? {},
+      storedLabels: k?.storedLabels ?? {},
       unit,
       aggregation: AGGREGATION[formula.kind],
       active: true,
@@ -510,7 +515,9 @@ export class KpiDefinitionsService {
         if (thresholds) definition.thresholds = thresholds;
         else delete definition.thresholds;
       }
-      const labels = input.labels ?? k.labels;
+      const labels = input.labels
+        ? withoutTerms(input.labels, k.storedLabels, KPI_TERM_LABELS.get(code), await termsOf(tx))
+        : k.storedLabels;
       const sortOrder = input.sortOrder ?? k.sortOrder;
       const aggregation = SEED.has(code) || !writes ? k.aggregation : AGGREGATION[formula!.kind];
       await tx.kpiDefinition.update({
@@ -546,7 +553,7 @@ export class KpiDefinitionsService {
         action: restated ? 'kpi.definition_restated' : 'kpi.definition_updated',
         entity: 'kpi_definition',
         entityId: k.id,
-        before: { labels: k.labels, active: k.active, sortOrder: k.sortOrder, ...shown(k.definition) },
+        before: { labels: k.storedLabels, active: k.active, sortOrder: k.sortOrder, ...shown(k.definition) },
         after: { labels, active, sortOrder, ...shown(definition) },
         reason: input.reason,
         metadata: {

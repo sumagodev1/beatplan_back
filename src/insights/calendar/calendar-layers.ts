@@ -47,6 +47,7 @@ export function measureKpis(): LoadedKpi[] {
     id: '',
     code: measureCode(measure),
     labels: measureOf(measure)!.labels,
+    storedLabels: measureOf(measure)!.labels,
     unit: 'COUNT',
     aggregation: 'SUM',
     active: true,

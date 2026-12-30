@@ -3,6 +3,8 @@ import { type IsoDay, todayIn } from '../common/dates.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { visitPlannedSql } from '../visits/visit-counts.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import { KPI_TERM_LABELS } from '../insights/term-labels.js';
+import { termsOf, withTerms } from '../masters/term-text.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { masterValues } from './planning-masters.js';
 import { visitFormValueSql } from './visit-form-value.js';
@@ -112,9 +114,10 @@ export class KpiEngine {
       where: also.length ? { OR: [{ active: true }, { code: { in: also } }] } : { active: true },
       orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
     });
+    const terms = await termsOf(tx);
     return rows.map((r) => ({
       code: r.code,
-      labels: (r.labels ?? {}) as Record<string, string>,
+      labels: withTerms((r.labels ?? {}) as Record<string, string>, KPI_TERM_LABELS.get(r.code), terms),
       unit: r.unit,
       aggregation: r.aggregation,
       definition: (r.definition ?? {}) as Record<string, unknown>,

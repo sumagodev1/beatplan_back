@@ -71,6 +71,7 @@ function own(code: string, unit: string, formula: KpiFormula): LoadedKpi {
     id: '',
     code,
     labels: {},
+    storedLabels: {},
     unit,
     aggregation: formula.kind,
     active: true,
