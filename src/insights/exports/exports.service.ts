@@ -79,14 +79,21 @@ export class ExportsService {
       const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId } });
       const plan = await this.entitlements.snapshot(tenant);
       const lists: List[] = [];
+      const narrower: List[] = [];
       for (const [list, key] of Object.entries(LIST_SOURCES) as [List, string][]) {
         const s = this.sources.get(key);
-        if (s && (await this.access.check(tx, auth.userId, auth.tenantId, s, { filters: {} })).allowed)
-          lists.push(list);
+        const definition = { filters: {} };
+        const c = s && (await this.access.check(tx, auth.userId, auth.tenantId, s, definition));
+        if (!s || !c?.allowed) continue;
+        lists.push(list);
+        if (await this.access.as(c.viewer, () => Promise.resolve(s.narrower?.(c.viewer, definition) === true)))
+          narrower.push(list);
       }
       return {
         available: plan.entitlements.features[DATA_EXPORT] === true,
         lists,
+        // only when it applies (§6.1): the dialog says that the file can hold fewer records than the screen
+        ...(narrower.length ? { narrower } : {}),
         formats: EXPORT_FORMATS.flatMap((format) => {
           const w = EXPORT_WRITERS[format];
           return w ? [{ format, maxRows: maxRowsOf(w, this.config) }] : [];

@@ -109,6 +109,12 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
     /** Readable filters for the file (label and value) */
     info?: { label: string; value: string }[];
   }>;
+  /**
+   * Can a file hold fewer records than the screen shows, because the scope of the export keys is narrower than that of
+   * the view keys (P11-C84)? Decided by scopes, never by rows. Called with the person's scopes in effect. A source
+   * without it is never narrower.
+   */
+  narrower?(viewer: ExportViewer, definition: D): boolean;
   /** A query with one row per row of the file; the frame counts it, or asks the planner when counting takes too long. */
   countQuery(grant: G, definition: D): Prisma.Sql;
   /**

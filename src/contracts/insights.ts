@@ -744,6 +744,11 @@ export const ExportOptions = z
     available: z.boolean(),
     /** Lists the caller may export now */
     lists: z.array(z.enum(EXPORT_LISTS)),
+    /**
+     * Lists whose file can hold fewer records than the screen shows, because the scope of the export keys is narrower
+     * than that of the view key (P11-C84); left out when there is none. Decided by scopes, not by counting.
+     */
+    narrower: z.array(z.enum(EXPORT_LISTS)).optional(),
     formats: z.array(z.object({ format: ExportFormat, maxRows: z.number().int() })),
     /** Up to this many rows a screen uses its direct export */
     syncMaxRows: z.number().int(),
