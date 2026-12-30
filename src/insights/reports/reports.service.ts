@@ -551,7 +551,7 @@ export class ReportsService {
       throw new AppError('REPORT_BUILDING', 'The days of this report are still being prepared', { code: run.def.code });
   }
 
-  private totalCells(run: ReportRun, totals: Totals, kpis: Pick<Totals, 'values' | 'reasons'>) {
+  private totalCells(run: ReportRun, totals: Totals, kpis: Pick<Totals, 'values' | 'reasons' | 'changed'>) {
     const own = run.columns.flatMap((c) => {
       const v = totals.values[c.key];
       return v === undefined ? [] : [[c.key, v === null ? null : decimal(c.type, v)] as const];
@@ -559,6 +559,7 @@ export class ReportsService {
     return {
       cells: { ...Object.fromEntries(own), ...kpis.values },
       ...reasonsOf({ ...totals.reasons, ...kpis.reasons }),
+      ...(totals.changed || kpis.changed ? { changedSinceClosure: true as const } : {}),
     };
   }
 

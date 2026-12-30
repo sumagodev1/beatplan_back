@@ -158,8 +158,9 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         territory: placeOn('p', TERRITORY_TREE),
         day: Prisma.sql`p.day`,
       });
-      // a frozen measure that is no column has no value of today beside it
-      const now = (k: string, m: string) => (run.beatId ? '' : `, sum(f."${m}__l")${only(m, true)} AS "${k}__l"`);
+      // the value of today beside a frozen one; without a closed week it is the value itself
+      const now = (k: string, m: string) =>
+        run.beatId ? '' : `, sum(f."${kept ? `${m}__l` : m}")${only(m, true)} AS "${k}__l"`;
       const sums = [
         ...Object.entries(FACTS).map(([k, m]) => raw(`sum(f.${f(m)})${only(m)} AS "${k}"${now(k, m)}`)),
         ...all.map((m, i) => raw(`sum(f.${f(m)})${only(m)} AS "__m${i}"`)),

@@ -77,7 +77,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     return r.body.data.structureChangedSinceClosure as true | undefined;
   };
   /** RPT-08 of a node: planned, completed and adherence of each person and in total, as the closed week has them */
-  const report = async (node: string, period: object = { periodId: f.periods.week }) => {
+  const report = async (node: string, period: object = { periodId: f.periods.week }, week = '') => {
     const r = await h
       .http()
       .post('/api/v1/reports/RPT-08/run')
@@ -85,13 +85,13 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
       .send({ pageSize: 100, columns: ['person', ...PLANNED], filters: { period, nodeId: f.nodes[node as 'root'] } });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const { rows, totals } = r.body.data as {
-      rows: { cells: Record<string, string | { name: string }>; changedSinceClosure?: true }[];
+      rows: { key: string; cells: Record<string, string | { name: string }>; changedSinceClosure?: true }[];
       totals: { cells: Record<string, string>; changedSinceClosure?: true };
     };
     const line = (x: { cells: object }) => PLANNED.map((c) => (x.cells as Record<string, string | null>)[c] ?? null);
     return {
       rows: rows
-        .filter((x) => x.cells.planned !== '0')
+        .filter((x) => x.cells.planned !== '0' && x.key.endsWith(week))
         .map((x) => [(x.cells.person as { name: string }).name, ...line(x)].join(' | '))
         .sort(),
       totals: line(totals),
@@ -274,8 +274,10 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     ]);
     expect(await corrected('north', 'RPT-08')).toBeUndefined();
     expect(await corrected('north', 'RPT-05', { from: '2027-01-11', to: '2027-01-17' })).toBeUndefined();
-    // in a longer period the row of the closed week is the same
-    expect((await report('north', { from: FIX.from, to: '2027-01-17' })).rows).toEqual(listed.north!.rows);
+    // in a longer period the rows of the closed week are the same; the next week has rows of its own (carried work)
+    const longer = { from: FIX.from, to: '2027-01-17' };
+    expect((await report('north', longer, `|${FIX.from}`)).rows).toEqual(listed.north!.rows);
+    expect((await report('north', longer, '|2027-01-11')).rows.length).toBeGreaterThan(0);
     // The KPIs that are not frozen at the closure (`frozenAtClosure` false: attendance, tasks, approvals, GPS, expenses,
     // new customers and the score built on them) are always read live (§2.7), so with the structure of today: North's
     // now count South's people. These eight change because South's people had such values in the week; activities_done
@@ -430,5 +432,65 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
       subject: { kind: 'NODE', id: zone.id },
     });
     expect(own.items[0]).toMatchObject({ value: expected('1', 'root').completed_visits, closedValueAvailable: false });
+  }, 180_000);
+
+  it('a person moved back-dated after the closure: reports with live values and the figures have the same people and totals', async () => {
+    const lines = async (code: string, columns: string[]) => {
+      const r = await h
+        .http()
+        .post(`/api/v1/reports/${code}/run`)
+        .set(admin)
+        .send({
+          pageSize: 100,
+          columns,
+          filters: { period: { periodId: f.periods.week }, nodeId: f.nodes.south },
+        });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.data as {
+        rows: { cells: { day?: string; person: { id: string }; attended?: string } }[];
+        totals: { cells: Record<string, string> };
+      };
+    };
+    const days = async () => (await lines('RPT-01', ['day', 'person'])).rows.map((r) => r.cells);
+    const people = (rows: { person: { id: string } }[]) => [...new Set(rows.map((r) => r.person.id))].sort();
+    // C came to South on Thursday …
+    expect((await days()).map((x) => x.day!).sort()[0]).toBe('2027-01-07');
+    const before = await report('south');
+
+    // … and the correction says: before the week began
+    const { tenantId } = f;
+    const own = { tenantId, userId: f.users.C, treeKey: 'ORG_REPORTING' };
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { ...own, nodeId: f.nodes.north },
+      data: { effectiveTo: new Date('2027-01-02T00:00:00Z') },
+    });
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { ...own, nodeId: f.nodes.south },
+      data: { effectiveFrom: new Date('2027-01-03T00:00:00Z') },
+    });
+    await h.owner.kpiDirtyMark.createMany({
+      data: ['04', '05', '06', '07', '08', '09'].map((d) => ({
+        tenantId,
+        userId: f.users.C,
+        date: new Date(`2027-01-${d}T00:00:00Z`),
+        reason: 'test',
+      })),
+      skipDuplicates: true,
+    });
+    await facts();
+
+    const ask1 = { codes: ['attendance_pct'], subject: subjectOf(f, 'south') };
+    const [figure] = (await ask<{ items: Value[] }>(admin, 'values', ask1)).items;
+    const rows = (await ask<Parts>(admin, 'breakdown', { by: 'PEOPLE', ...ask1 })).rows.map((r) => r.key.id).sort();
+    const daily = await days();
+    expect(daily.map((x) => x.day!).sort()[0]).toBe('2027-01-04');
+    expect(people(daily)).toEqual([f.users.C]);
+    const month = await lines('RPT-02', ['person', 'attended', 'attendance_pct']);
+    expect(people(month.rows.map((r) => r.cells))).toEqual([f.users.C]);
+    expect(rows).toEqual([f.users.C]);
+    expect(month.totals.cells.attendance_pct).toBe(figure!.value);
+    // what the closure froze stays where it was, in the report as in the figures
+    expect(await report('south')).toMatchObject({ rows: before.rows, totals: before.totals });
+    expect(closedOnly(await values('south'))).toEqual(kept.south);
   }, 180_000);
 });
