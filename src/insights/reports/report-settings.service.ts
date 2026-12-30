@@ -7,7 +7,7 @@ import type { ReportSettings, ReportSettingsRequest } from '../../contracts/insi
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
+import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
 
 type View = z.output<typeof ReportSettings>;
 type Input = z.output<typeof ReportSettingsRequest>;
@@ -25,7 +25,7 @@ export class ReportSettingsService {
   async list(auth: AuthContext): Promise<View[]> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const all = await this.definitions.load(tx);
-      const t = await ReportTexts.load(
+      const t = await this.definitions.texts(
         tx,
         await this.figures.languageOf(tx, auth),
         all.map((r) => r.def),
@@ -60,7 +60,7 @@ export class ReportSettingsService {
         before: of(before),
         after: of(after!),
       });
-      return view(after!, await ReportTexts.load(tx, await this.figures.languageOf(tx, auth), [after!.def]));
+      return view(after!, await this.definitions.texts(tx, await this.figures.languageOf(tx, auth), [after!.def]));
     });
   }
 

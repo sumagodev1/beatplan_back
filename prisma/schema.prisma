@@ -5039,6 +5039,8 @@ model ReportDefinition {
   groupLabels      Json     @map("group_labels")
   module           String
   viewKeys         String[] @default([]) @map("view_keys")
+  /// Keys that a file of the report needs besides `report.export.run` and those of the report
+  exportKeys       String[] @default([]) @map("export_keys")
   dataset          String?
   columns          Json     @default("[]")
   defaultColumns   String[] @default([]) @map("default_columns")
@@ -5047,6 +5049,7 @@ model ReportDefinition {
   pickers          String[] @default([])
   tiles            String[] @default([])
   chart            Json?
+  detail           Json?
   defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
   maxDays          Int      @default(366) @map("max_days")
   /// longest period of a file; NULL = as on the page
