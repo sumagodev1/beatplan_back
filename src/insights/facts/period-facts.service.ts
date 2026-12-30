@@ -417,6 +417,31 @@ export class PeriodFactsService {
   }
 
   /**
+   * The LIVE rows of these people for one period, calculated and not written (the preview of an open week, B4b): the
+   * same statement as {@link writeBlock} into a table of the caller's (`into`, a temporary table with the columns of
+   * kpi_period_facts). Takes no lock: it changes no stored fact.
+   */
+  async blockInto(
+    tx: Tx,
+    tenantId: string,
+    p: PeriodRow,
+    last: IsoDay,
+    people: string[],
+    into: string,
+  ): Promise<number> {
+    if (!people.length) return 0;
+    const cte = await this.blockCte(tx, tenantId, p, last, people, false);
+    return tx.$executeRaw`
+      ${cte}
+      INSERT INTO ${Prisma.raw(into)} (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
+        coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
+      SELECT ${tenantId}::uuid, ${p.id}::uuid, d.user_id, d.territory_node_id, 'LIVE', po.node_id,
+             ${COVERAGE_COUNTS}, clock_timestamp()
+        FROM d LEFT JOIN po ON po.user_id = d.user_id
+       GROUP BY d.user_id, d.territory_node_id, po.node_id`;
+  }
+
+  /**
    * The customers without a person (review should): their counts are read in slices of customer ids, each a short
    * read-only transaction (one statement over every customer of a large organization took 8.6 s), added up here, and
    * written in one short transaction. A customer that moves between two slices may count in neither or both until the

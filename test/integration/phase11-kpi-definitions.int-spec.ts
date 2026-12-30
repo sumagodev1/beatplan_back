@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { inject } from 'vitest';
@@ -208,7 +209,7 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
 
   // ───────────────────────────── today's figures ─────────────────────────────
 
-  describe('the figures shown today do not change (engine of Phase 8 until B4a)', () => {
+  describe('the figures of the targets API: hand-calculated, from the facts after the upgrade (B4b)', () => {
     let before: unknown;
 
     /** Achievement of the person, the top node and the organization, and the stored snapshots. */
@@ -328,7 +329,11 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       });
     });
 
-    it('hand-calculated figures before the upgrade', async () => {
+    it('after the upgrade, from the facts: the hand-calculated figures', async () => {
+      // B4b: the targets API reads the facts (FiguresService), which exist with the definitions of the upgrade
+      await migrate();
+      expect(await h.owner.kpiVersion.count({ where: { tenantId: A.tenantId, version: 2 } })).toBeGreaterThan(20);
+      await h.app.get(InsightsFactsJob).runTenant(A.tenantId, { hhmm: '10:00', only: ['marks', 'period'] });
       const f = await figures();
       before = f;
       const inScope = await h.owner.customer.count({
@@ -340,12 +345,14 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
         planned_visits: 6, // 3 done + missed + pending + carried forward
         completed_visits: 4,
         unplanned_visits: 1,
-        visit_adherence_pct: 50, // 3 of 6
+        // §2.4: today counts planned to date, without the items still PLANNED or PENDING — 3 of 5
+        visit_adherence_pct: 60,
         productive_visit_pct: 75, // 3 of 4
         coverage_pct: Math.round((4 / inScope) * 10000) / 100,
         missed_visits: 1,
         pending_visits: 1,
-        carry_forward_count: 1,
+        // §2.4: only an item that a carry-forward decision moved on (carry_forward_records); a state alone is not one
+        carry_forward_count: 0,
         order_count: 3,
         sales_value: 1250.5, // 1000 + the latest submission of the second visit
         collection_value: 12.25, // the organization's own field: 7 + 5.25
@@ -360,13 +367,7 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       );
     });
 
-    it('after the upgrade: the same answers and snapshots, value for value', async () => {
-      await migrate();
-      expect(await h.owner.kpiVersion.count({ where: { tenantId: A.tenantId, version: 2 } })).toBeGreaterThan(20);
-      expect(await figures()).toEqual(before);
-    });
-
-    it('after an organization changes weights, thresholds and measures: still the same until B4a', async () => {
+    it('after an organization changes weights, thresholds and measures: the targets API follows them (B4b)', async () => {
       const half = await patch('attendance_pct', {
         formula: { kind: 'RATIO', numerator: { attended_days: 1, half_days: -0.5 }, denominator: { working_day: 1 } },
       });
@@ -376,7 +377,10 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
         thresholds: { good: 50, warn: 40 },
       });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
-      expect(await figures()).toEqual(before);
+      const after = await figures();
+      const kp = (x: typeof after) => Object.fromEntries(x['MONTH userId']!.kpis.map((k) => [k.code, k.value]));
+      // 2 × 3 productive of 4 completed = 150 %; every other figure as before
+      expect(kp(after)).toEqual({ ...kp(before as typeof after), productive_visit_pct: 150 });
     });
   });
 

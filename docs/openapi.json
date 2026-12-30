@@ -72152,6 +72152,14 @@
                 "fieldWorkStartedAt": {
                   "nullable": true,
                   "type": "string"
+                },
+                "leavePart": {
+                  "nullable": true,
+                  "type": "string",
+                  "enum": [
+                    "MORNING",
+                    "AFTERNOON"
+                  ]
                 }
               },
               "required": [
@@ -72254,7 +72262,13 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`."
+                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked: 0.5 in `absentDays` (not in `absent`, which counts days)."
+              },
+              "absentDays": {
+                "description": "Absence counted in days, as Attendance % counts it: an `absent` day is 1, or its share when it has approved leave (a half day 0.5, the other 0.5 in `leaveDays`); a half-day leave without a check-in adds 0.5. A day closed ABSENT counts only in `absent`, also when it was worked (never in present, late, early exit, half day or on duty). An ABSENT row on a day that is no working day of the person (weekly off, holiday, before the first or after the last day) is in no total.",
+                "type": "number",
+                "minimum": 0,
+                "multipleOf": 0.5
               }
             },
             "required": [
@@ -72340,6 +72354,14 @@
           "leaveTypeCode": {
             "nullable": true,
             "type": "string"
+          },
+          "leavePart": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "MORNING",
+              "AFTERNOON"
+            ]
           },
           "nonWorking": {
             "nullable": true,
@@ -72520,7 +72542,13 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991,
-                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`."
+                "description": "How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked: 0.5 in `absentDays` (not in `absent`, which counts days)."
+              },
+              "absentDays": {
+                "description": "Absence counted in days, as Attendance % counts it: an `absent` day is 1, or its share when it has approved leave (a half day 0.5, the other 0.5 in `leaveDays`); a half-day leave without a check-in adds 0.5. A day closed ABSENT counts only in `absent`, also when it was worked (never in present, late, early exit, half day or on duty). An ABSENT row on a day that is no working day of the person (weekly off, holiday, before the first or after the last day) is in no total.",
+                "type": "number",
+                "minimum": 0,
+                "multipleOf": 0.5
               }
             },
             "required": [
@@ -76109,6 +76137,35 @@
           "achievementPct": {
             "nullable": true,
             "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL",
+              "NOT_OPEN"
+            ]
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "closedValueAvailable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "plannedReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE"
+            ]
           }
         },
         "required": [
@@ -78815,6 +78872,11 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "plannedToDate": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "completed": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -78884,6 +78946,7 @@
             "required": [
               "employees",
               "planned",
+              "plannedToDate",
               "completed",
               "missed",
               "pending",
@@ -78912,6 +78975,11 @@
                   "maximum": 9007199254740991
                 },
                 "planned": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "plannedToDate": {
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
@@ -78991,6 +79059,7 @@
               "required": [
                 "employees",
                 "planned",
+                "plannedToDate",
                 "completed",
                 "missed",
                 "pending",
@@ -79022,6 +79091,11 @@
                   "maximum": 9007199254740991
                 },
                 "planned": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "plannedToDate": {
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
@@ -79109,6 +79183,7 @@
               "required": [
                 "employees",
                 "planned",
+                "plannedToDate",
                 "completed",
                 "missed",
                 "pending",

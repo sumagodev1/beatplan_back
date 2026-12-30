@@ -252,6 +252,25 @@ export class FactsService implements OnModuleInit {
   }
 
   /**
+   * The week closure (B4b): every open mark of these days calculated in full now, in the closure's own transaction,
+   * which holds the organization lock. Set-aside days ("failed:") stay with the job.
+   */
+  async writeMarkedDays(tx: Tx, tenantId: string, today: IsoDay, from: IsoDay, to: IsoDay): Promise<number> {
+    const gone = await tx.$queryRaw<Gone[]>`
+      DELETE FROM kpi_dirty_marks m
+       WHERE m.tenant_id = ${tenantId}::uuid AND m.date BETWEEN ${from}::date AND ${to}::date
+         AND m.reason NOT LIKE 'failed:%'
+      RETURNING m.user_id::text, m.date::text, m.reason`;
+    if (!gone.length) return 0;
+    const pairs = [...new Map(gone.map((g) => [`${g.user_id}|${g.date}`, g])).values()];
+    await this.requeueLate(tx, tenantId, today, gone);
+    const days = pairs.map((g) => g.date);
+    await this.write(tx, await this.context(tx, tenantId, today), { userIds: pairs.map((g) => g.user_id), days });
+    await this.markPeriods(tx, tenantId, today, days);
+    return pairs.length;
+  }
+
+  /**
    * Late positions (v2.3): a past day marked by a tracking batch gets its summary made again in this chunk. The mark,
    * not the summary queue, carries the request: a batch that commits while its day is summarized leaves a new mark
    * (append-only), while its queue row (one per person and day, ON CONFLICT DO NOTHING) may be taken with the old one.

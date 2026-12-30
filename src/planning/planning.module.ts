@@ -28,6 +28,7 @@ import { ReplanningService } from './replanning.service.js';
 import { MobileWeekSummaryController, WeekClosureController } from './week-closure.controller.js';
 import { WeekClosureService } from './week-closure.service.js';
 import { MobileTargetsController, TargetsController } from './targets.controller.js';
+import { TargetFigures } from './target-figures.js';
 import { TargetsService } from './targets.service.js';
 
 /** Phase 8 planning (PHASE8_CONTRACT): periods, plans, change requests, generation, targets, exceptions, closure. */
@@ -60,6 +61,7 @@ import { TargetsService } from './targets.service.js';
     PlanBuilderService,
     PlanningMaintenanceJob,
     KpiEngine,
+    TargetFigures,
     TargetsService,
     ExceptionsService,
     ReplanningService,

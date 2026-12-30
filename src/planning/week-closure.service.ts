@@ -1,6 +1,7 @@
 import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -11,19 +12,23 @@ import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
+import { writeFactsSql } from '../insights/facts/facts-sql.js';
+import { FactsService } from '../insights/facts/facts.service.js';
+import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
+import { MEASURES } from '../insights/kpi/catalogue.js';
+import { FiguresService } from '../insights/kpi/figures.service.js';
 import { ExceptionsService } from './exceptions.service.js';
-import { countedItemSql, KpiEngine, livePlanKeys, plannedOnceSql } from './kpi-engine.js';
+import { countedItemSql, KpiEngine, livePlanKeys } from './kpi-engine.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
 import { PLAN_ORIGIN_OWN } from './plans.service.js';
 import { PlanningMaintenanceJob, STEP_ORDER, STEP_RETRIES } from './planning-job.js';
-import { masterValues } from './planning-masters.js';
 import { targetValuesSql } from './target-workflow.js';
-import { visitFormValueSql } from './visit-form-value.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -44,6 +49,12 @@ const SNAPSHOT_KPIS: [string, string][] = [
   ['productive_pct', 'productive_visit_pct'],
   ['adherence_pct', 'visit_adherence_pct'],
 ];
+
+/** Measures of the daily facts kept in the CLOSED copy of a closed week (catalogue `frozen`, §2.4 / §2.7). */
+export const FROZEN_DAY = MEASURES.filter((m) => m.frozen && m.grain === 'DAY').map((m) => m.key);
+/** Measures of the period facts kept in the CLOSED copy (coverage). */
+export const FROZEN_PERIOD = MEASURES.filter((m) => m.frozen && m.grain === 'PERIOD').map((m) => m.key);
+const cols = (list: readonly string[], alias = '') => Prisma.raw(list.map((k) => `${alias}"${k}"`).join(', '));
 
 /** Derived week figures (percentages, achievement, gap) from summed counts. */
 /** Shortest transition path from `from` to any DONE state (BFS over the workflow graph); null when none. */
@@ -77,6 +88,7 @@ export function weekFigures(t: Record<string, number | null | string>) {
   return {
     employees: g('employees'),
     planned: g('planned'),
+    plannedToDate: t.plannedToDate == null ? g('planned') : g('plannedToDate'),
     completed: g('completed'),
     missed: g('missed'),
     pending: g('pending'),
@@ -88,7 +100,11 @@ export function weekFigures(t: Record<string, number | null | string>) {
     collection: r2(g('collection')),
     coveragePct: pct(g('customersVisited'), g('customers')),
     productivePct: pct(g('productive'), g('completed')),
-    adherencePct: pct(Math.max(0, g('completed') - g('unplanned')), g('planned')),
+    // Adherence % like the KPI (§2.9): completed planned visits / planned to date (rows from before: planned)
+    adherencePct: pct(
+      Math.max(0, g('completed') - g('unplanned')),
+      t.plannedToDate == null ? g('planned') : g('plannedToDate'),
+    ),
     target,
     achievementPct: target != null ? pct(g('completed'), target) : null,
     gap: target != null ? r2(target - g('completed')) : null,
@@ -120,7 +136,17 @@ export class WeekClosureService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly job: PlanningMaintenanceJob,
+    private readonly modules: ModuleRef,
+    private readonly entitlements: EntitlementService,
   ) {}
+
+  /** The KPI facts (module insights, which itself uses the planning services: resolved lazily). */
+  private get facts(): FactsService {
+    return this.modules.get(FactsService, { strict: false });
+  }
+  private get periodFacts(): PeriodFactsService {
+    return this.modules.get(PeriodFactsService, { strict: false });
+  }
 
   onModuleInit(): void {
     this.job.addStep({
@@ -205,6 +231,9 @@ export class WeekClosureService implements OnModuleInit {
     const [lock] = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT pg_try_advisory_xact_lock(hashtext(${`week.close:${periodId}`})) AS ok`;
     if (!lock?.ok) throw new AppError('CONFLICT', 'The week is being closed', { reason: 'IN_PROGRESS' });
+    // the period row from the start: a target write reads it FOR SHARE and so waits for the whole closure, never
+    // changing a target in force between the frozen snapshots (step 4) and the closed status (step 6)
+    await tx.$queryRaw`SELECT id FROM planning_periods WHERE id = ${periodId}::uuid FOR NO KEY UPDATE`;
     const existing = await tx.weekClosure.findFirst({ where: { periodId } });
     if (existing)
       throw new AppError('CONFLICT', 'The week is already closed', {
@@ -227,21 +256,33 @@ export class WeekClosureService implements OnModuleInit {
       timings[key] = Date.now() - t0;
       return out;
     };
+    // §2.6 / §2.7: the organization EXCLUSIVE — no facts job, request or refresh writes while the week is frozen
+    await this.facts.lockOrganization(tx, tenantId);
     // 1. still planned → PENDING exceptions (bulk)
     const pending = await step('pending', () => this.exceptions.flagPendingBulk(tx, tenantId, from, to));
-    // 2. frozen summary per employee + KPI snapshots (week-end state; open work counts as carried forward)
-    const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period));
+    // 2. the facts of the week from the sources, now, for everybody (never up to 5 minutes old); kept as they are
+    //    before work is carried forward (§2.7 step 4)
+    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, today));
     // 3. open missed / pending / absence work of the week → next week (system carry-forward)
     const carried = await step('carryForward', () =>
       this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today),
     );
-    // 4. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
+    // 4. the CLOSED copy: the facts of step 2, carried forward = moved during the week + what this closure carried
+    //    (the same rule as the live count, read after the carry); then the summary and the people's snapshots from it
+    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, today, pairs));
+    const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period, 'CLOSED'));
+    // 5. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
     const completed = await step('completePlans', () => this.completePlans(tx, tenantId, periodId, from, to, actorId));
-    // 5. period CLOSED
+    // 6. period CLOSED (with its time: the definitions of a closed week are the ones saved before it, §2.7 v2.3)
     await tx.planningPeriod.update({
       where: { id: periodId },
       data: { status: 'CLOSED', closedAt: new Date(), closedBy: actorId },
     });
+    // 7. node targets keep their actual too (§2.7 P11-C61): the closed value of each node with a target. KPIs without a
+    //    closed value (tasks, attendance, GPS, claims) are read live: every open mark of the week is calculated in full
+    //    first, so a late change (a task closed just before) is never frozen with its old value (P11-B93)
+    await step('openMarks', () => this.facts.writeMarkedDays(tx, tenantId, today, from, to));
+    const nodeSnapshots = await step('nodeSnapshots', () => this.freezeNodes(tx, tenantId, period));
     const [t] = await tx.$queryRaw<Record<string, unknown>[]>`
       SELECT COALESCE(sum(planned), 0) AS planned, COALESCE(sum(completed), 0) AS completed,
              COALESCE(sum(missed), 0) AS missed, COALESCE(sum(pending), 0) AS pending,
@@ -262,6 +303,9 @@ export class WeekClosureService implements OnModuleInit {
       carryOverCapacity: carried.overCapacity,
       carryDuplicates: carried.duplicates,
       visitsCancelled: carried.visitsCancelled,
+      closedFacts: copied.days,
+      closedPeriodFacts: copied.periods,
+      nodeSnapshots,
       timings,
     };
     const done = await tx.weekClosure.update({
@@ -338,12 +382,103 @@ export class WeekClosureService implements OnModuleInit {
     return list.length;
   }
 
-  /** week_summaries (one row per employee with a weekly plan in the week) + kpi_snapshots (USER, WEEK). */
+  /**
+   * §2.7 step 4: the LIVE facts of the seven days and the period facts of the week for every person of the
+   * organization, from the plans, visits, forms and customers (attendance, tasks, tracking and claims are not frozen),
+   * in one statement per source; kept in temporary tables as they are before work is carried forward.
+   */
+  private async writeWeekFacts(tx: Tx, tenantId: string, period: PlanningPeriod, today: IsoDay) {
+    const from = dateToDay(period.startDate);
+    const to = dateToDay(period.endDate);
+    const days: IsoDay[] = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
+    const people = await tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u JOIN tenants t ON t.id = u.tenant_id
+       WHERE (u.created_at AT TIME ZONE t.timezone)::date <= ${to}::date ORDER BY u.id`;
+    const pairs = {
+      userIds: people.flatMap((u) => days.map(() => u.id)),
+      days: people.flatMap(() => days),
+    };
+    const c = await this.facts.context(tx, tenantId, today);
+    if (pairs.userIds.length) await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // the closure writes the measures of plans, visits and customers only (§2.7 step 4); a LIVE row it made new has no
+    // attendance, task, approval, GPS or claim measures yet, which a figure would read as "not calculated": the job
+    // calculates those days in full (a mark of its own), so no figure of the week is left without them (P11-B97)
+    await tx.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT f.tenant_id, f.user_id, f.date, 'closure' FROM kpi_daily_facts f
+       WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${from}::date AND ${to}::date
+         AND (f.working_day IS NULL OR f.tasks_due IS NULL OR f.approvals_decided IS NULL OR f.distance_km IS NULL
+              OR f.expense_approved IS NULL)`;
+    await this.periodFacts.writePeriod(
+      (fn) => fn(tx),
+      tenantId,
+      { id: period.id, kind: 'WEEK', start: from, end: to },
+      today,
+    );
+    // several weeks can close in one transaction (the job step)
+    await tx.$executeRaw`DROP TABLE IF EXISTS closure_days, closure_periods`;
+    await tx.$executeRaw`
+      CREATE TEMP TABLE closure_days ON COMMIT DROP AS
+      SELECT f.user_id, f.date, f.org_node_id, f.territory_node_id, ${cols(FROZEN_DAY, 'f.')}, f.dyn
+        FROM kpi_daily_facts f
+       WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${from}::date AND ${to}::date`;
+    await tx.$executeRaw`
+      CREATE TEMP TABLE closure_periods ON COMMIT DROP AS
+      SELECT f.user_id, f.customer_territory_node_id, f.org_node_id, ${cols(FROZEN_PERIOD, 'f.')}
+        FROM kpi_period_facts f WHERE f.period_id = ${period.id}::uuid AND f.edition = 'LIVE'`;
+    return pairs;
+  }
+
+  /**
+   * The CLOSED copy (§2.7): the frozen measures of step 4, with the path from the top node down to each placement of
+   * that day (period facts: the last day of the week). `carry_forward_count` = the live rule after the carry, so it holds
+   * what moved during the week and what this closure carried, never work of an inactive customer that stays open (§2.9).
+   */
+  private async closedCopy(
+    tx: Tx,
+    tenantId: string,
+    period: PlanningPeriod,
+    today: IsoDay,
+    pairs: { userIds: string[]; days: IsoDay[] },
+  ): Promise<{ days: number; periods: number }> {
+    const to = dateToDay(period.endDate);
+    if (pairs.userIds.length)
+      await tx.$executeRaw(writeFactsSql(await this.facts.context(tx, tenantId, today), pairs.userIds, pairs.days));
+    const path = pathOn;
+    const day = FROZEN_DAY.filter((k) => k !== 'carry_forward_count');
+    const days = await tx.$executeRaw`
+      INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id, ${cols(day)},
+                                   carry_forward_count, dyn, computed_at, org_path, territory_path)
+      SELECT ${tenantId}::uuid, b.user_id, b.date, 'CLOSED', b.org_node_id, b.territory_node_id, ${cols(day, 'b.')},
+             COALESCE(l.carry_forward_count, b.carry_forward_count), b.dyn, clock_timestamp(),
+             ${path(REPORTING_TREE, Prisma.sql`b.org_node_id`, Prisma.sql`b.date`)},
+             ${path(TERRITORY_TREE, Prisma.sql`b.territory_node_id`, Prisma.sql`b.date`)}
+        FROM closure_days b
+        LEFT JOIN kpi_daily_facts l ON l.tenant_id = ${tenantId}::uuid AND l.edition = 'LIVE' AND l.user_id = b.user_id
+             AND l.date = b.date`;
+    const periods = await tx.$executeRaw`
+      INSERT INTO kpi_period_facts (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
+                                    ${cols(FROZEN_PERIOD)}, computed_at, org_path, territory_path)
+      SELECT ${tenantId}::uuid, ${period.id}::uuid, b.user_id, b.customer_territory_node_id, 'CLOSED', b.org_node_id,
+             ${cols(FROZEN_PERIOD, 'b.')}, clock_timestamp(),
+             ${path(REPORTING_TREE, Prisma.sql`b.org_node_id`, Prisma.sql`${to}::date`)},
+             ${path(TERRITORY_TREE, Prisma.sql`b.customer_territory_node_id`, Prisma.sql`${to}::date`)}
+        FROM closure_periods b`;
+    return { days, periods };
+  }
+
+  /**
+   * week_summaries (one row per employee with a weekly plan or an own day plan in force in the week) from the facts of
+   * the week — CLOSED at the closure, LIVE for the preview of an open week — so the summary shows the KPI values of the
+   * same week (§2.9); then the people's frozen snapshots (closure only).
+   */
   private async freeze(
     tx: Tx,
     tenantId: string,
     closureId: string,
     period: PlanningPeriod,
+    edition: 'CLOSED' | 'LIVE',
     table: 'week_summaries' | 'week_preview' = 'week_summaries',
     /** preview only: the employees to compute (scope / node / user filter applied inside the CTE — review H5) */
     users: Prisma.Sql | null = null,
@@ -353,21 +488,10 @@ export class WeekClosureService implements OnModuleInit {
     const defs = await this.kpi.definitions(tx);
     const field = (code: string) => {
       const d = defs.find((x) => x.code === code)?.definition;
-      return d?.source === 'VISIT_FORM_FIELD' && typeof d.field === 'string' ? d.field : null;
+      return d?.source === 'VISIT_FORM_FIELD' && typeof d.field === 'string' ? `field:${d.field}` : '';
     };
-    const salesField = field('sales_value') ?? '';
-    const collField = field('collection_value') ?? '';
-    const productive = [...(await masterValues(tx, 'visit_outcome')).values()]
-      .filter((v) => v.metadata.productive === true)
-      .map((v) => v.code);
-    const visitType = (
-      await tx.masterValue.findMany({
-        where: { list: { key: 'target_type' }, active: true, deletedAt: null },
-        select: { code: true, metadata: true },
-      })
-    )
-      .filter((v) => (v.metadata as Record<string, unknown> | null)?.kpiKey === 'completed_visits')
-      .map((v) => v.code);
+    const types = await this.targetTypes(tx);
+    const visitTypes = types.filter((t) => t.kpiKey === 'completed_visits').map((t) => t.code);
     // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
     // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
     const liveKeys = await livePlanKeys(tx);
@@ -388,97 +512,83 @@ export class WeekClosureService implements OnModuleInit {
            AND (p.workflow_version || ':' || p.status) = ANY(${liveKeys}::text[])
            ${users ? Prisma.sql`AND p.owner_user_id IN (SELECT u.id FROM users u WHERE ${users})` : Prisma.empty}),
       emp AS MATERIALIZED (SELECT DISTINCT owner_user_id AS user_id FROM live),
+      -- cancelled work is no measure of the facts: from the items of the plans, each counted item once
       items AS (
-        SELECT i.user_id,
-               -- planned work once: the KPI engine's definition (P10-T1 / T2)
-               count(*) FILTER (WHERE ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`p`, liveKeys)}) AS planned,
-               count(*) FILTER (WHERE i.state = 'EXECUTED') AS completed_planned,
-               count(*) FILTER (WHERE i.state = 'MISSED') AS missed,
-               count(*) FILTER (WHERE i.state = 'PENDING') AS pending,
-               -- moved during the week + open missed / pending / absence work carried at closure
-               -- (work that moved on, was done or cancelled is not carried again)
-               count(*) FILTER (WHERE i.state = 'CARRIED_FORWARD' OR i.state IN ('PLANNED', 'PENDING', 'MISSED') AND EXISTS (
-                 SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id AND e.status = 'OPEN'
-                    AND e.kind IN ('MISSED', 'PENDING', 'ABSENCE') AND e.approval_request_id IS NULL)) AS carried_forward,
-               count(*) FILTER (WHERE i.state = 'RESCHEDULED') AS rescheduled,
-               count(*) FILTER (WHERE i.state = 'REASSIGNED') AS reassigned,
-               count(*) FILTER (WHERE i.state = 'CANCELLED') AS cancelled,
-               count(DISTINCT i.customer_id) FILTER (WHERE i.state <> 'CANCELLED') AS customers_planned
+        SELECT i.user_id, count(*) FILTER (WHERE i.state = 'CANCELLED') AS cancelled
           FROM plan_items i JOIN live p ON p.id = i.plan_id
          WHERE i.deleted_at IS NULL AND i.item_type = 'VISIT' AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`p`)}
          GROUP BY i.user_id),
-      done AS (
-        SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-         WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
-      vis AS (
-        SELECT v.user_id,
-               count(*) AS completed,
-               count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM plan_items pi WHERE pi.visit_id = v.id AND pi.deleted_at IS NULL)) AS unplanned,
-               count(*) FILTER (WHERE v.outcome = ANY(${productive}::text[])) AS productive,
-               count(DISTINCT v.customer_id) AS customers_visited,
-               COALESCE(sum(x.sales), 0) AS sales, COALESCE(sum(x.collection), 0) AS collection
-          FROM visits v
-          -- one value per visit (review H3), by the rule of the facts (Phase 11 §2.4)
-          CROSS JOIN LATERAL (SELECT ${visitFormValueSql(Prisma.sql`v.id`, salesField)} AS sales,
-                                     ${visitFormValueSql(Prisma.sql`v.id`, collField)} AS collection) x
-         WHERE v.deleted_at IS NULL AND v.planned_date BETWEEN ${from}::date AND ${to}::date
-           AND v.tenant_id = ${tenantId}::uuid
-           AND v.user_id IN (SELECT owner_user_id FROM live)
-           AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)
-         GROUP BY v.user_id),
-      active AS (
-        SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
-         WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
-           AND (mv.metadata ->> 'active')::boolean IS TRUE),
-      cust AS (
-        SELECT c.assigned_user_id AS user_id, count(*) AS customers
-          FROM customers c JOIN emp ON emp.user_id = c.assigned_user_id
-         WHERE c.deleted_at IS NULL AND c.status IN (SELECT code FROM active)
-         GROUP BY c.assigned_user_id),
+      f AS (
+        SELECT f.user_id, sum(f.planned_visits) AS planned, sum(f.planned_to_date) AS planned_to_date,
+               sum(f.completed_visits) AS completed, sum(f.completed_planned_visits) AS completed_planned,
+               sum(f.missed_visits) AS missed, sum(f.pending_visits) AS pending,
+               sum(f.carry_forward_count) AS carried_forward, sum(f.rescheduled_visits) AS rescheduled,
+               sum(f.reassigned_visits) AS reassigned, sum(f.unplanned_visits) AS unplanned,
+               sum(f.productive_visits) AS productive,
+               COALESCE(sum((f.dyn ->> ${field('sales_value')})::numeric), 0) AS sales,
+               COALESCE(sum((f.dyn ->> ${field('collection_value')})::numeric), 0) AS collection
+          FROM kpi_daily_facts f JOIN emp ON emp.user_id = f.user_id
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = ${edition}
+           AND f.date BETWEEN ${from}::date AND ${to}::date
+         GROUP BY f.user_id),
+      -- Coverage % by the coverage rule (§2.4): the person's due customers of the week and those visited
+      cov AS (
+        SELECT pf.user_id, sum(pf.coverage_due) AS due, sum(pf.coverage_visited) AS visited
+          FROM kpi_period_facts pf JOIN emp ON emp.user_id = pf.user_id
+         WHERE pf.period_id = ${period.id}::uuid AND pf.edition = ${edition}
+         GROUP BY pf.user_id),
       tgt AS (
         SELECT id AS user_id, sum(v) AS target
-          FROM (${targetValuesSql('USER', null, Prisma.sql`t.period_id = ${period.id}::uuid AND t.type_code = ANY(${visitType}::text[])`)}) a
+          FROM (${targetValuesSql('USER', null, Prisma.sql`t.period_id = ${period.id}::uuid AND t.type_code = ANY(${visitTypes}::text[])`)}) a
          GROUP BY id),
       node AS (
         SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a JOIN emp ON emp.user_id = a.user_id
          WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary AND a.effective_to IS DISTINCT FROM a.effective_from - 1
            AND a.effective_from <= ${to}::date AND (a.effective_to IS NULL OR a.effective_to >= ${from}::date)
          ORDER BY a.user_id, a.effective_from DESC)
-      INSERT INTO ${Prisma.raw(table)} (id, tenant_id, closure_id, period_id, user_id, node_id, planned, completed, missed, pending,
-                                  carried_forward, rescheduled, reassigned, cancelled, unplanned, productive, sales, collection,
-                                  customers, customers_visited, coverage_pct, productive_pct, adherence_pct,
-                                  target, achievement_pct, gap)
+      INSERT INTO ${Prisma.raw(table)} (id, tenant_id, closure_id, period_id, user_id, node_id, planned, planned_to_date,
+                                  completed, missed, pending, carried_forward, rescheduled, reassigned, cancelled,
+                                  unplanned, productive, sales, collection, customers, customers_visited, coverage_pct,
+                                  productive_pct, adherence_pct, target, achievement_pct, gap)
       SELECT gen_random_uuid(), ${tenantId}::uuid, ${closureId}::uuid, ${period.id}::uuid, emp.user_id, node.node_id,
-             COALESCE(it.planned, 0), COALESCE(vis.completed, 0), COALESCE(it.missed, 0), COALESCE(it.pending, 0),
-             COALESCE(it.carried_forward, 0), COALESCE(it.rescheduled, 0), COALESCE(it.reassigned, 0),
-             COALESCE(it.cancelled, 0), COALESCE(vis.unplanned, 0), COALESCE(vis.productive, 0), COALESCE(vis.sales, 0),
-             COALESCE(vis.collection, 0),
-             COALESCE(cust.customers, 0), COALESCE(vis.customers_visited, 0),
-             CASE WHEN COALESCE(cust.customers, 0) > 0 THEN round(100.0 * COALESCE(vis.customers_visited, 0) / cust.customers, 2) END,
-             CASE WHEN COALESCE(vis.completed, 0) > 0 THEN round(100.0 * vis.productive / vis.completed, 2) END,
-             -- one adherence definition (review M6): (completed − unplanned) / planned, as weekFigures()
-             CASE WHEN COALESCE(it.planned, 0) > 0
-                  THEN round(100.0 * GREATEST(COALESCE(vis.completed, 0) - COALESCE(vis.unplanned, 0), 0) / it.planned, 2) END,
+             COALESCE(f.planned, 0), COALESCE(f.planned_to_date, 0), COALESCE(f.completed, 0), COALESCE(f.missed, 0),
+             COALESCE(f.pending, 0), COALESCE(f.carried_forward, 0), COALESCE(f.rescheduled, 0),
+             COALESCE(f.reassigned, 0), COALESCE(it.cancelled, 0), COALESCE(f.unplanned, 0), COALESCE(f.productive, 0),
+             round(COALESCE(f.sales, 0), 2), round(COALESCE(f.collection, 0), 2),
+             COALESCE(cov.due, 0), COALESCE(cov.visited, 0),
+             CASE WHEN COALESCE(cov.due, 0) > 0 THEN round(100.0 * cov.visited / cov.due, 2) END,
+             CASE WHEN COALESCE(f.completed, 0) > 0 THEN round(100.0 * f.productive / f.completed, 2) END,
+             -- one adherence definition, the KPI's (§2.9): completed planned visits / planned to date
+             CASE WHEN COALESCE(f.planned_to_date, 0) > 0
+                  THEN round(100.0 * f.completed_planned / f.planned_to_date, 2) END,
              tgt.target,
-             CASE WHEN tgt.target > 0 THEN round(100.0 * COALESCE(vis.completed, 0) / tgt.target, 2) END,
-             CASE WHEN tgt.target IS NOT NULL THEN tgt.target - COALESCE(vis.completed, 0) END
-        FROM emp LEFT JOIN items it ON it.user_id = emp.user_id LEFT JOIN vis ON vis.user_id = emp.user_id
-        LEFT JOIN cust ON cust.user_id = emp.user_id LEFT JOIN tgt ON tgt.user_id = emp.user_id
+             CASE WHEN tgt.target > 0 THEN round(100.0 * COALESCE(f.completed, 0) / tgt.target, 2) END,
+             CASE WHEN tgt.target IS NOT NULL THEN tgt.target - COALESCE(f.completed, 0) END
+        FROM emp LEFT JOIN items it ON it.user_id = emp.user_id LEFT JOIN f ON f.user_id = emp.user_id
+        LEFT JOIN cov ON cov.user_id = emp.user_id LEFT JOIN tgt ON tgt.user_id = emp.user_id
         LEFT JOIN node ON node.user_id = emp.user_id`;
     if (table !== 'week_summaries') return n;
-    // frozen KPI snapshots (USER × WEEK) from the summary rows
+    // frozen KPI snapshots (USER × WEEK) from the summary rows; the target of the one type measured with the KPI is
+    // frozen with it (P11-C61), achievement and gap from the actual as sent (2 decimals, P11-C60)
     const values = Prisma.join(
       SNAPSHOT_KPIS.map(([col, code]) => Prisma.sql`(${code}, s.${Prisma.raw(col)}::numeric)`),
       ', ',
     );
+    const alone = this.aloneTypes(types);
+    const pairs = alone.length
+      ? Prisma.sql`SELECT * FROM (VALUES ${Prisma.join(alone.map((t) => Prisma.sql`(${t.kpiKey}, ${t.code})`))}) m(kpi, type)`
+      : Prisma.sql`SELECT NULL::text AS kpi, NULL::text AS type WHERE FALSE`;
     await tx.$executeRaw`
+      WITH tv AS (
+        SELECT id AS user_id, type_code, v FROM (${targetValuesSql('USER', null, Prisma.sql`t.period_id = ${period.id}::uuid`)}) a),
+      m AS (${pairs})
       INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, actual_value, target_value,
                                  gap, achievement_pct, computed_at, frozen)
-      SELECT gen_random_uuid(), s.tenant_id, s.period_id, 'USER', s.user_id, k.code, k.v,
-             CASE WHEN k.code = 'completed_visits' THEN s.target END,
-             CASE WHEN k.code = 'completed_visits' THEN s.gap END,
-             CASE WHEN k.code = 'completed_visits' THEN s.achievement_pct END, now(), TRUE
+      SELECT gen_random_uuid(), s.tenant_id, s.period_id, 'USER', s.user_id, k.code, round(k.v, 2), tv.v,
+             CASE WHEN tv.v IS NOT NULL AND k.v IS NOT NULL THEN round(tv.v - round(k.v, 2), 2) END,
+             CASE WHEN tv.v > 0 AND k.v IS NOT NULL THEN round(100 * round(k.v, 2) / tv.v, 2) END, now(), TRUE
         FROM week_summaries s CROSS JOIN LATERAL (VALUES ${values}) AS k(code, v)
+        LEFT JOIN m ON m.kpi = k.code LEFT JOIN tv ON tv.user_id = s.user_id AND tv.type_code = m.type
        WHERE s.closure_id = ${closureId}::uuid
          -- a KPI that is switched off when the week closes is not part of what the week shows later
          AND NOT EXISTS (SELECT 1 FROM kpi_definitions d WHERE d.code = k.code AND NOT d.active)
@@ -489,7 +599,113 @@ export class WeekClosureService implements OnModuleInit {
     return n;
   }
 
+  /** Values of the master list `target_type` with the KPI each is measured with. */
+  private async targetTypes(tx: Tx): Promise<{ code: string; kpiKey: string }[]> {
+    const rows = await tx.masterValue.findMany({
+      where: { list: { key: 'target_type' }, active: true, deletedAt: null },
+      select: { code: true, metadata: true },
+    });
+    return rows.map((r) => {
+      const k = (r.metadata as Record<string, unknown> | null)?.kpiKey;
+      return { code: r.code, kpiKey: typeof k === 'string' ? k : '' };
+    });
+  }
+
+  /** Types that are the only one measured with their KPI: `kpi_snapshots` has one row per KPI, so only they freeze a target. */
+  private aloneTypes(types: { code: string; kpiKey: string }[]) {
+    return types.filter((t) => t.kpiKey && types.filter((x) => x.kpiKey === t.kpiKey).length === 1);
+  }
+
+  /**
+   * Frozen snapshots of the nodes with a target in force in the week (§2.7 P11-C61): for the KPI of each type, the
+   * node's value of the closed week (whole node, CLOSED facts, definition at closure) and, when the type is the only one
+   * with this KPI, its target. Runs after the period is CLOSED with its time.
+   */
+  private async freezeNodes(tx: Tx, tenantId: string, period: PlanningPeriod): Promise<number> {
+    const types = await this.targetTypes(tx);
+    const targets = await tx.$queryRaw<{ id: string; type_code: string; v: Prisma.Decimal }[]>`
+      SELECT id::text, type_code, v FROM (${targetValuesSql('NODE', null, Prisma.sql`t.period_id = ${period.id}::uuid`)}) a`;
+    if (!targets.length) return 0;
+    const kpiOf = new Map(types.map((t) => [t.code, t.kpiKey]));
+    const alone = new Set(this.aloneTypes(types).map((t) => t.code));
+    const wanted = targets.filter((t) => kpiOf.get(t.type_code));
+    const nodeIds = [...new Set(wanted.map((t) => t.id))];
+    const codes = [...new Set(wanted.map((t) => kpiOf.get(t.type_code)!))];
+    // the whole node, CLOSED facts and the definition at closure (B4a); a score without the components whose module is
+    // off, a figure of a module that is off null. Figures without a closed copy (tasks, activities, new customers, GPS)
+    // are the live value of now, which step 2 calculated for every open mark of the week (P11-B91)
+    const modules = new Set(await this.entitlements.enabledModules(tenantId));
+    const values = await this.modules
+      .get(FiguresService, { strict: false })
+      .closedNodeValues(tx, tenantId, period.id, nodeIds, codes, modules);
+    const rows = new Map<string, { node: string; code: string; actual: string | null; target: number | null }>();
+    for (const t of wanted) {
+      const code = kpiOf.get(t.type_code)!;
+      const key = `${t.id}|${code}`;
+      const target = alone.has(t.type_code) ? Number(t.v) : null;
+      rows.set(key, { node: t.id, code, actual: values.get(key) ?? null, target: rows.get(key)?.target ?? target });
+    }
+    const list = [...rows.values()];
+    return tx.$executeRaw`
+      INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, actual_value, target_value,
+                                 gap, achievement_pct, computed_at, frozen)
+      SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'NODE', x.node, x.code, round(x.a, 2), x.t,
+             CASE WHEN x.t IS NOT NULL AND x.a IS NOT NULL THEN round(x.t - round(x.a, 2), 2) END,
+             CASE WHEN x.t > 0 AND x.a IS NOT NULL THEN round(100 * round(x.a, 2) / x.t, 2) END, now(), TRUE
+        FROM unnest(${list.map((r) => r.node)}::uuid[], ${list.map((r) => r.code)}::text[],
+                    ${list.map((r) => r.actual)}::numeric[], ${list.map((r) => r.target)}::numeric[]) AS x(node, code, a, t)
+      ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
+        SET actual_value = EXCLUDED.actual_value, target_value = EXCLUDED.target_value, gap = EXCLUDED.gap,
+            achievement_pct = EXCLUDED.achievement_pct, computed_at = EXCLUDED.computed_at, frozen = TRUE
+        WHERE NOT kpi_snapshots.frozen`;
+  }
+
   // ───────────────────────────── reads ─────────────────────────────
+
+  /**
+   * The summary of an open week into `week_preview`: the facts of the week for the people the caller may see,
+   * calculated now from the sources with the same statements as the facts and the closure, and not written — they go
+   * into temporary tables that stand in for kpi_daily_facts and kpi_period_facts in this transaction only (a temporary
+   * table comes first in the search path) and are dropped right after. So the preview is what a closure now would
+   * freeze, and equal to the KPI of the week once the facts job has run (§2.9).
+   */
+  private async preview(tx: Tx, tenantId: string, period: PlanningPeriod, today: IsoDay, users: Prisma.Sql) {
+    const from = dateToDay(period.startDate);
+    const to = dateToDay(period.endDate);
+    const people = (
+      await tx.$queryRaw<{ id: string }[]>`SELECT u.id::text FROM users u WHERE ${users} ORDER BY u.id`
+    ).map((u) => u.id);
+    const days: IsoDay[] = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
+    await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
+    await tx.$executeRaw`CREATE TEMP TABLE kpi_daily_facts (LIKE public.kpi_daily_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
+    await tx.$executeRaw`CREATE UNIQUE INDEX ON pg_temp.kpi_daily_facts (date, tenant_id, user_id, edition)`;
+    await tx.$executeRaw`CREATE TEMP TABLE kpi_period_facts (LIKE public.kpi_period_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
+    try {
+      if (people.length) {
+        const c = await this.facts.context(tx, tenantId, today);
+        await tx.$executeRaw(
+          writeFactsSql(
+            c,
+            people.flatMap((u) => days.map(() => u)),
+            people.flatMap(() => days),
+          ),
+        );
+        const last = to < today ? to : today;
+        await this.periodFacts.blockInto(
+          tx,
+          tenantId,
+          { id: period.id, kind: 'WEEK', start: from, end: to },
+          last,
+          people,
+          'pg_temp.kpi_period_facts',
+        );
+      }
+      await this.freeze(tx, tenantId, randomUUID(), period, 'LIVE', 'week_preview', users);
+    } finally {
+      await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
+    }
+  }
 
   private async row(tx: Tx, w: WeekClosure) {
     const p = await tx.planningPeriod.findUniqueOrThrow({ where: { id: w.periodId } });
@@ -603,10 +819,11 @@ export class WeekClosureService implements OnModuleInit {
             ],
             ' AND ',
           );
-          await this.freeze(tx, c.tenantId, randomUUID(), period, 'week_preview', users);
+          await this.preview(tx, c.tenantId, period, c.today, users);
           source = Prisma.sql`SELECT * FROM week_preview`;
         }
         const cols = Prisma.sql`count(*)::int AS employees, COALESCE(sum(planned), 0)::int AS planned,
+          COALESCE(sum(COALESCE(planned_to_date, planned)), 0)::int AS "plannedToDate",
           COALESCE(sum(completed), 0)::int AS completed, COALESCE(sum(missed), 0)::int AS missed,
           COALESCE(sum(pending), 0)::int AS pending, COALESCE(sum(carried_forward), 0)::int AS "carriedForward",
           COALESCE(sum(rescheduled), 0)::int AS rescheduled, COALESCE(sum(reassigned), 0)::int AS reassigned,
@@ -668,6 +885,7 @@ export class WeekClosureService implements OnModuleInit {
             ...weekFigures({
               employees: 1,
               planned: num(r.planned),
+              plannedToDate: num(r.planned_to_date ?? r.planned),
               completed: num(r.completed),
               missed: num(r.missed),
               pending: num(r.pending),

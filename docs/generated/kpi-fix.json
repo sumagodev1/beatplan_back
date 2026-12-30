@@ -12099,6 +12099,3766 @@
      "code": "FORBIDDEN"
     }
    }
+  ],
+  "2b": [
+   {
+    "name": "closed A",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f",
+      "code": "KFX-A",
+      "name": "Person A"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "9.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "66.67",
+       "numerator": "6.00",
+       "denominator": "9.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "71.43",
+       "numerator": "5.00",
+       "denominator": "7.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "2400.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "2000.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "120.00",
+       "numerator": "360.00",
+       "denominator": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "40.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "90.00",
+       "numerator": "1800.00",
+       "denominator": "2000.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "68.81",
+       "numerator": "550.50",
+       "denominator": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "67.96",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed B",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79",
+      "code": "KFX-B",
+      "name": "Person B"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "3.00",
+       "denominator": "6.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "2.00",
+       "denominator": "4.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "1000.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "100.00",
+       "numerator": "2.00",
+       "denominator": "2.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "60.00",
+       "numerator": "60.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "26.50",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "75.00",
+       "numerator": "900.00",
+       "denominator": "1200.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "40.00",
+       "numerator": "120.00",
+       "denominator": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "55.83",
+       "level": "LOW",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed C",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "4d087967-71b2-551a-b609-07b14c7bdd46"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "4d087967-71b2-551a-b609-07b14c7bdd46",
+      "code": "KFX-C",
+      "name": "Person C"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "3.00",
+       "denominator": "6.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "800.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "1500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "600.00",
+       "numerator": "600.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "25.13",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.29",
+       "numerator": "1350.00",
+       "denominator": "2100.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "50.00",
+       "numerator": "300.00",
+       "denominator": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "59.38",
+       "level": "LOW",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed North",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3",
+      "code": "NORTH",
+      "name": "North"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "19.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "14.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "7.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "63.16",
+       "numerator": "12.00",
+       "denominator": "19.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "57.14",
+       "numerator": "8.00",
+       "denominator": "14.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "63.64",
+       "numerator": "7.00",
+       "denominator": "11.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.92",
+       "numerator": "10.00",
+       "denominator": "13.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3900.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "105.00",
+       "numerator": "420.00",
+       "denominator": "4.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "86.50",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "82.98",
+       "numerator": "3900.00",
+       "denominator": "4700.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "62.89",
+       "numerator": "880.50",
+       "denominator": "14.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "65.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed South",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "dbfd4a75-05f4-56f7-985b-42e65d3e58a8"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "dbfd4a75-05f4-56f7-985b-42e65d3e58a8",
+      "code": "SOUTH",
+      "name": "South"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "4.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "2.00",
+       "denominator": "4.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "1.00",
+       "denominator": "2.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "300.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "1.00",
+       "denominator": "2.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "600.00",
+       "numerator": "600.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "5.13",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "25.00",
+       "numerator": "150.00",
+       "denominator": "600.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "30.00",
+       "numerator": "90.00",
+       "denominator": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "45.83",
+       "level": "LOW",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed Root",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "c60c06d4-677f-5eb2-b2aa-956ab4d86899"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "c60c06d4-677f-5eb2-b2aa-956ab4d86899",
+      "code": "ROOT",
+      "name": "Root"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "23.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "17.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "9.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.87",
+       "numerator": "14.00",
+       "denominator": "23.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "52.94",
+       "numerator": "9.00",
+       "denominator": "17.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "68.75",
+       "numerator": "11.00",
+       "denominator": "16.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "73.33",
+       "numerator": "11.00",
+       "denominator": "15.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "4200.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "6.00",
+       "denominator": "10.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "204.00",
+       "numerator": "1020.00",
+       "denominator": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "91.63",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.42",
+       "numerator": "4050.00",
+       "denominator": "5300.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "57.09",
+       "numerator": "970.50",
+       "denominator": "17.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "61.87",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "closed Org",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "ORG"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "ORG"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "23.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "17.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "9.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.87",
+       "numerator": "14.00",
+       "denominator": "23.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "52.94",
+       "numerator": "9.00",
+       "denominator": "17.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.71",
+       "numerator": "11.00",
+       "denominator": "17.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "73.33",
+       "numerator": "11.00",
+       "denominator": "15.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "4200.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "6.00",
+       "denominator": "10.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "204.00",
+       "numerator": "1020.00",
+       "denominator": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "91.63",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.42",
+       "numerator": "4050.00",
+       "denominator": "5300.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "57.09",
+       "numerator": "970.50",
+       "denominator": "17.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "61.87",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data A",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f",
+      "code": "KFX-A",
+      "name": "Person A"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "9.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "66.67",
+       "numerator": "6.00",
+       "denominator": "9.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "71.43",
+       "numerator": "5.00",
+       "denominator": "7.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "2400.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "2000.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "120.00",
+       "numerator": "360.00",
+       "denominator": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "40.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "90.00",
+       "numerator": "1800.00",
+       "denominator": "2000.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "68.81",
+       "numerator": "550.50",
+       "denominator": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "67.96",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data B",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79",
+      "code": "KFX-B",
+      "name": "Person B"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "4.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "2.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "3.00",
+       "denominator": "6.00",
+       "level": "LOW",
+       "definitionVersion": 1,
+       "current": "66.67",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1,
+       "current": "50.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "2.00",
+       "denominator": "4.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "1000.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "100.00",
+       "numerator": "2.00",
+       "denominator": "2.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "60.00",
+       "numerator": "60.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "26.50",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "75.00",
+       "numerator": "900.00",
+       "denominator": "1200.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "30.00",
+       "numerator": "120.00",
+       "denominator": "4.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "65.83",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data C",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "USER",
+      "id": "4d087967-71b2-551a-b609-07b14c7bdd46"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "4d087967-71b2-551a-b609-07b14c7bdd46",
+      "code": "KFX-C",
+      "name": "Person C"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "8.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "3.00",
+       "denominator": "6.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "800.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "1500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "600.00",
+       "numerator": "600.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "25.13",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.29",
+       "numerator": "1350.00",
+       "denominator": "2100.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "50.00",
+       "numerator": "300.00",
+       "denominator": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "59.38",
+       "level": "LOW",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data North",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3",
+      "code": "NORTH",
+      "name": "North"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "19.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "14.00",
+       "definitionVersion": 1,
+       "current": "15.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "7.00",
+       "definitionVersion": 1,
+       "current": "6.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "63.16",
+       "numerator": "12.00",
+       "denominator": "19.00",
+       "level": "WARN",
+       "definitionVersion": 1,
+       "current": "68.42",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "57.14",
+       "numerator": "8.00",
+       "denominator": "14.00",
+       "level": "LOW",
+       "definitionVersion": 1,
+       "current": "60.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "63.64",
+       "numerator": "7.00",
+       "denominator": "11.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.92",
+       "numerator": "10.00",
+       "denominator": "13.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3900.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "62.50",
+       "numerator": "5.00",
+       "denominator": "8.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "105.00",
+       "numerator": "420.00",
+       "denominator": "4.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "86.50",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "82.98",
+       "numerator": "3900.00",
+       "denominator": "4700.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "58.70",
+       "numerator": "880.50",
+       "denominator": "15.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "67.55",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data South",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "dbfd4a75-05f4-56f7-985b-42e65d3e58a8"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "dbfd4a75-05f4-56f7-985b-42e65d3e58a8",
+      "code": "SOUTH",
+      "name": "South"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "4.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "1.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "2.00",
+       "denominator": "4.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "33.33",
+       "numerator": "1.00",
+       "denominator": "3.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "80.00",
+       "numerator": "4.00",
+       "denominator": "5.00",
+       "level": "GOOD",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "1.00",
+       "denominator": "2.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "300.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "0.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "50.00",
+       "numerator": "1.00",
+       "denominator": "2.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "600.00",
+       "numerator": "600.00",
+       "denominator": "1.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "5.13",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "25.00",
+       "numerator": "150.00",
+       "denominator": "600.00",
+       "level": "LOW",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "30.00",
+       "numerator": "90.00",
+       "denominator": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "45.83",
+       "level": "LOW",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data Root",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "NODE",
+      "id": "c60c06d4-677f-5eb2-b2aa-956ab4d86899"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "c60c06d4-677f-5eb2-b2aa-956ab4d86899",
+      "code": "ROOT",
+      "name": "Root"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "23.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "17.00",
+       "definitionVersion": 1,
+       "current": "18.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "9.00",
+       "definitionVersion": 1,
+       "current": "8.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.87",
+       "numerator": "14.00",
+       "denominator": "23.00",
+       "level": "WARN",
+       "definitionVersion": 1,
+       "current": "65.22",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "52.94",
+       "numerator": "9.00",
+       "denominator": "17.00",
+       "level": "LOW",
+       "definitionVersion": 1,
+       "current": "55.56",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "68.75",
+       "numerator": "11.00",
+       "denominator": "16.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "73.33",
+       "numerator": "11.00",
+       "denominator": "15.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "4200.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "6.00",
+       "denominator": "10.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "204.00",
+       "numerator": "1020.00",
+       "denominator": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "91.63",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.42",
+       "numerator": "4050.00",
+       "denominator": "5300.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "53.92",
+       "numerator": "970.50",
+       "denominator": "18.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.05",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data Org",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "planned_visits",
+      "completed_visits",
+      "missed_visits",
+      "pending_visits",
+      "carry_forward_count",
+      "unplanned_visits",
+      "visit_adherence_pct",
+      "productive_visit_pct",
+      "coverage_pct",
+      "attendance_pct",
+      "sales_value",
+      "order_count",
+      "collection_value",
+      "new_customers",
+      "activities_done",
+      "task_completion_pct",
+      "approval_turnaround",
+      "distance_travelled",
+      "tracking_compliance_pct",
+      "expense_per_visit",
+      "productivity_score"
+     ],
+     "subject": {
+      "kind": "ORG"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "ORG"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "planned_visits",
+       "label": "Planned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "23.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "completed_visits",
+       "label": "Completed visits",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "17.00",
+       "definitionVersion": 1,
+       "current": "18.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "missed_visits",
+       "label": "Missed visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "pending_visits",
+       "label": "Pending visits",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "3.00",
+       "definitionVersion": 1,
+       "current": "0.00"
+      },
+      {
+       "code": "carry_forward_count",
+       "label": "Carry-forward count",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "9.00",
+       "definitionVersion": 1,
+       "current": "8.00",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "unplanned_visits",
+       "label": "Unplanned visits",
+       "unit": "COUNT",
+       "direction": "NONE",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "visit_adherence_pct",
+       "label": "Visit adherence %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.87",
+       "numerator": "14.00",
+       "denominator": "23.00",
+       "level": "WARN",
+       "definitionVersion": 1,
+       "current": "65.22",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "productive_visit_pct",
+       "label": "Productive visit %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "52.94",
+       "numerator": "9.00",
+       "denominator": "17.00",
+       "level": "LOW",
+       "definitionVersion": 1,
+       "current": "55.56",
+       "changedSinceClosure": true
+      },
+      {
+       "code": "coverage_pct",
+       "label": "Coverage %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.71",
+       "numerator": "11.00",
+       "denominator": "17.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "attendance_pct",
+       "label": "Attendance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "73.33",
+       "numerator": "11.00",
+       "denominator": "15.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "sales_value",
+       "label": "Sales value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "4200.75",
+       "definitionVersion": 1
+      },
+      {
+       "code": "order_count",
+       "label": "Order count",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "6.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "collection_value",
+       "label": "Collection value",
+       "unit": "CURRENCY",
+       "direction": "UP",
+       "value": "3500.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "new_customers",
+       "label": "New customers",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "3.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "activities_done",
+       "label": "Activities done",
+       "unit": "COUNT",
+       "direction": "UP",
+       "value": "2.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "task_completion_pct",
+       "label": "Task completion %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "6.00",
+       "denominator": "10.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "approval_turnaround",
+       "label": "Approval turnaround",
+       "unit": "DURATION",
+       "direction": "DOWN",
+       "value": "204.00",
+       "numerator": "1020.00",
+       "denominator": "5.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "distance_travelled",
+       "label": "Distance travelled",
+       "unit": "DISTANCE",
+       "direction": "NONE",
+       "value": "91.63",
+       "definitionVersion": 1
+      },
+      {
+       "code": "tracking_compliance_pct",
+       "label": "Tracking compliance %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "76.42",
+       "numerator": "4050.00",
+       "denominator": "5300.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "expense_per_visit",
+       "label": "Expense per visit",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "53.92",
+       "numerator": "970.50",
+       "denominator": "18.00",
+       "definitionVersion": 1
+      },
+      {
+       "code": "productivity_score",
+       "label": "Productivity score",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "64.05",
+       "level": "WARN",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data target B VISIT",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "target_achievement_pct",
+      "gap"
+     ],
+     "targetType": "VISIT",
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "8b5b413c-e4a8-5fc0-9f15-5f911b093c79",
+      "code": "KFX-B",
+      "name": "Person B"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "target_achievement_pct",
+       "label": "Target achievement %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "60.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "gap",
+       "label": "Gap",
+       "unit": "COUNT",
+       "direction": "DOWN",
+       "value": "2.00",
+       "numerator": "3.00",
+       "denominator": "5.00",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data target A SALES",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "target_achievement_pct",
+      "gap"
+     ],
+     "targetType": "SALES",
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "USER",
+      "id": "c4eb1018-9a30-5d46-99e4-8a5e482e973f",
+      "code": "KFX-A",
+      "name": "Person A"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "target_achievement_pct",
+       "label": "Target achievement %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "75.02",
+       "numerator": "2400.75",
+       "denominator": "3200.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "gap",
+       "label": "Gap",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "799.25",
+       "numerator": "2400.75",
+       "denominator": "3200.00",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   },
+   {
+    "name": "after late data target North SALES",
+    "as": "orgAdmin",
+    "method": "POST",
+    "path": "/kpis/values",
+    "request": {
+     "period": {
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09"
+     },
+     "codes": [
+      "target_achievement_pct",
+      "gap"
+     ],
+     "targetType": "SALES",
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3"
+     }
+    },
+    "status": 200,
+    "response": {
+     "subject": {
+      "kind": "NODE",
+      "id": "0a90b0a2-9889-517b-97a9-1bbfa35d6ae3",
+      "code": "NORTH",
+      "name": "North"
+     },
+     "period": {
+      "from": "2027-01-04",
+      "to": "2027-01-10",
+      "kind": "WEEK",
+      "periodId": "e4bc9bb7-ff39-59fb-9d71-a56f5e283c09",
+      "running": false,
+      "closed": true
+     },
+     "currency": "INR",
+     "generatedAt": "2027-01-11T04:30:00.000Z",
+     "asOf": "2027-01-11T04:30:00.000Z",
+     "items": [
+      {
+       "code": "target_achievement_pct",
+       "label": "Target achievement %",
+       "unit": "PERCENT",
+       "direction": "UP",
+       "value": "65.01",
+       "numerator": "3900.75",
+       "denominator": "6000.00",
+       "level": "WARN",
+       "definitionVersion": 1
+      },
+      {
+       "code": "gap",
+       "label": "Gap",
+       "unit": "CURRENCY",
+       "direction": "DOWN",
+       "value": "2099.25",
+       "numerator": "3900.75",
+       "denominator": "6000.00",
+       "definitionVersion": 1
+      }
+     ],
+     "omitted": []
+    }
+   }
   ]
  }
 }

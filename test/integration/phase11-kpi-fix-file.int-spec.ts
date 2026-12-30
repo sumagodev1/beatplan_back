@@ -311,7 +311,10 @@ describeDb('Phase 11 B4a — kpi-fix.json, the answers of KPI-FIX as a file (§2
     expect(text).not.toContain(f.T.code);
     if (UPDATE) {
       mkdirSync(path.dirname(FILE), { recursive: true });
-      writeFileSync(FILE, text);
+      // step 2b is written by phase11-kpi-fix-2b (a closed week, its own organization): kept as it is
+      const before = existsSync(FILE) ? (JSON.parse(readFileSync(FILE, 'utf8')) as typeof file) : null;
+      const b2 = before?.steps['2b'];
+      writeFileSync(FILE, b2 ? `${JSON.stringify({ ...file, steps: { ...steps, '2b': b2 } }, null, 1)}\n` : text);
     }
     expect(existsSync(FILE), 'run npm run kpi-fixture').toBe(true);
     // B4b adds step 2b to the file

@@ -3688,6 +3688,8 @@ model WeekSummary {
   /// primary reporting node during the week
   nodeId           String?  @map("node_id") @db.Uuid
   planned          Int      @default(0)
+  /// B4b: planned work to date (Adherence %); NULL in rows from before = planned
+  plannedToDate    Int?     @map("planned_to_date")
   completed        Int      @default(0)
   missed           Int      @default(0)
   pending          Int      @default(0)
@@ -4663,6 +4665,9 @@ model KpiDailyFact {
   edition                String   @default("LIVE")
   orgNodeId              String?  @map("org_node_id") @db.Uuid
   territoryNodeId        String?  @map("territory_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement of that day (§2.7 v2.5)
+  orgPath                String[] @map("org_path") @db.Uuid
+  territoryPath          String[] @map("territory_path") @db.Uuid
   workingDay             Decimal? @map("working_day") @db.Decimal(14, 3)
   attendedDays           Decimal? @map("attended_days") @db.Decimal(14, 3)
   halfDays               Decimal? @map("half_days") @db.Decimal(14, 3)
@@ -4718,6 +4723,9 @@ model KpiPeriodFact {
   customerTerritoryNodeId String?  @map("customer_territory_node_id") @db.Uuid
   edition                 String   @default("LIVE")
   orgNodeId               String?  @map("org_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement on the last day (§2.7 v2.5)
+  orgPath                 String[] @map("org_path") @db.Uuid
+  territoryPath           String[] @map("territory_path") @db.Uuid
   coverageDue             Int      @default(0) @map("coverage_due")
   coverageVisited         Int      @default(0) @map("coverage_visited")
   coveragePlanned         Int      @default(0) @map("coverage_planned")
