@@ -75806,7 +75806,8 @@
               "RETENTION",
               "BUILDING",
               "SCOPE",
-              "PARTIAL"
+              "PARTIAL",
+              "NOT_OPEN"
             ]
           },
           "hiddenPeople": {
