@@ -40,8 +40,10 @@ describe('totals of a long period, added up from its parts', () => {
     values,
     reasons: {},
     hidden: false,
+    changed: false,
     behind: [],
     people: [],
+    unsure: null,
     ...x,
   });
 
@@ -55,8 +57,10 @@ describe('totals of a long period, added up from its parts', () => {
       values: { km: '0.3', done: '9007199254740994' },
       reasons: {},
       hidden: true,
+      changed: false,
       behind: ['a'],
       people: ['a', 'b', 'c'],
+      unsure: null,
     });
   });
 
@@ -66,6 +70,10 @@ describe('totals of a long period, added up from its parts', () => {
     const known = part(1, { km: '5' });
     expect(addTotals([known, coming])).toMatchObject({ values: { km: null }, reasons: { km: 'BUILDING' } });
     expect(addTotals([coming, known, gone])).toMatchObject({ values: { km: null }, reasons: { km: 'RETENTION' } });
+    expect(addTotals([known, part(0, {}, { unsure: 'BUILDING' })]).unsure).toBe('BUILDING');
+    expect(addTotals([part(0, {}, { unsure: 'RETENTION' }), part(0, {}, { unsure: 'BUILDING' })]).unsure).toBe(
+      'RETENTION',
+    );
   });
 
   it('closed values say so only when there is nothing else', () => {

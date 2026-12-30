@@ -84,11 +84,11 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
       .set(admin)
       .send({ pageSize: 100, columns: ['person', ...PLANNED], filters: { period, nodeId: f.nodes[node as 'root'] } });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    const { rows, totals } = r.body.data as Record<'rows' | 'totals', never> & {
+    const { rows, totals } = r.body.data as {
       rows: { cells: Record<string, string | { name: string }>; changedSinceClosure?: true }[];
       totals: { cells: Record<string, string>; changedSinceClosure?: true };
     };
-    const line = (x: { cells: Record<string, unknown> }) => PLANNED.map((c) => x.cells[c] ?? null);
+    const line = (x: { cells: object }) => PLANNED.map((c) => (x.cells as Record<string, string | null>)[c] ?? null);
     return {
       rows: rows
         .filter((x) => x.cells.planned !== '0')

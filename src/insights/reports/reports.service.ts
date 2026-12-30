@@ -43,6 +43,7 @@ import {
   ReportReader,
   type Sort,
   type Totals,
+  worse,
 } from './report-reader.js';
 import type {
   ChartDef,
@@ -155,6 +156,7 @@ export class ReportsService {
           behind && shape(withKpis(behind, this.datasets.get(behind.dataset), c, today, null), behind.defaultColumns),
         defaultPeriod: report.defaultPeriod,
         maxDays: def.maxDays,
+        fileMaxDays: def.fileMaxDays,
         pickers: pickersOf(def, v),
         includeInactive: this.access.all(open) && subjectOf(ds) !== 'CUSTOMER' && subjectOf(ds) !== 'RECORD',
         // a filter by the value of a column only for whoever may see it
@@ -288,9 +290,10 @@ export class ReportsService {
     await this.access.assertFilters(tx, c.auth, open, { ...ids, ...narrow }, c.today);
 
     const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
-    if (daysIn(days) > asked.maxDays)
+    const { maxDays, fileMaxDays } = report.def;
+    if (daysIn(days) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
       throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: asked.maxDays } },
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
       ]);
     const closed = await this.figures.closedWeek(tx, days);
     const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
@@ -340,6 +343,7 @@ export class ReportsService {
         own,
         includeInactive: includeInactive ?? false,
         open,
+        file: purpose === 'EXPORT',
         fileKeys: purpose === 'EXPORT' ? exportKeys(report.def) : [],
         columnOpen: new Map(gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, x.requires!, 'all')])),
         columns: shown,
@@ -418,7 +422,7 @@ export class ReportsService {
     });
     const cells = await this.cells(tx, report, page.rows);
     const kpis = await this.kpiTotals(tx, report, page.people);
-    const incomplete = await this.reader.incomplete(tx, run, ds, input.q);
+    const incomplete = worse([await this.reader.incomplete(tx, run, ds, input.q), totals.unsure]);
     const moved = await this.reader.structureChanged(tx, run, ds);
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
@@ -510,6 +514,7 @@ export class ReportsService {
    */
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
     const { run, ds } = forFile(report);
+    await this.whole(tx, run, ds);
     const sums = run.def.defaultSort.key === 'day' && !run.columns.some((c) => c.total === 'OWN');
     const parts = [];
     for (const days of sums ? partsOf(run.days, TOTAL_DAYS) : [run.days]) {
@@ -518,17 +523,27 @@ export class ReportsService {
     }
     const totals = addTotals(parts);
     const kpis = await this.kpiTotals(tx, report, totals.people);
+    const hiddenWhy = await this.reader.hiddenPeople(tx, run, ds);
     return {
       ...this.totalCells(run, totals, kpis),
       count: totals.count,
       /** The file says so, as the screen does (`structureChangedSinceClosure`) */
       structureChanged: await this.reader.structureChanged(tx, run, ds),
-      hidden: totals.hidden || kpis.hidden,
-      hiddenWhy: await this.reader.hiddenPeople(tx, run, ds),
-      incomplete: await this.reader.incomplete(tx, run, ds, o.q),
+      hidden: hiddenWhy.length > 0 || totals.hidden || kpis.hidden,
+      hiddenWhy,
+      incomplete: worse([await this.reader.incomplete(tx, run, ds, o.q), totals.unsure]),
       people: totals.people,
       behind: [...new Set([...totals.behind, ...kpis.behind])],
     };
+  }
+
+  /**
+   * On the screen a report may say that some of its rows are still being prepared. A file is read later, without that
+   * note: it is made when its days are ready (the caller repeats after REPORT_BUILDING), never with holes.
+   */
+  private async whole(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<void> {
+    if (await ds.waits?.(run, tx))
+      throw new AppError('REPORT_BUILDING', 'The days of this report are still being prepared', { code: run.def.code });
   }
 
   private totalCells(run: ReportRun, totals: Totals, kpis: Pick<Totals, 'values' | 'reasons'>) {
@@ -553,6 +568,7 @@ export class ReportsService {
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
     const run = { ...forFile(report).run, days: o.part ?? report.run.days };
+    await this.whole(tx, run, report.ds);
     const rows = await this.reader.rows(tx, run, report.ds, o.q);
     const page = await this.reader.page(tx, run, report.ds, rows, {
       sort: report.sort,

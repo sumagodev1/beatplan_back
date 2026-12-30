@@ -88,6 +88,8 @@ export type ReportDef = {
   detail: DetailDef | null;
   defaultPeriod: Preset;
   maxDays: number;
+  /** The same for a file, which is made in the background in parts of a few days */
+  fileMaxDays: number;
   settings: Record<string, unknown>;
   openWithDataView: boolean;
 };
@@ -113,6 +115,8 @@ export type ReportRun = {
   includeInactive: boolean;
   /** The caller's openings of the report's rows: one of them is enough, each with all its keys */
   open: Visible[];
+  /** The rows are for a file, which says no "still being prepared" (`ReportDataset.waits`) */
+  file: boolean;
   /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
@@ -210,8 +214,6 @@ type DatasetBase = {
   customer?: string;
   /** Columns that follow the order of the report, before the key of the row */
   then?: readonly string[];
-  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
-  once?: true;
   /** Columns that `source` delivers */
   columns: readonly string[];
   /**
@@ -262,6 +264,16 @@ type DatasetBase = {
   figures?: boolean;
   /** Left out only with `groups` */
   source?(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
+  /** The rows are expensive (for this run) and have few columns that only some answers need: they are made once per answer */
+  once?: true | ((run: ReportRun) => boolean);
+  /**
+   * Text column of `source` for a row of which nobody can say whether it belongs to the report: BUILDING or RETENTION
+   * (NULL = it does). `presence` must keep such a row out. The totals are then empty with this reason, and the answer is
+   * `incomplete` for it
+   */
+  unsure?: string;
+  /** Are rows of these days still being prepared (BUILDING)? Then no file can be made of them yet */
+  waits?(run: ReportRun, tx: Tx): Promise<boolean>;
   /** Days that the KPI columns of a row cover; left out: its own day */
   daysOf?(run: ReportRun, row: RawRow): { from: IsoDay; to: IsoDay };
   /** Total of a column that is not a sum; `r(name)` is a column of `source`, empty in rows that are not shown */

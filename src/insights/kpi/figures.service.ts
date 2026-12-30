@@ -60,6 +60,12 @@ const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
 const SETTLED_BY_CLOSURE = 'pending_visits';
 
+/**
+ * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
+ * KPIs that are not definitions of the organization (the layers' measures) known as well.
+ */
+export type FigureOptions = { surfaces?: readonly string[]; kpis?: readonly LoadedKpi[] };
+
 export type FigureContext = FigureClock & {
   auth: AuthContext;
   now: Date;
@@ -144,8 +150,9 @@ export class FiguresService {
     modules: ReadonlySet<string>,
     make: (tx: Tx, c: FigureContext) => Promise<P>,
     work: (tx: Tx, p: P) => Promise<T>,
+    opts: FigureOptions = {},
   ): Promise<T> {
-    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now));
+    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now, opts));
     const plan = await this.prisma.withTenant(auth.tenantId, (tx) => open(tx, new Date()));
     await this.refresh(plan);
     const now = new Date(); // before the state is taken: `asOf` never claims more than it holds
@@ -172,6 +179,7 @@ export class FiguresService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     now: Date,
+    opts: FigureOptions = {},
   ): Promise<FigureContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
     const clock: FigureClock = {
@@ -188,10 +196,11 @@ export class FiguresService {
       weekStart: s.weekStart,
       currency: s.currency,
       language: await this.languageOf(tx, auth),
-      kpis,
+      kpis: [...kpis, ...(opts.kpis ?? [])],
+      // `since` of the organization's own definitions (the layers' measures are facts that are always there)
       since: await this.engine.since(tx, clock, kpis),
       viewer: { permissions: authz.permissions, modules },
-      surfaces: this.access.surfaces(authz.permissions),
+      surfaces: opts.surfaces ? [...opts.surfaces] : this.access.surfaces(authz.permissions),
     };
   }
 

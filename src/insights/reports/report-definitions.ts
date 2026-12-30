@@ -90,6 +90,7 @@ export class ReportDefinitions {
       detail: r.detail as DetailDef | null,
       defaultPeriod: r.defaultPeriod as Preset,
       maxDays: r.maxDays,
+      fileMaxDays: r.fileMaxDays ?? r.maxDays,
       settings: r.settings as Record<string, unknown>,
       openWithDataView: r.openWithDataView,
     };

@@ -251,8 +251,8 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
 const livePlan = Prisma.sql`pl.deleted_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
    WHERE wd.key = 'plan' AND wd.version = pl.workflow_version AND st ->> 'code' = pl.status AND st ->> 'category' = 'CANCELLED')`;
-const bucketSql = (list: readonly Bucket[]) => Prisma.sql`unnest(${list.map((b) => b.from)}::date[],
-  ${list.map((b) => b.to)}::date[], ${list.map((b) => b.why)}::text[]) AS`;
+const bucketSql = (list: readonly Bucket[]) => Prisma.sql`(SELECT * FROM unnest(${list.map((b) => b.from)}::date[],
+  ${list.map((b) => b.to)}::date[], ${list.map((b) => b.why)}::text[]) AS x(d0, d1, why))`;
 
 // ───────────────────────────── RPT-09 ─────────────────────────────
 
