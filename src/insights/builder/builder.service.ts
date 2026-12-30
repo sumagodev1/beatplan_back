@@ -1,0 +1,469 @@
+import { Inject, Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { AuditService } from '../../common/audit/audit.service.js';
+import { todayIn } from '../../common/dates.js';
+import type { AuthContext } from '../../common/decorators/auth-context.js';
+import { AppError, invalid } from '../../common/errors/app-error.js';
+import { isOverTime } from '../../common/prisma-errors.js';
+import { APP_CONFIG } from '../../config/config.module.js';
+import type { AppConfig } from '../../config/config.schema.js';
+import {
+  BUILDER_LIMITS,
+  type BuilderDataset,
+  type BuilderQueryRequest,
+  type ReportQueryResult,
+} from '../../contracts/builder.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { OrgSetupService } from '../../org-setup/org-setup.service.js';
+import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
+import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
+import type { Viewer } from '../kpi/catalogue.js';
+import { FiguresService } from '../kpi/figures.service.js';
+import { ReportAccess } from '../reports/report-access.js';
+import { ReportGate, RunLostError } from '../reports/report-gate.js';
+import { ReportReader } from '../reports/report-reader.js';
+import { idsOutside, ownerScope } from './builder-scope.js';
+import { BuilderTexts } from './builder-texts.js';
+import {
+  aggregatableOf,
+  aggregatesOf,
+  type DatasetDef,
+  type FieldDef,
+  groupableOf,
+  operatorsOf,
+  sortableOf,
+  type SourceContext,
+} from './builder-types.js';
+import { BUILDER_MODULE, datasetOpen, fieldKeys, fieldOpen, loadDatasets } from './catalogue.js';
+import { type Mode, type Output, plan, type Plan, type Query } from './query-plan.js';
+
+type Result = z.input<typeof ReportQueryResult>;
+type Cell = Result['rows'][number]['cells'][string];
+type Row = Record<string, unknown> & { __total?: bigint | number; __level?: number | null; __groups?: bigint | number };
+
+/** What one request knows about the person and the organization. */
+export type BuilderContext = {
+  auth: AuthContext;
+  viewer: Viewer;
+  ctx: SourceContext;
+  language: string;
+};
+export type AnswerOptions = {
+  mode: Mode;
+  /** The key that opens the answer: report.builder.use, or report.standard.view for a shared view (§5.4) */
+  opener: string;
+  page: number;
+  pageSize: number;
+};
+
+const notFound = () => new AppError('NOT_FOUND', 'Not found');
+
+/**
+ * The report builder (PHASE11_CONTRACT §5, B8): datasets, preview and values. Tenant, scope and the location log as in
+ * the standard reports (ReportAccess, ReportReader.hashed, ReportGate, the timeout), the numbers by the rule of the
+ * figures (whole counts and minutes, else two decimals).
+ */
+@Injectable()
+export class BuilderService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly figures: FiguresService,
+    private readonly org: OrgSetupService,
+    private readonly access: ReportAccess,
+    private readonly reader: ReportReader,
+    private readonly gate: ReportGate,
+    private readonly audit: AuditService,
+    private readonly tracking: TrackingAdminService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  async context(
+    tx: Tx,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+  ): Promise<BuilderContext> {
+    const s = await this.org.settingsOf(tx, auth.tenantId);
+    return {
+      auth,
+      viewer: { permissions: authz.permissions, modules },
+      ctx: { tenantId: auth.tenantId, today: todayIn(s.timezone), timezone: s.timezone, weekStart: s.weekStart },
+      language: await this.figures.languageOf(tx, auth),
+    };
+  }
+
+  /** The datasets the person may open with `opener`, in the order of the catalogue. */
+  async open(tx: Tx, c: BuilderContext, opener: string): Promise<DatasetDef[]> {
+    return (await loadDatasets(tx)).filter((d) => datasetOpen(d, c.viewer, opener));
+  }
+
+  /** One dataset; unknown or closed → 404, as the address of something one may not see (§5.4). */
+  async dataset(tx: Tx, c: BuilderContext, key: string, opener: string): Promise<DatasetDef> {
+    const all = await loadDatasets(tx);
+    const d = all.find((x) => x.key === key);
+    if (!d) throw notFound();
+    if (!c.viewer.modules.has(BUILDER_MODULE))
+      throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: BUILDER_MODULE });
+    if (d.module && !c.viewer.modules.has(d.module))
+      throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: d.module });
+    if (!datasetOpen(d, c.viewer, opener)) {
+      const missing = [opener, ...d.viewKeys].filter((k) => !c.viewer.permissions.has(k));
+      throw new AppError('FORBIDDEN', 'You do not have access to this data', {
+        permission: missing[0] ?? PERM.gpsTimelineView,
+        missing: missing.length ? missing : [PERM.gpsTimelineView],
+      });
+    }
+    return d;
+  }
+
+  // ───────────────────────────── routes ─────────────────────────────
+
+  async list(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>) {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.context(tx, auth, authz, modules);
+      const open = await this.open(tx, c, PERM.reportBuilderUse);
+      const texts = await BuilderTexts.load(tx, c.language, open);
+      return { datasets: open.map((d) => ({ key: d.key, label: texts.text(d.labels, d.term), kind: d.kind })) };
+    });
+  }
+
+  async describe(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    key: string,
+  ): Promise<z.input<typeof BuilderDataset>> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const c = await this.context(tx, auth, authz, modules);
+      const d = await this.dataset(tx, c, key, PERM.reportBuilderUse);
+      const texts = await BuilderTexts.load(tx, c.language, [d]);
+      const fields = d.fields.filter((f) => fieldOpen(f, c.viewer));
+      const dateFields = [
+        ...d.dateFields,
+        ...fields.filter((f) => f.dateField && !d.dateFields.includes(f.key)).map((f) => f.key),
+      ].filter((k) => fields.some((f) => f.key === k));
+      return {
+        key: d.key,
+        label: texts.text(d.labels, d.term),
+        kind: d.kind,
+        fields: fields.map((f) => this.fieldMeta(f, texts)),
+        dateFields,
+        defaultDateField: dateFields[0] ?? null,
+        defaultPeriod: d.defaultPeriod,
+        relations: [],
+        ageing: false,
+      };
+    });
+  }
+
+  private fieldMeta(f: FieldDef, texts: BuilderTexts) {
+    const coded = f.type === 'status' || f.type === 'master';
+    return {
+      key: f.key,
+      label: texts.text(f.labels, f.term),
+      type: f.type,
+      operators: operatorsOf(f.type),
+      groupable: groupableOf(f),
+      aggregates: aggregatesOf(f),
+      aggregatable: aggregatableOf(f),
+      sortable: sortableOf(f),
+      sensitivity: f.sensitivity,
+      permission: f.requires?.[0] ?? null,
+      dateField: !!f.dateField,
+      ...(coded ? { values: [...texts.values(f)].map(([code, label]) => ({ code, label })) } : {}),
+      custom: !!f.custom,
+    };
+  }
+
+  /** `GET /reports/datasets/:key/values`: at most 50 values of one field, only of rows I may see (§5.3). */
+  async values(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    key: string,
+    field: string,
+    q: string | undefined,
+  ) {
+    return this.guarded(auth, async (tx) => {
+      const c = await this.context(tx, auth, authz, modules);
+      const d = await this.dataset(tx, c, key, PERM.reportBuilderUse);
+      const texts = await BuilderTexts.load(tx, c.language, [d]);
+      const query: Query = {
+        dataset: key,
+        columns: [{ field }],
+        filters: [],
+        groupBy: [],
+        aggregates: [],
+        rollups: [],
+        sort: [],
+      };
+      const p = plan(d, query, c.viewer, c.ctx, texts, 'OWN', { noDefaultPeriod: true });
+      const f = p.outputs[0]!.field!;
+      const open = this.openings(c, d, p, PERM.reportBuilderUse);
+      const scope = ownerScope(this.access.figures.scope, d.owner, open, c.ctx.today);
+      const like = q ? `%${q.replace(/[\\%_]/g, (x) => `\\${x}`)}%` : null;
+      const names = nameTable(f);
+      const rows = await this.read(tx, async () => {
+        if (names)
+          return tx.$queryRaw<{ v: string; label: string }[]>`
+            SELECT d.v::text AS v, n.${Prisma.raw(names.name)} AS label FROM (${p.values(scope)}) d
+              JOIN ${Prisma.raw(names.table)} n ON n.id = d.v
+             WHERE ${like ? Prisma.sql`n.${Prisma.raw(names.name)} ILIKE ${like} ESCAPE '\\'` : Prisma.sql`TRUE`}
+             ORDER BY 2, 1 LIMIT ${BUILDER_LIMITS.values}::int`;
+        return tx.$queryRaw<{ v: string; label: string }[]>`
+          SELECT d.v::text AS v, d.v::text AS label FROM (${p.values(scope)}) d
+           WHERE ${like ? Prisma.sql`d.v::text ILIKE ${like} ESCAPE '\\'` : Prisma.sql`TRUE`}
+           ORDER BY 1 LIMIT ${BUILDER_LIMITS.values}::int`;
+      });
+      const coded = f.type === 'status' || f.type === 'master' ? texts.values(f) : null;
+      if (p.location) await this.logLocation(tx, c, p, scope);
+      return { values: rows.map((r) => ({ value: r.v, label: coded?.get(r.v) ?? r.label })) };
+    });
+  }
+
+  /** `POST /reports/query`: the preview of an own query (§5.3). */
+  async query(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: z.output<typeof BuilderQueryRequest>,
+  ): Promise<Result> {
+    return this.guarded(auth, async (tx) => {
+      const c = await this.context(tx, auth, authz, modules);
+      const d = await this.dataset(tx, c, input.query.dataset, PERM.reportBuilderUse);
+      return this.answer(tx, c, d, input.query, {
+        mode: 'OWN',
+        opener: PERM.reportBuilderUse,
+        page: input.page,
+        pageSize: input.pageSize,
+      });
+    });
+  }
+
+  // ───────────────────────────── the answer ─────────────────────────────
+
+  /** One gated run in its own transaction; a run over the time limit answers 503 REPORT_TIMEOUT. */
+  async guarded<T>(auth: AuthContext, work: (tx: Tx) => Promise<T>): Promise<T> {
+    try {
+      return await this.gate.run(`${auth.tenantId}|${auth.userId}`, (signal) =>
+        this.prisma.withTenant(
+          auth.tenantId,
+          async (tx) => {
+            signal.throwIfAborted();
+            await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(this.config.REPORT_TIMEOUT_MS)}, true)`;
+            return work(tx);
+          },
+          { isolationLevel: 'RepeatableRead' },
+        ),
+      );
+    } catch (e) {
+      if (!isOverTime(e) && !(e instanceof RunLostError)) throw e;
+      throw new AppError('REPORT_TIMEOUT', 'The query took too long. Narrow the filters or the period');
+    }
+  }
+
+  /** Statements of the builder join lists that may have no statistics yet: the reports' helper (B6a). */
+  private read<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
+    return this.reader.hashed(tx, true, ask);
+  }
+
+  /** The openings of an answer: the opener, the dataset's keys and the keys of every field it reads (§5.1). */
+  private openings(c: BuilderContext, d: DatasetDef, p: Plan, opener: string) {
+    const keys = [...new Set([opener, ...d.viewKeys, ...fieldKeys(p.used)])];
+    return this.access.visible(c.auth, [keys]);
+  }
+
+  async answer(tx: Tx, c: BuilderContext, d: DatasetDef, q: Query, o: AnswerOptions): Promise<Result> {
+    const texts = await BuilderTexts.load(tx, c.language, [d]);
+    const p = plan(d, q, c.viewer, c.ctx, texts, o.mode);
+    const open = this.openings(c, d, p, o.opener);
+    const scopeOf = this.access.figures.scope;
+    const head = {
+      columns: p.outputs.map((x) => ({ key: x.key, label: x.label, type: x.type, kind: x.kind })),
+      page: o.page,
+      pageSize: o.pageSize,
+      hiddenFields: p.hidden,
+      limited: !this.access.all(open),
+      period: p.days ? { from: p.days.from, to: p.days.to } : null,
+    };
+    // §5.4: a person, node or customer outside the scope: 404 in an own query, no rows in a stored view
+    for (const f of p.ids) {
+      if (!(await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length) continue;
+      if (o.mode === 'OWN') throw notFound();
+      return { ...head, rows: [], total: 0, totals: null, restricted: true, chart: null };
+    }
+    const scope = ownerScope(scopeOf, d.owner, open, c.ctx.today);
+    const offset = (o.page - 1) * o.pageSize;
+    const rows = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset, limit: o.pageSize })));
+    if (p.grouped && rows.length && Number(rows[0]!.__groups ?? 0) > BUILDER_LIMITS.groups)
+      throw invalid('Too many groups', [
+        { path: 'groupBy', code: 'TOO_MANY_GROUPS', params: { max: BUILDER_LIMITS.groups } },
+      ]);
+    const names = await this.names(tx, p.outputs, rows);
+    const cells = (r: Row) =>
+      Object.fromEntries(p.outputs.map((x) => [x.key, this.cell(x, r[x.alias], texts, names)])) as Record<string, Cell>;
+    let body: Result['rows'];
+    let totals: Result['totals'] = null;
+    let total: number;
+    if (!p.grouped) {
+      body = rows.map((r) => ({ cells: cells(r) }));
+      total = rows.length ? Number(rows[0]!.__total) : await this.count(tx, p, scope, offset);
+    } else {
+      const [first, ...rest] = rows;
+      const groups = p.outputs.some((x) => x.kind === 'GROUP');
+      if (!groups) {
+        // aggregates without groups: one row, no totals besides it
+        body = first ? [{ cells: cells(first), level: 0 }] : [];
+        total = body.length;
+      } else {
+        totals = first ? cells(first) : null;
+        body = rest.map((r) => ({ cells: cells(r), level: Number(r.__level) }));
+        total = first ? Number(first.__total) : 0;
+      }
+    }
+    const chart = p.chart ? await this.chart(tx, c, d, q, texts, scope, o) : null;
+    if (p.location) await this.logLocation(tx, c, p, scope);
+    if (o.page === 1)
+      await this.audit.record(tx, {
+        tenantId: c.auth.tenantId,
+        actorUserId: c.auth.userId,
+        action: 'report.builder.viewed',
+        entity: 'report_dataset',
+        entityId: d.key,
+        metadata: {
+          dataset: d.key,
+          mode: o.mode,
+          fields: p.used.map((f) => f.key),
+          period: head.period,
+          rowCount: total,
+        },
+      });
+    return { ...head, rows: body, total, totals, restricted: false, chart };
+  }
+
+  /** A page past the end has no row to carry the count. */
+  private async count(tx: Tx, p: Plan, scope: Prisma.Sql, offset: number): Promise<number> {
+    if (offset === 0) return 0;
+    const [r] = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset: 0, limit: 1 })));
+    return r ? Number(r.__total) : 0;
+  }
+
+  /** The chart (§5.3): the aggregates of `y` per value of the group `x`, at most 500 points. */
+  private async chart(
+    tx: Tx,
+    c: BuilderContext,
+    d: DatasetDef,
+    q: Query,
+    texts: BuilderTexts,
+    scope: Prisma.Sql,
+    o: AnswerOptions,
+  ): Promise<Result['chart']> {
+    const chart = q.chart!;
+    const group = q.groupBy.find((g) => g.field === chart.x)!;
+    const ys = chart.y.map((y) => q.aggregates[Number(y.slice('aggregate:'.length))]!);
+    const p = plan(
+      d,
+      { ...q, groupBy: [group], aggregates: ys, sort: [], chart: undefined },
+      c.viewer,
+      c.ctx,
+      texts,
+      o.mode,
+    );
+    const rows = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset: 0, limit: 500 })));
+    const names = await this.names(tx, p.outputs, rows);
+    const x = p.outputs[0]!;
+    const aggs = p.outputs.slice(1);
+    return {
+      points: rows
+        .filter((r) => Number(r.__level) === 1)
+        .map((r) => ({
+          x: this.cell(x, r[x.alias], texts, names),
+          y: aggs.map((a) => {
+            const v = this.cell(a, r[a.alias], texts, names);
+            return typeof v === 'string' ? v : null;
+          }),
+        })),
+    };
+  }
+
+  private async logLocation(tx: Tx, c: BuilderContext, p: Plan, scope: Prisma.Sql): Promise<void> {
+    const people = (await this.read(tx, () => tx.$queryRaw<{ id: string }[]>(p.people(scope)))).map((r) => r.id);
+    const others = people.filter((id) => id !== c.auth.userId).sort();
+    if (!others.length) return;
+    await this.tracking.access(
+      tx,
+      c.auth,
+      'DISTANCE_VIEW',
+      others.length === 1 ? others[0]! : null,
+      p.days ? { from: p.days.from, to: p.days.to } : {},
+      others.length,
+      others.length === 1 ? [] : others,
+    );
+  }
+
+  /** Names of the people, customers and nodes of the rows. */
+  private async names(tx: Tx, outputs: readonly Output[], rows: readonly Row[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const type of ['user', 'customer', 'node'] as const) {
+      const keys = outputs.filter((o) => o.type === type && o.kind !== 'AGGREGATE').map((o) => o.alias);
+      const ids = [...new Set(rows.flatMap((r) => keys.map((k) => r[k]).filter((v): v is string => !!v)))];
+      if (!ids.length) continue;
+      const t = nameTable({ type })!;
+      const found = await tx.$queryRaw<{ id: string; name: string }[]>`
+        SELECT n.id::text AS id, n.${Prisma.raw(t.name)} AS name FROM ${Prisma.raw(t.table)} n
+         WHERE n.id = ANY(${ids}::uuid[])`;
+      for (const r of found) out.set(r.id, r.name);
+    }
+    return out;
+  }
+
+  private cell(o: Output, v: unknown, texts: BuilderTexts, names: ReadonlyMap<string, string>): Cell {
+    if (v === null || v === undefined) return null;
+    // what the database gives back: text, numbers, dates; never an object
+    const raw = v as string | number | bigint;
+    if (o.kind === 'AGGREGATE' && (o.fn === 'COUNT' || o.fn === 'COUNT_DISTINCT')) return whole(v);
+    switch (o.type) {
+      case 'number':
+      case 'money':
+      case 'percent':
+      case 'km':
+        return decimal(v);
+      case 'duration':
+        return whole(v);
+      case 'date':
+        return v instanceof Date ? v.toISOString().slice(0, 10) : String(raw).slice(0, 10);
+      case 'datetime':
+        return v instanceof Date ? v.toISOString() : String(raw);
+      case 'boolean':
+        return v === true;
+      case 'status':
+      case 'master': {
+        const code = String(raw);
+        return { code, label: texts.values(o.field!).get(code) ?? code };
+      }
+      case 'user':
+      case 'customer':
+      case 'node': {
+        const id = String(raw);
+        return { id, name: names.get(id) ?? '' };
+      }
+      default:
+        return String(raw);
+    }
+  }
+}
+
+type Num = string | number | bigint | Prisma.Decimal;
+/** Counts and minutes are whole, everything else has two decimals like the figures (§2.5). */
+const decimal = (v: unknown): string => new Prisma.Decimal((v as Num).toString()).toFixed(2);
+const whole = (v: unknown): string => new Prisma.Decimal((v as Num).toString()).toFixed(0);
+
+/** Where the name of an id of a field comes from (written here, never from a request). */
+function nameTable(f: Pick<FieldDef, 'type'>): { table: string; name: string } | null {
+  if (f.type === 'user') return { table: 'users', name: 'full_name' };
+  if (f.type === 'customer') return { table: 'customers', name: 'name' };
+  if (f.type === 'node') return { table: 'hierarchy_nodes', name: 'name' };
+  return null;
+}
