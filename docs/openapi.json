@@ -87305,6 +87305,12 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -87389,6 +87395,12 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "formLabels": {
             "nullable": true,

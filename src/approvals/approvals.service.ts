@@ -1,3 +1,4 @@
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -231,6 +232,7 @@ export class ApprovalsService implements OnModuleInit {
     private readonly config: TenantConfigService,
     private readonly clientRequests: ClientRequests,
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -1161,6 +1163,10 @@ export class ApprovalsService implements OnModuleInit {
           : dataSource === 'SNAPSHOT'
             ? ((snap?.data ?? {}) as Record<string, unknown>)
             : {};
+      // §4.2d: places in the record of somebody the caller may not follow are left out (null), also for an approver
+      const owner = r.ownerUserId ?? r.requesterUserId;
+      const followed = !this.positions || (await this.positions.view(tx, auth, [owner])).exact(owner);
+      const shownRecordData = followed ? shownData : hidePositions(shownData).value;
       const ev =
         dataSource === 'HIDDEN'
           ? null
@@ -1197,7 +1203,7 @@ export class ApprovalsService implements OnModuleInit {
           entityKey: r.entityKey,
           title: dataSource === 'LIVE' ? (record?.title ?? r.title) : (snap?.title ?? r.title),
           dataSource,
-          data: shownData,
+          data: shownRecordData,
           stateKey: record?.stateKey ?? null,
           version: record?.version ?? 0,
           formKey: r.entityKey,

@@ -346,7 +346,13 @@ export class VisitsAdminService {
         tx.exceptionEvent.findFirst({ where: { visitId: id }, orderBy: { createdAt: 'desc' } }),
       ]);
       // §4.2d: the person of the visit, and the people whose photos are on it
-      const pos = await this.positions.view(tx, auth, [visit.userId, ...files.map((f) => f.ownerUserId)]);
+      // an event is of the person who made it (a joint participant's JOINED / LEFT), else of the visit's person
+      const personOf = (e: { actorUserId: string | null }) => e.actorUserId ?? visit.userId;
+      const pos = await this.positions.view(tx, auth, [
+        visit.userId,
+        ...events.map(personOf),
+        ...files.map((f) => f.ownerUserId),
+      ]);
       const [row] = await this.rows(tx, [visit], pos);
       const limited = !pos.exact(visit.userId);
       const evidence = files.map((f) => fileMetaFor(f, pos));
@@ -436,11 +442,15 @@ export class VisitsAdminService {
       // §4.2d: positions of somebody else the caller may not see are left out, wherever they are stored
       const hide = <T>(x: T) => (limited ? hidePositions(x) : { value: x, hidden: false });
       const own = [visit.checkInLat, visit.checkInLng, visit.checkInAccuracyM, visit.checkOutLat, visit.checkOutLng];
-      const shownEvents = events.map((e) => ({
-        e,
-        data: hide(obj(e.data)),
-        hidden: limited && [e.lat, e.lng, e.accuracyM].some((x) => x !== null),
-      }));
+      const shownEvents = events.map((e) => {
+        const cut = !pos.exact(personOf(e));
+        return {
+          e,
+          cut,
+          data: cut ? hidePositions(obj(e.data)) : { value: obj(e.data), hidden: false },
+          hidden: cut && [e.lat, e.lng, e.accuracyM].some((x) => x !== null),
+        };
+      });
       const formValues = form ? hide(form.values) : null;
       const custom = hide(obj(visit.customData));
       const hiddenAny =
@@ -449,12 +459,15 @@ export class VisitsAdminService {
         !!formValues?.hidden ||
         custom.hidden ||
         evidence.some((x) => x.hidden);
-      const sent =
-        (!limited && (own.some((x) => x !== null) || events.some((e) => e.lat !== null))) ||
-        evidence.some((x) => !x.hidden && x.meta.exif?.lat != null);
-      // positions of an employee were shown → location access audit (§5.4); none sent, nobody's place shown (§4.2d)
-      if (sent)
-        await this.tracking.access(tx, auth, 'VISIT_DETAIL', visit.userId, {
+      // positions of an employee were shown → location access audit (§5.4), once for each person whose place is in the
+      // answer; none sent, nobody's place shown (§4.2d)
+      const shown = new Set<string>();
+      if (!limited && own.some((x) => x !== null)) shown.add(visit.userId);
+      for (const x of shownEvents) if (!x.cut && (x.e.lat !== null || x.e.lng !== null)) shown.add(personOf(x.e));
+      for (const [i, x] of evidence.entries())
+        if (!x.hidden && x.meta.exif?.lat != null) shown.add(files[i]!.ownerUserId ?? visit.userId);
+      for (const person of shown)
+        await this.tracking.access(tx, auth, 'VISIT_DETAIL', person, {
           from: dateToDay(visit.plannedDate),
           to: dateToDay(visit.plannedDate),
         });
@@ -471,14 +484,14 @@ export class VisitsAdminService {
         clientCheckInAt: iso(visit.clientCheckInAt),
         clientCheckOutAt: iso(visit.clientCheckOutAt),
         customer,
-        events: shownEvents.map(({ e, data }) => ({
+        events: shownEvents.map(({ e, data, cut }) => ({
           id: e.id,
           kind: e.kind,
           at: e.at.toISOString(),
           clientAt: iso(e.clientAt),
-          lat: limited ? null : e.lat,
-          lng: limited ? null : e.lng,
-          accuracyM: limited ? null : e.accuracyM,
+          lat: cut ? null : e.lat,
+          lng: cut ? null : e.lng,
+          accuracyM: cut ? null : e.accuracyM,
           fromState: e.fromState,
           toState: e.toState,
           actorUserId: e.actorUserId,
