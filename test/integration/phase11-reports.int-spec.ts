@@ -542,6 +542,16 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       400,
       [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
     ]);
+    // the same answer beyond the longest period of any figure; what else is wrong with a period has its field of the request
+    const wrong = async (code: string, from: string, to: string) =>
+      (await post(code, { filters: { period: { from, to } } })).body.error.details as unknown;
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04'])
+      expect(await wrong(code, '2025-12-30', '2026-12-31'), code).toEqual([
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 366, fileMaxDays: 366 } },
+      ]);
+    expect(await wrong('RPT-01', '2026-12-02', '2026-12-01')).toEqual([
+      { path: 'filters.period.to', code: 'WRONG_ORDER' },
+    ]);
     const days = async (code: string) => {
       const { data } = (await get('admin', `/reports/${code}`)).body as { data: Record<string, number> };
       return [data.maxDays, data.fileMaxDays];
@@ -899,8 +909,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     expect(year.totals.cells.done).toBe(String(done));
     await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
       code: 'VALIDATION_FAILED',
-      // no period may be longer than this, whatever asks for it
-      details: [{ path: 'filters.period.to', code: 'OUT_OF_RANGE', params: { maxDays: 366 } }],
+      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
     });
   });
 

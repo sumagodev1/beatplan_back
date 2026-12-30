@@ -302,12 +302,17 @@ export class ReportsService {
     const narrow = { ...(customerId ? { customerId } : {}), ...(beatId ? { beatId } : {}) };
     await this.access.assertFilters(tx, c.auth, open, { ...ids, ...narrow }, c.today);
 
-    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
     const { maxDays, fileMaxDays } = report.def;
-    if (daysIn(days) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
-      throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
-      ]);
+    const refuseLong = (d: Days) => {
+      if (daysIn(d) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
+        throw invalid('The period is too long', [
+          { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
+        ]);
+    };
+    // first the days that were asked for: the figures refuse more than a year by themselves, without these limits
+    if (period && 'from' in period) refuseLong(period);
+    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
+    refuseLong(days);
     const closed = await this.figures.closedWeek(tx, days);
     const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
 
