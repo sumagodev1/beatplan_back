@@ -39,6 +39,7 @@ type In<T extends z.ZodType> = z.output<T>;
 type Reason = (typeof TRACKING_INACTIVE_REASONS)[number];
 export const TRACKING_MODULE = 'gps_tracking';
 const BATCH_MAX = 500;
+/** A position may lie this far ahead of the server's clock: below SKEW_IGNORE_MS the phone's time is not corrected. */
 const FUTURE_MS = 2 * 60_000;
 /** Phone clock differences below this are ignored (network latency). */
 const SKEW_IGNORE_MS = 2 * 60_000;
@@ -217,15 +218,15 @@ export class TrackingService {
   // ───────────────────────────── config ─────────────────────────────
 
   /**
-   * Attendance intervals of a user overlapping [from, to] (open day → until now). With the start-field-work step each
-   * interval opens at `fieldWorkOpenedAt` (review M2: past / corrected days without a start fall back to check-in).
+   * Attendance intervals of a user overlapping [from, to] (open day → until `openUntil`). With the start-field-work step
+   * each interval opens at `fieldWorkOpenedAt` (review M2: past / corrected days without a start fall back to check-in).
    */
   private async intervals(
     tx: Tx,
     userId: string,
     from: Date,
     to: Date,
-    now: Date,
+    openUntil: Date,
     fieldWorkStep: boolean,
     today: IsoDay,
   ): Promise<Interval[]> {
@@ -240,7 +241,7 @@ export class TrackingService {
     });
     return days.flatMap((d) => {
       const opened = fieldWorkOpenedAt(d, fieldWorkStep, today);
-      return opened && opened <= to ? [{ from: opened.getTime(), to: (d.checkOutAt ?? now).getTime() }] : [];
+      return opened && opened <= to ? [{ from: opened.getTime(), to: (d.checkOutAt ?? openUntil).getTime() }] : [];
     });
   }
 
@@ -336,7 +337,9 @@ export class TrackingService {
       auth.userId,
       span.from,
       span.to,
-      now,
+      // P11-C88: a phone clock slightly ahead (below SKEW_IGNORE_MS it is not corrected) must not lose its newest
+      // samples: an open day takes what FUTURE_MS lets through
+      new Date(now.getTime() + FUTURE_MS),
       p.fieldWorkStep,
       localParts(now, await this.att.tz(tx, auth.tenantId)).day,
     );
