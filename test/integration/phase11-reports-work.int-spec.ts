@@ -1,0 +1,453 @@
+import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
+import { EntitlementService } from '../../src/saas/entitlement.service.js';
+import { D, figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
+import { addFixViewer, FIX } from '../fixtures/kpi-fix.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  seedTestTenant,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+type Cell = string | boolean | null | { code: string } | { id: string; name: string; node?: string };
+type Line = { cells: Record<string, Cell>; reasons?: Record<string, string> };
+type Run = {
+  subject: string;
+  columns: { key: string }[];
+  rows: ({ key: string } & Line)[];
+  totals: Line;
+  pagination: { total: number };
+  hiddenFields?: string[];
+};
+const STANDARD = ['portal.org.access', 'report.standard.view'];
+/** The week of the records of this spec, before the week of KPI-FIX */
+const OWN = { from: '2026-12-14', to: '2026-12-20' };
+const [MON, TUE, WED, THU, FRI] = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'] as const;
+const ist = (day: string, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
+
+/** Dates as MM-DD, times as MM-DD HH:MM in Kolkata; the reason in brackets, or `-` when nothing says why. */
+const shown = (r: Line, k: string): string => {
+  const c = r.cells[k];
+  if (c === null || c === undefined) return r.reasons?.[k] ? `(${r.reasons[k]})` : '-';
+  if (typeof c === 'object') return 'name' in c ? c.name : c.code;
+  if (/^20\d\d-\d\d-\d\dT/.test(String(c)))
+    return new Date(new Date(String(c)).getTime() + 330 * 60_000).toISOString().slice(5, 16).replace('T', ' ');
+  return /^20\d\d-\d\d-\d\d$/.test(String(c)) ? String(c).slice(5) : String(c);
+};
+const table = (r: Run, keys: string[]) => r.rows.map((x) => keys.map((k) => shown(x, k)).join(' | '));
+const total = (r: Run, keys: string[]) => keys.map((k) => shown(r.totals, k)).join(' | ');
+
+/**
+ * RPT-15, RPT-18, RPT-21 and RPT-24 (PHASE11_CONTRACT §4.2, §4.2c) on records of their own week (14–20 Dec 2026),
+ * with people of their own: Tia and Tom in node Work. The request clock is that of KPI-FIX (11 Jan 2027).
+ *
+ *   Tasks   t1 Tia due Mon 18:00, closed Mon 17:00 · t2 Tia due Tue 18:00, open · t3 Tom due Wed, cancelled
+ *           t4 Tom due Thu 18:00, closed Fri 10:00 · t5 Tom due 21 Dec (outside the week)
+ *   Requests r1 Tia submitted Mon 10:00, approved Mon 14:00, its step was due at 12:00
+ *            r2 Tom submitted Tue 09:00, open; Tia is its approver
+ *   Audit   Tia updated a customer (Mon); the admin changed Tom (Tue); a job of the system (Wed)
+ *   Claims  C1 Tia: Mon 100 (10 km, GPS 12, approved 90), Tue 50 (no own approved amount); approved 140
+ *           C2 Tom: Wed 30, submitted, not decided
+ */
+describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and expense claims', () => {
+  let h: Harness;
+  let org: FigureOrg;
+  const s: Record<string, WebSession> = {};
+  const ids: Record<string, string> = {};
+  const code = { task: {} as Record<string, string> };
+
+  beforeAll(async () => {
+    h = await createHarness();
+    org = await figureOrg(h, 'RPW');
+    const { tenantId } = org;
+    const o = h.owner;
+    await org.node('Work', 'Root');
+    for (const n of ['Tia', 'Tom']) await org.person(n, 'Work');
+    const { Tia, Tom } = org.p as Record<'Tia' | 'Tom', string>;
+    const states = async (key: string) => {
+      const wf = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key, isPublished: true } });
+      const list = (wf.definition as { states: { code: string; category: string }[] }).states;
+      return { version: wf.version, of: (cat: string) => list.find((x) => x.category === cat)!.code };
+    };
+
+    // tasks
+    const tw = await states('task');
+    code.task = { open: tw.of('OPEN'), done: tw.of('DONE'), cancelled: tw.of('CANCELLED') };
+    const category = await o.masterValue.findFirstOrThrow({
+      where: { tenantId, list: { key: 'task_category' }, deletedAt: null },
+      orderBy: { sortOrder: 'asc' },
+    });
+    ids.category = category.code;
+    const batchId = randomUUID();
+    const task = (title: string, who: string, due: Date, status: string, closedAt: Date | null = null) =>
+      o.task.create({
+        data: {
+          tenantId,
+          batchId,
+          title,
+          categoryCode: category.code,
+          dueAt: due,
+          assigneeUserId: who,
+          assignedByUserId: org.f.users.A,
+          status,
+          workflowVersion: tw.version,
+          closedAt,
+        },
+      });
+    await task('t1', Tia, ist(MON, '18:00'), code.task.done, ist(MON, '17:00'));
+    await task('t2', Tia, ist(TUE, '18:00'), code.task.open);
+    await task('t3', Tom, ist(WED, '18:00'), code.task.cancelled);
+    await task('t4', Tom, ist(THU, '18:00'), code.task.done, ist(FRI, '10:00'));
+    await task('t5', Tom, ist('2026-12-21', '18:00'), code.task.open);
+
+    // approval requests
+    const request = async (who: string, at: Date, status: string, decidedAt: Date | null, stepDue: Date) => {
+      const r = await o.approvalRequest.create({
+        data: {
+          tenantId,
+          ruleKey: 'test',
+          ruleVersion: 1,
+          entityKey: 'plan',
+          recordId: randomUUID(),
+          recordVersion: 1,
+          title: `request of ${who === Tia ? 'Tia' : 'Tom'}`,
+          action: 'submit',
+          requesterUserId: who,
+          status: status as never,
+          stepCount: 1,
+          decidedAt,
+          createdAt: at,
+        },
+      });
+      const st = await o.approvalStep.create({
+        data: {
+          tenantId,
+          requestId: r.id,
+          stepIndex: 0,
+          mode: 'ANY',
+          status: decidedAt ? 'APPROVED' : 'PENDING',
+          startedAt: at,
+          dueAt: stepDue,
+          decidedAt,
+        },
+      });
+      return { r, st };
+    };
+    await request(Tia, ist(MON, '10:00'), 'APPROVED', ist(MON, '14:00'), ist(MON, '12:00'));
+    const open = await request(Tom, ist(TUE, '09:00'), 'PENDING', null, ist('2027-02-01', '09:00'));
+    await o.approvalStepApprover.create({
+      data: { tenantId, requestId: open.r.id, stepId: open.st.id, userId: Tia, status: 'PENDING', via: 'ROUTE', reason: 'test' },
+    });
+
+    // audit trail: Dee works one level below Work; the shop Two belongs to Person C of South
+    await org.node('Deep', 'Work');
+    await org.person('Dee', 'Deep');
+    const audit = (actorUserId: string | null, action: string, entity: string, entityId: string, at: Date, x = {}) =>
+      o.auditLog.create({
+        data: { tenantId, actorUserId, action, entity, entityId, ip: '10.0.0.1', createdAt: at, ...x },
+      });
+    const shop = async (code: string, name: string, assignedUserId: string) =>
+      (await o.customer.create({ data: { id: randomUUID(), tenantId, code, name, assignedUserId } })).id;
+    ids.one = await shop('RPW-1', 'Shop One', Tia);
+    ids.two = await shop('RPW-2', 'Shop Two', org.f.users.C);
+    const day = {
+      status: 'PRESENT',
+      checkInAt: ist(MON, '09:00').toISOString(),
+      checkInLat: 18.5204,
+      checkInLng: 73.8567,
+      checkInAccuracyM: 9,
+      checkInGeofence: 'INSIDE',
+      mobile: '9000000099',
+    };
+    await audit(Tia, 'customer.updated', 'customer', ids.one, ist(MON, '11:00'));
+    await audit(Tia, 'attendance.check_in', 'attendance', randomUUID(), ist(MON, '09:00'), { after: day });
+    await audit(org.f.users.A, 'user.updated', 'user', Tom, ist(TUE, '11:00'));
+    await audit(Tia, 'customer.updated', 'customer', ids.two, ist(TUE, '12:00'));
+    await audit(null, 'job.retention', 'tenant', tenantId, ist(WED, '03:00'));
+    // support staff act without a user of the organization: about Dee, and about the organization
+    const support = { metadata: { platformUserId: randomUUID() } };
+    await audit(null, 'support.session_started', 'user', org.p.Dee!, ist(WED, '10:00'), support);
+    await audit(null, 'support.settings_viewed', 'tenant', tenantId, ist(WED, '10:05'), support);
+    await audit(org.p.Dee!, 'task.updated', 'task', randomUUID(), ist(THU, '10:00'));
+    await audit(org.f.users.C, 'visit.updated', 'visit', randomUUID(), ist(THU, '11:00'));
+
+    // expense claims
+    const cw = await states('expense_claim');
+    const types = await o.masterValue.findMany({
+      where: { tenantId, list: { key: 'expense_type' }, deletedAt: null },
+      orderBy: { sortOrder: 'asc' },
+      take: 2,
+    });
+    [ids.type1, ids.type2] = [types[0]!.code, types[1]!.code];
+    const claim = async (who: string, number: string, status: string, x: object) =>
+      o.expenseClaim.create({
+        data: {
+          tenantId,
+          number,
+          userId: who,
+          periodFrom: D(OWN.from),
+          periodTo: D(OWN.to),
+          status,
+          workflowVersion: cw.version,
+          currency: 'INR',
+          submittedAt: ist(FRI, '09:00'),
+          ...x,
+        },
+      });
+    const c1 = await claim(Tia, 'C1', 'APPROVED', {
+      totalAmount: 150,
+      approvedAmount: 140,
+      decidedAt: ist(FRI, '15:00'),
+    });
+    const c2 = await claim(Tom, 'C2', 'SUBMITTED', { totalAmount: 30 });
+    const item = (claimId: string, typeCode: string, date: string, amount: number, x: object = {}) =>
+      o.expenseItem.create({ data: { tenantId, claimId, typeCode, date: D(date), amount, ...x } });
+    await item(c1.id, ids.type1!, MON, 100, { distanceKm: 10, autoDistanceKm: 12, approvedAmount: 90 });
+    await item(c1.id, ids.type2!, TUE, 50);
+    await item(c2.id, ids.type1!, WED, 30);
+    await o.expenseClaimHistory.create({
+      data: { tenantId, claimId: c1.id, kind: 'TRANSITION', action: 'approve', actorUserId: org.f.users.A, at: ist(FRI, '15:00') },
+    });
+
+    const AUDIT = [...STANDARD, 'audit.log.view'];
+    const viewers: Record<string, Parameters<typeof addFixViewer>[2]> = {
+      // the audit trail of the people of Work and below, and the shops they may see
+      work: {
+        name: 'Viewer work',
+        mobile: '9000007831',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...AUDIT, 'task.record.view', 'customer.record.view'] }],
+      },
+      // the subtree of South: entries by Person C, and Tia's change of a shop of C is not theirs
+      south: {
+        name: 'Viewer south',
+        mobile: '9000007833',
+        places: [['ORG_REPORTING', org.f.nodes.south]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: AUDIT }],
+      },
+      // the Root and its child nodes: not Dee, one level further down
+      shallow: {
+        name: 'Viewer shallow',
+        mobile: '9000007834',
+        places: [['ORG_REPORTING', org.f.nodes.root]],
+        grants: [{ scope: 'REPORTING_SUBTREE', depth: 1, keys: AUDIT }],
+      },
+      own: { name: 'Viewer own', mobile: '9000007835', places: [], grants: [{ scope: 'OWN', keys: AUDIT }] },
+      // the whole trail, but no customer may be named
+      org: { name: 'Viewer org', mobile: '9000007836', places: [], grants: [{ scope: 'ORG', keys: AUDIT }] },
+      // report.data.view never opens the audit trail
+      data: {
+        name: 'Viewer data',
+        mobile: '9000007832',
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...STANDARD, 'report.data.view'] }],
+      },
+    };
+    for (const v of Object.values(viewers)) await addFixViewer(h, org.f, v);
+    s.admin = await org.start();
+    for (const [k, v] of Object.entries(viewers)) s[k] = await webLogin(h, org.f.T.code, v.mobile, DEMO_PASSWORD);
+  }, 300_000);
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h.close();
+  });
+
+  type Body = { filters?: object; [k: string]: unknown };
+  const post = (rpt: string, body: Body = {}, who = 'admin') =>
+    h
+      .http()
+      .post(`/api/v1/reports/${rpt}/run`)
+      .set(s[who]!.headers)
+      .send({ pageSize: 100, ...body, filters: { period: OWN, ...body.filters } });
+  const run = async (...a: Parameters<typeof post>): Promise<Run> => {
+    const r = await post(...a);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    return r.body.data as Run;
+  };
+
+  describe('RPT-15 Task Completion', () => {
+    const KEYS = ['task', 'person', 'state', 'on_time', 'days_late', 'ageing', 'is_due', 'is_closed', 'completion'];
+
+    it('one row per task due in the period, by its due time; Completion % by the rule of the figure', async () => {
+      const r = await run('RPT-15', { columns: KEYS, sort: { key: 'due', dir: 'ASC' } });
+      const { open, done, cancelled } = code.task;
+      expect(table(r, KEYS)).toEqual([
+        `t1 | Tia | ${done} | true | 0 | - | 1 | 1 | 100.00`,
+        `t2 | Tia | ${open} | false | 27 | DAYS_8_30 | 1 | 0 | 0.00`,
+        `t3 | Tom | ${cancelled} | - | - | - | 0 | 0 | -`,
+        `t4 | Tom | ${done} | false | 1 | - | 1 | 1 | 100.00`,
+      ]);
+      // a cancelled task is a row, but in neither number: 2 closed of 3 due
+      expect(total(r, ['is_due', 'is_closed', 'completion'])).toBe('3 | 2 | 66.67');
+    });
+
+    it('state OVERDUE: not closed and past its due time; states of the workflow by their code', async () => {
+      const over = await run('RPT-15', { columns: ['task'], filters: { state: ['OVERDUE'] } });
+      expect(table(over, ['task'])).toEqual(['t2']);
+      const cancelled = await run('RPT-15', { columns: ['task'], filters: { state: [code.task.cancelled] } });
+      expect(table(cancelled, ['task'])).toEqual(['t3']);
+    });
+  });
+
+  describe('RPT-18 Approvals Turnaround', () => {
+    const KEYS = ['person', 'result', 'steps', 'hours', 'hours_per_step', 'over_sla', 'approver'];
+
+    it('the person is the requester; an open request has hours until now and its current approver', async () => {
+      const r = await run('RPT-18', { columns: KEYS, sort: { key: 'submitted', dir: 'ASC' } });
+      // r2: from Tue 15 Dec 09:00 to the clock of the request (KPI-FIX now)
+      const hours = ((new Date(FIX.now).getTime() - ist(TUE, '09:00').getTime()) / 3_600_000).toFixed(2);
+      expect(table(r, KEYS)).toEqual([
+        'Tia | APPROVED | 1 | 4.00 | 4.00 | true | -',
+        `Tom | - | 1 | ${hours} | - | false | Tia`,
+      ]);
+      const late = await run('RPT-18', { columns: ['person'], filters: { over_sla: true } });
+      expect(table(late, ['person'])).toEqual(['Tia']);
+      const open = await run('RPT-18', { columns: ['person'], filters: { result: ['PENDING'] } });
+      expect(table(open, ['person'])).toEqual(['Tom']);
+    });
+  });
+
+  describe('RPT-21 Audit Trail', () => {
+    const KEYS = ['actor', 'action', 'object', 'object_name', 'result'];
+    /** The ids of the audit list for the same days and the same caller */
+    const listed = async (who: string) => {
+      const q = { from: ist(OWN.from, '00:00').toISOString(), to: ist('2026-12-21', '00:00').toISOString() };
+      const r = await h.http().get('/api/v1/admin/audit-logs').query({ ...q, pageSize: 100 }).set(s[who]!.headers);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return (r.body.data.items as { id: string }[]).map((x) => x.id).sort();
+    };
+    const keys = async (who: string) => (await run('RPT-21', { columns: ['action'] }, who)).rows.map((x) => x.key).sort();
+
+    it('exactly the rows of the audit list: ORG, two subtrees, a depth and OWN', async () => {
+      for (const who of ['admin', 'org', 'work', 'south', 'shallow', 'own']) expect(await keys(who), who).toEqual(await listed(who));
+      const actions = async (who: string) =>
+        (await run('RPT-21', { columns: ['action'], sort: { key: 'time', dir: 'ASC' } }, who)).rows.map(
+          (x) => x.cells.action,
+        );
+      // Work: Tia, Dee, the change about Tom by Person A, support staff about Dee; not the system, not C
+      expect(await actions('work')).toEqual([
+        'attendance.check_in',
+        'customer.updated',
+        'user.updated',
+        'customer.updated',
+        'support.session_started',
+        'task.updated',
+      ]);
+      expect(await actions('south')).toEqual(['visit.updated']);
+      // one level below the Root: Tia, Tom and C, not Dee
+      expect(await actions('shallow')).toEqual([
+        'attendance.check_in',
+        'customer.updated',
+        'user.updated',
+        'customer.updated',
+        'visit.updated',
+      ]);
+      expect(await actions('own')).toEqual([]);
+      expect((await run('RPT-21', {}, 'org')).rows).toHaveLength(10);
+    });
+
+    it('names: a person inside the openings, a shop only with its key, its scope and the module', async () => {
+      const name = async (who: string) =>
+        table(await run('RPT-21', { columns: KEYS, filters: {}, q: 'updated', sort: { key: 'time', dir: 'ASC' } }, who), KEYS);
+      expect(await name('admin')).toEqual([
+        'Tia | customer.updated | customer | Shop One | SUCCESS',
+        'Person A | user.updated | user | Tom | SUCCESS',
+        'Tia | customer.updated | customer | Shop Two | SUCCESS',
+        'Dee | task.updated | task | - | SUCCESS',
+        'Person C | visit.updated | visit | - | SUCCESS',
+      ]);
+      // Shop Two is a shop of South: the id stays, the name does not come
+      expect(await name('work')).toEqual([
+        'Tia | customer.updated | customer | Shop One | SUCCESS',
+        'Person A | user.updated | user | Tom | SUCCESS',
+        'Tia | customer.updated | customer | - | SUCCESS',
+        'Dee | task.updated | task | - | SUCCESS',
+      ]);
+      // the whole trail without customer.record.view: no shop is named
+      expect((await name('org')).filter((x) => x.includes('| customer |'))).toEqual([
+        'Tia | customer.updated | customer | - | SUCCESS',
+        'Tia | customer.updated | customer | - | SUCCESS',
+      ]);
+      // the module of customers off: no shop is named, not even for the admin
+      const entitlements = h.app.get(EntitlementService);
+      const load = entitlements.snapshot.bind(entitlements);
+      const spy = vi.spyOn(entitlements, 'snapshot').mockImplementation(async (tenantId) => {
+        const x = await load(tenantId);
+        const modules = x.entitlements.modules as unknown;
+        return {
+          ...x,
+          entitlements: {
+            ...x.entitlements,
+            modules: (Array.isArray(modules)
+              ? modules.filter((m) => m !== 'customers')
+              : { ...(modules as object), customers: false }) as never,
+          },
+        };
+      });
+      try {
+        expect((await name('admin')).filter((x) => x.includes('| customer |'))).toEqual([
+          'Tia | customer.updated | customer | - | SUCCESS',
+          'Tia | customer.updated | customer | - | SUCCESS',
+        ]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('a check-in shows no position and no phone number; the stored row keeps them (P11-C83)', async () => {
+      const r = await run('RPT-21', { columns: ['action', 'after'], q: 'attendance' });
+      const after = JSON.parse(String(r.rows[0]!.cells.after)) as Record<string, unknown>;
+      expect(after).toEqual({
+        status: 'PRESENT',
+        checkInAt: ist(MON, '09:00').toISOString(),
+        checkInLat: '[hidden]',
+        checkInLng: '[hidden]',
+        checkInAccuracyM: '[hidden]',
+        checkInGeofence: '[hidden]',
+        mobile: '[hidden]',
+      });
+      const stored = await h.owner.auditLog.findUniqueOrThrow({ where: { id: r.rows[0]!.key } });
+      expect(stored.after).toMatchObject({ checkInLat: 18.5204, mobile: '9000000099' });
+      // what is hidden is neither sorted nor searched
+      expect((await post('RPT-21', { sort: { key: 'after', dir: 'ASC' } })).status).toBe(400);
+      expect((await run('RPT-21', { q: '18.5204' })).rows).toEqual([]);
+    });
+
+    it('report.data.view never opens it; another organization sees none of it', async () => {
+      expect((await post('RPT-21', {}, 'data')).status).toBe(403);
+      const T = await seedTestTenant(h, 'RPWF');
+      s.foreign = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      const r = await run('RPT-21', { columns: ['action'] }, 'foreign');
+      expect(r.rows.map((x) => x.cells.action)).not.toContain('customer.updated');
+      expect(r.rows.map((x) => x.key)).not.toContain((await keys('admin'))[0]);
+    });
+  });
+
+  describe('RPT-24 Expense Claims', () => {
+    const KEYS = ['claim', 'person', 'item_date', 'type', 'claimed', 'approved', 'distance', 'gps_km', 'pending'];
+
+    it('one row per claim: its first expense date, approved only when decided; pending claims add up', async () => {
+      const r = await run('RPT-24', { columns: KEYS, sort: { key: 'item_date', dir: 'ASC' } });
+      expect(table(r, KEYS)).toEqual([
+        'C1 | Tia | 12-14 | MIXED | 150.00 | 140.00 | 10.00 | 12.00 | 0',
+        `C2 | Tom | 12-16 | ${ids.type1} | 30.00 | - | - | - | 1`,
+      ]);
+      expect(total(r, ['claimed', 'approved', 'pending'])).toBe('180.00 | 140.00 | 1');
+    });
+
+    it('one row per expense: an item without its own approved amount counts with the claimed one', async () => {
+      const r = await run('RPT-24', { columns: KEYS, filters: { level: ['ITEM'] }, sort: { key: 'item_date', dir: 'ASC' } });
+      expect(table(r, KEYS)).toEqual([
+        `C1 | Tia | 12-14 | ${ids.type1} | 100.00 | 90.00 | 10.00 | 12.00 | -`,
+        `C1 | Tia | 12-15 | ${ids.type2} | 50.00 | 50.00 | - | - | -`,
+        `C2 | Tom | 12-16 | ${ids.type1} | 30.00 | - | - | - | -`,
+      ]);
+      const typed = await run('RPT-24', { columns: ['claim'], filters: { type: [ids.type2] } });
+      expect(table(typed, ['claim'])).toEqual(['C1']);
+    });
+  });
+});

@@ -18,7 +18,7 @@ const coded = (values: Record<string, Labels>): CodedLabels =>
 const L = (en: string, hi: string, mr: string): Labels => ({ en, hi, mr });
 type SeedColumn = ColumnDef & { hidden?: true };
 /** The migration that delivers a report: what was delivered once stays as it was written then */
-export type ReportModule = 'B6a' | 'B6b';
+export type ReportModule = 'B6a' | 'B6b' | 'B6c';
 export type SeedReport = Omit<ReportDef, 'defaultColumns' | 'columns' | 'group' | 'detail'> & {
   since: ReportModule;
   group: keyof typeof REPORT_GROUPS;
@@ -34,6 +34,9 @@ export const REPORT_GROUPS = {
   tracking: L('Location & tracking', 'लोकेशन और ट्रैकिंग', 'लोकेशन व ट्रॅकिंग'),
   planning: L('Planning & visits', 'योजना और विज़िट', 'नियोजन व भेटी'),
   customers: L('Customers', 'ग्राहक', 'ग्राहक'),
+  performance: L('Performance & targets', 'प्रदर्शन और लक्ष्य', 'कामगिरी व लक्ष्य'),
+  work: L('Tasks, approvals & expenses', 'कार्य, मंज़ूरी और खर्च', 'कामे, मंजुरी व खर्च'),
+  audit: L('Audit', 'ऑडिट', 'ऑडिट'),
   industry: L('Industry reports', 'उद्योग रिपोर्ट', 'उद्योग अहवाल'),
 };
 
@@ -215,7 +218,7 @@ const COLLECTION = col('collection', 'MONEY', L('Collection', 'वसूली',
 const byDay = { key: 'day', dir: 'ASC' as const };
 const byPerson = { key: 'person', dir: 'ASC' as const };
 
-export const STANDARD_REPORTS: readonly SeedReport[] = [
+const B6A_B6B_REPORTS: readonly SeedReport[] = [
   {
     ...base('THIS_WEEK', 366, { kind: 'SHARE', by: 'status', series: ['count'] }),
     code: 'RPT-01',
@@ -749,6 +752,201 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
     sortOrder: 220,
   },
 ];
+
+/* ───────────── B6c: RPT-15, RPT-18, RPT-21, RPT-24 (§4.2, §4.2c) ───────────── */
+const OVERDUE = coded({ OVERDUE: L('Overdue', 'समय से पीछे', 'मुदत संपलेले') });
+const AGEING = coded({
+  NOT_DUE: L('Not due yet', 'अभी देय नहीं', 'अजून मुदत आहे'),
+  DAYS_1_7: L('1 to 7 days late', '1 से 7 दिन देर', '1 ते 7 दिवस उशीर'),
+  DAYS_8_30: L('8 to 30 days late', '8 से 30 दिन देर', '8 ते 30 दिवस उशीर'),
+  DAYS_31_PLUS: L('More than 30 days late', '30 दिन से अधिक देर', '30 दिवसांपेक्षा जास्त उशीर'),
+});
+const RESULTS = coded({
+  PENDING: L('Open', 'खुला', 'खुले'),
+  APPROVED: L('Approved', 'स्वीकृत', 'मंजूर'),
+  REJECTED: L('Rejected', 'अस्वीकृत', 'नामंजूर'),
+  RETURNED: L('Returned', 'लौटाया गया', 'परत पाठवले'),
+  CANCELLED: L('Cancelled', 'रद्द', 'रद्द'),
+});
+const AUDIT_RESULTS = coded({
+  SUCCESS: L('Done', 'पूरा हुआ', 'पूर्ण'),
+  FAILED: L('Failed', 'विफल', 'अयशस्वी'),
+});
+const CLAIM_LEVELS = coded({
+  CLAIM: L('One row per claim', 'हर दावे की एक पंक्ति', 'प्रत्येक दाव्याची एक ओळ'),
+  ITEM: L('One row per expense', 'हर खर्च की एक पंक्ति', 'प्रत्येक खर्चाची एक ओळ'),
+});
+const EXPENSE_TYPE = {
+  list: 'expense_type',
+  values: coded({ MIXED: L('Several types', 'कई प्रकार', 'अनेक प्रकार') }),
+};
+
+export const B6C_REPORTS: readonly SeedReport[] = [
+  {
+    ...base('THIS_MONTH', 366, { kind: 'SHARE', by: 'state', series: ['count'] }),
+    since: 'B6c',
+    code: 'RPT-15',
+    labels: L('Task Completion', 'कार्य पूर्णता', 'काम पूर्णता'),
+    term: 'task',
+    group: 'work',
+    module: 'tasks',
+    viewKeys: ['task.record.view'],
+    dataset: 'tasks.list',
+    defaultSort: { key: 'due', dir: 'ASC' },
+    pickers: WITH_CUSTOMER,
+    columns: [
+      col('task', 'TEXT', L('Task', 'कार्य', 'काम'), { term: 'task' }),
+      col('category', 'LABEL', L('Category', 'श्रेणी', 'प्रकार'), { list: 'task_category' }),
+      col('priority', 'LABEL', L('Priority', 'प्राथमिकता', 'प्राधान्य'), { list: 'priority' }),
+      { ...PERSON, labels: L('Assignee', 'जिसे सौंपा गया', 'ज्याला दिले') },
+      col('given_by', 'TEXT', L('Given by', 'देने वाला', 'देणारा'), LATE),
+      CUSTOMER,
+      col('due', 'DATETIME', L('Due', 'नियत समय', 'मुदत')),
+      col('state', 'LABEL', L('State', 'स्थिति', 'स्थिती'), { workflow: 'task' }),
+      col('closed_on', 'DATETIME', L('Closed on', 'बंद होने की तारीख', 'बंद केल्याची तारीख')),
+      col('on_time', 'BOOLEAN', L('On time', 'समय पर', 'वेळेत')),
+      col('days_late', 'COUNT', L('Days late', 'कितने दिन देर', 'किती दिवस उशीर')),
+      col('ageing', 'LABEL', L('Ageing', 'कितनी पुरानी', 'किती जुने'), { values: AGEING }),
+      col('is_due', 'COUNT', L('Due', 'देय', 'देय'), { ...SUM, ...HIDDEN }),
+      col('is_closed', 'COUNT', L('Closed', 'बंद', 'बंद'), { ...SUM, ...HIDDEN }),
+      col('completion', 'PERCENT', L('Completion %', 'पूर्णता %', 'पूर्णता %'), { total: 'OWN', ...HIDDEN }),
+    ],
+    filters: [
+      pick('state', L('State', 'स्थिति', 'स्थिती'), { workflow: 'task', values: OVERDUE }),
+      pick('category', L('Category', 'श्रेणी', 'प्रकार'), { list: 'task_category' }),
+      pick('priority', L('Priority', 'प्राथमिकता', 'प्राधान्य'), { list: 'priority' }),
+    ],
+    tiles: ['task_completion_pct'],
+    openWithDataView: true,
+    sortOrder: 150,
+  },
+  {
+    ...base('THIS_MONTH', 366, { kind: 'SHARE', by: 'type', series: ['count'] }),
+    since: 'B6c',
+    code: 'RPT-18',
+    labels: L('Approvals Turnaround', 'मंज़ूरी में लगा समय', 'मंजुरीला लागलेला वेळ'),
+    group: 'work',
+    module: 'approvals',
+    viewKeys: ['approval.inbox.view'],
+    dataset: 'approvals.requests',
+    defaultSort: { key: 'submitted', dir: 'DESC' },
+    columns: [
+      col('type', 'LABEL', L('Type', 'प्रकार', 'प्रकार'), { texts: 'approval_types' }),
+      col('title', 'TEXT', L('Title', 'शीर्षक', 'शीर्षक')),
+      { ...PERSON, labels: L('Requester', 'अनुरोधकर्ता', 'विनंती करणारा') },
+      col('submitted', 'DATETIME', L('Submitted', 'भेजा गया', 'पाठवले')),
+      col('decided', 'DATETIME', L('Decided', 'निर्णय हुआ', 'निर्णय झाला')),
+      col('result', 'LABEL', L('Result', 'परिणाम', 'निकाल'), { values: RESULTS }),
+      col('steps', 'COUNT', L('Steps', 'चरण', 'टप्पे')),
+      col('hours', 'NUMBER', L('Hours in total', 'कुल घंटे', 'एकूण तास'), {
+        help: L(
+          'From submission to decision; for an open request until now',
+          'भेजने से निर्णय तक; खुले अनुरोध के लिए अभी तक',
+          'पाठवल्यापासून निर्णयापर्यंत; खुल्या विनंतीसाठी आतापर्यंत',
+        ),
+      }),
+      col('hours_per_step', 'NUMBER', L('Hours per step', 'प्रति चरण घंटे', 'प्रति टप्पा तास'), HIDDEN),
+      col('over_sla', 'BOOLEAN', L('Over SLA', 'SLA से अधिक', 'SLA पेक्षा जास्त')),
+      col('approver', 'TEXT', L('Current approver', 'अभी के मंज़ूरीकर्ता', 'सध्याचे मंजूरकर्ते'), LATE),
+    ],
+    filters: [
+      pick('type', L('Type', 'प्रकार', 'प्रकार'), { texts: 'approval_types' }),
+      pick('result', L('Result', 'परिणाम', 'निकाल'), { values: RESULTS }),
+      yesNo('over_sla', L('Over SLA', 'SLA से अधिक', 'SLA पेक्षा जास्त')),
+    ],
+    // its hours go by the day of submission, the figure approval_turnaround by the day of the decision (§4.2c)
+    tiles: [],
+    openWithDataView: true,
+    sortOrder: 180,
+  },
+  {
+    ...base('THIS_WEEK', 93, null),
+    since: 'B6c',
+    code: 'RPT-21',
+    labels: L('Audit Trail', 'ऑडिट ट्रेल', 'ऑडिट नोंदी'),
+    // below the whole organization a scope opens the entries by or about its people; report.standard.view counts too
+    descriptions: L(
+      'Shows entries by or about people in your area. Exact locations, phone numbers and e-mail addresses are hidden.',
+      'आपके क्षेत्र के लोगों द्वारा या उनके बारे में प्रविष्टियाँ दिखाता है। सटीक स्थान, फ़ोन नंबर और ई-मेल पते छिपे रहते हैं।',
+      'तुमच्या क्षेत्रातील लोकांनी केलेल्या किंवा त्यांच्याबद्दलच्या नोंदी दाखवते. अचूक ठिकाणे, फोन नंबर आणि ई-मेल पत्ते लपवलेले असतात.',
+    ),
+    group: 'audit',
+    // the audit trail belongs to no module of its own: that of the reports is enough
+    module: 'reports',
+    viewKeys: ['audit.log.view'],
+    dataset: 'audit.entries',
+    defaultSort: { key: 'time', dir: 'DESC' },
+    pickers: [],
+    columns: [
+      col('time', 'DATETIME', L('Time', 'समय', 'वेळ')),
+      col('actor', 'TEXT', L('Actor', 'करने वाला', 'करणारा')),
+      col('action', 'TEXT', L('Action', 'कार्रवाई', 'कृती')),
+      col('object', 'TEXT', L('Object', 'वस्तु', 'वस्तू')),
+      col('object_id', 'TEXT', L('Object id', 'वस्तु आईडी', 'वस्तू आयडी'), HIDDEN),
+      col('object_name', 'TEXT', L('Object name', 'वस्तु का नाम', 'वस्तूचे नाव'), LATE),
+      col('result', 'LABEL', L('Result', 'परिणाम', 'निकाल'), { values: AUDIT_RESULTS }),
+      col('ip', 'TEXT', L('IP address', 'IP पता', 'IP पत्ता')),
+      // the app names its device itself: nothing checks it (the review of RPT-21)
+      col('device', 'TEXT', L('Device id sent by the app', 'ऐप द्वारा भेजी गई डिवाइस आईडी', 'ॲपने पाठवलेला डिव्हाइस आयडी')),
+      col('request_id', 'TEXT', L('Request id', 'अनुरोध आईडी', 'विनंती आयडी'), HIDDEN),
+      col('before', 'TEXT', L('Before', 'पहले', 'आधी'), { ...HIDDEN, sortable: false }),
+      col('after', 'TEXT', L('After', 'बाद में', 'नंतर'), { ...HIDDEN, sortable: false }),
+    ],
+    filters: [pick('result', L('Result', 'परिणाम', 'निकाल'), { values: AUDIT_RESULTS })],
+    tiles: [],
+    /** Actions whose entry says that something failed (codes of the software, kept as data) */
+    settings: { failedActions: ['auth.login_failed', 'auth.otp_failed', 'auth.locked'] },
+    openWithDataView: false,
+    sortOrder: 210,
+  },
+  {
+    ...base('THIS_MONTH', 366, { kind: 'SHARE', by: 'type', series: ['claimed'] }),
+    since: 'B6c',
+    code: 'RPT-24',
+    labels: L('Expense Claims', 'खर्च दावे', 'खर्च दावे'),
+    term: 'expense',
+    group: 'work',
+    module: 'expenses',
+    viewKeys: ['exp.claim.view'],
+    dataset: 'expenses.claims',
+    defaultSort: { key: 'item_date', dir: 'DESC' },
+    columns: [
+      col('claim', 'TEXT', L('Claim number', 'दावा संख्या', 'दावा क्रमांक')),
+      PERSON,
+      col('item_date', 'DATE', L('Expense date', 'खर्च की तारीख', 'खर्चाची तारीख'), {
+        help: L('Of a claim: its first expense', 'दावे के लिए: पहला खर्च', 'दाव्यासाठी: पहिला खर्च'),
+      }),
+      col('type', 'LABEL', L('Type', 'प्रकार', 'प्रकार'), EXPENSE_TYPE),
+      col('claimed', 'MONEY', L('Claimed', 'मांगा गया', 'मागितलेले'), SUM),
+      col('approved', 'MONEY', L('Approved', 'स्वीकृत', 'मंजूर'), {
+        ...SUM,
+        help: L('Only when the claim is decided', 'केवल दावे के निर्णय के बाद', 'दाव्याचा निर्णय झाल्यावरच'),
+      }),
+      col('distance', 'DISTANCE', L('Distance claimed (km)', 'दावा की गई दूरी (किमी)', 'दावा केलेले अंतर (किमी)'), SUM),
+      col('gps_km', 'DISTANCE', L('GPS distance (km)', 'GPS दूरी (किमी)', 'GPS अंतर (किमी)'), { ...SUM, ...GPS }),
+      col('violation', 'BOOLEAN', L('Policy violation', 'नीति उल्लंघन', 'धोरण उल्लंघन')),
+      col('receipt', 'BOOLEAN', L('Receipt', 'रसीद', 'पावती'), {
+        help: L('Of a claim: every expense has one', 'दावे के लिए: हर खर्च की', 'दाव्यासाठी: प्रत्येक खर्चाची'),
+      }),
+      col('state', 'LABEL', L('State', 'स्थिति', 'स्थिती'), { workflow: 'expense_claim' }),
+      col('decided_by', 'TEXT', L('Decided by', 'निर्णय लेने वाला', 'निर्णय घेणारा'), LATE),
+      col('paid_on', 'DATETIME', L('Paid on', 'भुगतान की तारीख', 'पैसे दिल्याची तारीख')),
+      col('pending', 'COUNT', L('Pending claims', 'लंबित दावे', 'प्रलंबित दावे'), { ...SUM, ...HIDDEN }),
+    ],
+    filters: [
+      { ...pick('level', L('Rows', 'पंक्तियाँ', 'ओळी'), { values: CLAIM_LEVELS }), single: true },
+      pick('type', L('Type', 'प्रकार', 'प्रकार'), { list: 'expense_type' }),
+      pick('state', L('State', 'स्थिति', 'स्थिती'), { workflow: 'expense_claim' }),
+      yesNo('violation', L('Policy violation', 'नीति उल्लंघन', 'धोरण उल्लंघन')),
+    ],
+    tiles: ['expense_per_visit'],
+    openWithDataView: true,
+    sortOrder: 240,
+  },
+];
+
+/** Every standard report, in the order of the waves that brought them */
+export const STANDARD_REPORTS: readonly SeedReport[] = [...B6A_B6B_REPORTS, ...B6C_REPORTS];
 
 /** RPT-30 to RPT-41 (§4.3): titles only; the industry packs deliver the rest. */
 export const INDUSTRY_REPORTS: readonly { code: string; module: string; labels: Labels }[] = [

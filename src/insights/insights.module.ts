@@ -24,10 +24,14 @@ import { KpiDefinitionsController, KpisController, MobileKpisController } from '
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
+import { ApprovalReports } from './reports/datasets/approvals.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
+import { AuditReports } from './reports/datasets/audit.js';
+import { ClaimReports } from './reports/datasets/claims.js';
 import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
 import { PlanReports } from './reports/datasets/plans.js';
+import { TaskReports } from './reports/datasets/tasks.js';
 import { TrackingReports } from './reports/datasets/tracking.js';
 import { VisitReports } from './reports/datasets/visits.js';
 import { ReportAccess } from './reports/report-access.js';
@@ -80,6 +84,10 @@ import { ReportsService } from './reports/reports.service.js';
     PlanReports,
     VisitReports,
     CustomerReports,
+    TaskReports,
+    ApprovalReports,
+    AuditReports,
+    ClaimReports,
     FactsBackfill,
     FactsRetention,
   ],
