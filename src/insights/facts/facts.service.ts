@@ -224,9 +224,40 @@ export class FactsService implements OnModuleInit {
     return n;
   }
 
-  /** One slice of {@link writeSources}: one statement. */
-  async writeSourcesSlice(tx: Tx, c: FactContext, part: FactPairs): Promise<number> {
-    return tx.$executeRaw(writeFactsSql(c, part.userIds, part.days));
+  /**
+   * {@link writeSources} for a result that is kept as one whole (the closure, the closed copy, the preview of a week):
+   * the slices read the database at different moments, so a change between two of them — a visit handed over from a
+   * person already written to one written later — would count for both people or for neither. So the marks of these
+   * person-days are noted before the first slice, and after the last one every pair with a mark that was not there is
+   * written again, all together in one statement that reads its marks and its sources in one state. A change marks
+   * every person it touches (a hand-over both), so it counts for all of them or, committed after that statement, for
+   * none (its mark stays: the live value then differs, "changed since the closure"). The moment of a mark
+   * (`marked_at`) is not used: it is the start of the writing transaction, which can lie before the first slice although
+   * it commits after it.
+   */
+  async writeSourcesSteady(tx: Tx, c: FactContext, pairs: FactPairs, from: IsoDay, to: IsoDay): Promise<number> {
+    if (!pairs.userIds.length) return 0;
+    await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.fact_marks_seen`;
+    await tx.$executeRaw`
+      CREATE TEMP TABLE fact_marks_seen ON COMMIT DROP AS
+      SELECT m.id FROM kpi_dirty_marks m
+       WHERE m.tenant_id = ${c.tenantId}::uuid AND m.date BETWEEN ${from}::date AND ${to}::date`;
+    let n = await this.writeSources(tx, c, pairs);
+    const parts = [...slices(pairs, this.sliceSize)];
+    if (parts.length > 1)
+      n += await this.writeSourcesSlice(
+        tx,
+        c,
+        pairs,
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM pg_temp.fact_marks_seen s WHERE s.id = m.id)`,
+      );
+    await tx.$executeRaw`DROP TABLE pg_temp.fact_marks_seen`;
+    return n;
+  }
+
+  /** One slice of {@link writeSources}: one statement (`marked`: see writeFactsSql). */
+  async writeSourcesSlice(tx: Tx, c: FactContext, part: FactPairs, marked?: Prisma.Sql): Promise<number> {
+    return tx.$executeRaw(writeFactsSql(c, part.userIds, part.days, marked));
   }
 
   /** Writes the LIVE facts of these (person, day) pairs from the sources (caller holds the locks). */

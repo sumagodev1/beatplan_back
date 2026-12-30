@@ -399,10 +399,10 @@ export class WeekClosureService implements OnModuleInit {
       days: people.flatMap(() => days),
     };
     const c = await this.facts.context(tx, tenantId, today);
-    // slice by slice, each person read in one state (P11-B112): a change of the week that commits between two slices is
-    // in the closure (its person comes later) or left as a mark that makes the live value differ, shown as changed since
-    // the closure — never lost
-    await this.facts.writeSources(tx, c, pairs);
+    // slice by slice, then every pair marked since the first slice once more in one statement (P11-B112): a change of
+    // the week counts for every person it touches or, committed after that statement, for none of them (its mark makes
+    // the live value differ: changed since the closure)
+    await this.facts.writeSourcesSteady(tx, c, pairs, from, to);
     // the closure writes the measures of plans, visits and customers only (§2.7 step 4); a LIVE row it made new has no
     // attendance, task, approval, GPS or claim measures yet, which a figure would read as "not calculated": the job
     // calculates those days in full (a mark of its own), so no figure of the week is left without them (P11-B97)
@@ -445,7 +445,9 @@ export class WeekClosureService implements OnModuleInit {
     pairs: { userIds: string[]; days: IsoDay[] },
   ): Promise<{ days: number; periods: number }> {
     const to = dateToDay(period.endDate);
-    await this.facts.writeSources(tx, await this.facts.context(tx, tenantId, today), pairs);
+    // the carried count of the closed copy is read here again: as one whole, like step 2 (P11-B112)
+    const from = dateToDay(period.startDate);
+    await this.facts.writeSourcesSteady(tx, await this.facts.context(tx, tenantId, today), pairs, from, to);
     const path = pathOn;
     const day = FROZEN_DAY.filter((k) => k !== 'carry_forward_count');
     const days = await tx.$executeRaw`
@@ -686,11 +688,14 @@ export class WeekClosureService implements OnModuleInit {
     // the rollback removes the temporary tables anyway
     if (people.length) {
       const c = await this.facts.context(tx, tenantId, today);
-      // in slices, person by person (P11-B112): no person of the answer is read in two states
-      await this.facts.writeSources(tx, c, {
-        userIds: people.flatMap((u) => days.map(() => u)),
-        days: people.flatMap(() => days),
-      });
+      // in slices and as one whole, as the closure (P11-B112)
+      await this.facts.writeSourcesSteady(
+        tx,
+        c,
+        { userIds: people.flatMap((u) => days.map(() => u)), days: people.flatMap(() => days) },
+        from,
+        to,
+      );
       const last = to < today ? to : today;
       await this.periodFacts.blockInto(
         tx,
