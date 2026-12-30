@@ -474,6 +474,30 @@ describeDb('Phase 11 B5 — dashboards', () => {
   describe('cards about work', () => {
     const now = new Date(FIX.now);
     const minutes = (n: number) => new Date(now.getTime() + n * 60_000);
+    /** Planned work of today: the item of a plan in force and its visit (planned is counted from the plan, P11-C78). */
+    const planned = async (userId: string, customerId: string, state: string, status: string, more: object = {}) => {
+      const { tenantId } = o;
+      const {
+        periodId,
+        status: live,
+        workflowVersion,
+      } = await h.owner.plan.findUniqueOrThrow({
+        where: { id: o.f.plans.A! },
+      });
+      const own = { tenantId, periodId, kind: 'WEEK', ownerUserId: userId };
+      const plan =
+        (await h.owner.plan.findFirst({ where: own })) ??
+        (await h.owner.plan.create({ data: { ...own, status: live, workflowVersion } }));
+      const [id, itemId, date] = [randomUUID(), randomUUID(), D(FIX.today)];
+      const work = { tenantId, userId, customerId };
+      const visit = await h.owner.visit.create({
+        data: { id, ...work, plannedDate: date, status, planItemId: itemId, ...more },
+      });
+      await h.owner.planItem.create({
+        data: { id: itemId, ...work, planId: plan.id, itemType: 'VISIT', date, state, visitId: id },
+      });
+      return visit;
+    };
 
     beforeAll(async () => {
       const { owner } = h;
@@ -490,11 +514,11 @@ describeDb('Phase 11 B5 — dashboards', () => {
         owner.visit.create({
           data: { id: randomUUID(), tenantId, userId, customerId, plannedDate: today, status, ...more },
         });
-      await visit(Tina, cTina, 'COMPLETED');
+      await planned(Tina, cTina, 'EXECUTED', 'COMPLETED');
       await visit(Tina, cTina, 'COMPLETED', { source: 'UNPLANNED', flags: ['OUTSIDE_RADIUS'] });
-      await visit(Tina, cTina, 'IN_PROGRESS');
-      await visit(Uma, cTina, 'CANCELLED', { missedReason: 'OTHER' });
-      await visit(Uma, cOmar, 'PLANNED');
+      await planned(Tina, cTina, 'PLANNED', 'IN_PROGRESS');
+      await planned(Uma, cTina, 'MISSED', 'CANCELLED', { missedReason: 'OTHER' });
+      await planned(Uma, cOmar, 'PLANNED', 'PLANNED');
       await visit(Omar, cOmar, 'COMPLETED', { flags: ['OUTSIDE_RADIUS'] });
       const exception = (userId: string, kind: string, date: string, more: object = {}) =>
         owner.exceptionEvent.create({ data: { tenantId, userId, kind, date: D(date), source: 'JOB', ...more } });
@@ -620,8 +644,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
     });
 
     it('my day is about me alone', async () => {
-      const visit = { tenantId: o.tenantId, userId: id.worker!, customerId: customer['Cust Tina']!, status: 'PLANNED' };
-      const mine = await h.owner.visit.create({ data: { id: randomUUID(), plannedDate: D(FIX.today), ...visit } });
+      const mine = await planned(id.worker!, customer['Cust Tina']!, 'PLANNED', 'PLANNED');
       expect(await of('worker', 'EMPLOYEE', 'my_visits')).toMatchObject({ planned: 1, done: 0 });
       expect(await of('worker', 'EMPLOYEE', 'my_beat_today')).toMatchObject({
         next: { visitId: mine.id, customerName: 'Cust Tina' },
