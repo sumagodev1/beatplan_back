@@ -84753,6 +84753,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84797,6 +84813,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84838,6 +84870,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -84881,6 +84929,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84923,6 +84987,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84964,6 +85044,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85008,6 +85104,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85051,6 +85163,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85092,6 +85220,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85135,6 +85279,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85176,6 +85336,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85219,6 +85395,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85261,6 +85453,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85302,6 +85510,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85346,6 +85570,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85387,6 +85627,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85430,6 +85686,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85471,6 +85743,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -85514,6 +85802,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85555,6 +85859,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -88183,6 +88503,15 @@
           "purposeCode": {
             "nullable": true,
             "type": "string"
+          },
+          "statusCategory": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "IN_PROGRESS",
+              "DONE",
+              "CANCELLED"
+            ]
           },
           "source": {
             "type": "string"
@@ -96052,6 +96381,9 @@
               "UNPLANNED"
             ]
           },
+          "moved": {
+            "type": "boolean"
+          },
           "checkInAt": {
             "nullable": true,
             "type": "string"
@@ -96139,6 +96471,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",
@@ -96252,6 +96585,11 @@
             "maximum": 9007199254740991
           },
           "unplanned": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "rejected": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
@@ -96371,6 +96709,7 @@
           "missed",
           "pending",
           "unplanned",
+          "rejected",
           "productive",
           "outOfRadius",
           "evidenceMissing",
@@ -96576,6 +96915,9 @@
               "PLANNED",
               "UNPLANNED"
             ]
+          },
+          "moved": {
+            "type": "boolean"
           },
           "checkInAt": {
             "nullable": true,
@@ -96894,6 +97236,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",

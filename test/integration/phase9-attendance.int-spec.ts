@@ -14,6 +14,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { planVisits } from '../support/planned.js';
 
 const api = '/api/v1';
 type Res = {
@@ -64,6 +65,7 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     adminB = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);
+    await planVisits(h, A.tenantId, A.userId, A.today);
   });
   afterAll(async () => h?.close());
 
