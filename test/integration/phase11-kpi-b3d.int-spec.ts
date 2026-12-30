@@ -63,10 +63,11 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     ['ensure_location_partitions', 'location_samples_p', 24],
   ])('two sessions that create the same new partitions at once both succeed (%s)', async (fn, prefix) => {
     // months ahead that no step has created: 12 sessions of the API role at the same moment. The facts' function takes
-    // at most 12 months ahead (B3c audit S5); the B3c spec uses +8..+10, this one +4..+6
+    // at most 12 months ahead (B3c audit S5); the B3c spec uses +8..+10, this one +5..+7 (the partitions step of a job
+    // run for a day up to two days ahead — phase11-b3d-security — creates up to +4 at the turn of a month)
     const ahead = new Date();
     ahead.setUTCDate(1);
-    ahead.setUTCMonth(ahead.getUTCMonth() + 4);
+    ahead.setUTCMonth(ahead.getUTCMonth() + 5);
     const from = fn === 'ensure_location_partitions' ? '2032-03-01' : ahead.toISOString().slice(0, 10);
     const clients = await Promise.all(
       Array.from({ length: 12 }, async () => {
@@ -235,13 +236,14 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     const [st] = await h.owner.$queryRaw<{ n: number }[]>`
       SELECT backfill_set_aside AS n FROM kpi_fact_state WHERE tenant_id = ${T}::uuid`;
     expect(st!.n).toBe(1);
-    // set aside as a failed mark (given back to the marks step by the next rollover); every other person-day written
+    // set aside as a failed mark (given back to the marks step by the next rollover, after the fresh marks: a range mark
+    // — B3d code review M1); every other person-day written
     const marks = await h.owner.kpiDirtyMark.findMany({
       where: { tenantId: T },
       select: { userId: true, date: true, reason: true },
     });
     expect(marks.map((m) => [m.userId, m.date.toISOString().slice(0, 10), m.reason])).toEqual([
-      [bad.user, bad.day, 'failed:backfill'],
+      [bad.user, bad.day, 'failed:range:backfill'],
     ]);
     const want = await h.owner.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM users u CROSS JOIN generate_series(${first}::date, ${addDays(today, -2)}::date, INTERVAL '1 day') d
@@ -879,7 +881,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       await app(A.tenantId, `SELECT kpi_purge_daily_facts($1::date, 100)`, [monthsBefore(today, 12)]),
     ).toMatchObject({
       ok: false,
-      error: expect.stringMatching(/kept at least 13 months/),
+      // B3d security review L3: the organization's own period (here the field's default), never below the minimum
+      error: expect.stringMatching(/kept at least 25 months/),
     });
     expect(await app(null, `SELECT kpi_purge_daily_facts($1::date, 100)`, [old])).toMatchObject({
       ok: false,

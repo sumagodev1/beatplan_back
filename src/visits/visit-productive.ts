@@ -64,6 +64,10 @@ export async function recheckProductive(
   o: { bump: boolean },
 ): Promise<string[]> {
   if (!visitIds.length) return [];
+  // B3d code review S1: the visits under a row lock first, in id order (no deadlock between two callers), so a completion
+  // that runs at the same moment is either seen whole or reads this task change itself; completed_at and the tasks are
+  // read afterwards, in statements of their own (READ COMMITTED: each sees what committed before it began)
+  await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ANY(${visitIds}::uuid[]) ORDER BY id FOR UPDATE`;
   const visits = await tx.$queryRaw<VisitInput[]>`
     SELECT v.id::text, v.user_id::text, v.outcome, v.form_submission_id IS NOT NULL AS form, v.productive,
            v.productive_base AS base, v.productive_rule AS rule

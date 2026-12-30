@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, addMonths, type IsoDay } from '../../common/dates.js';
+import { addDays, addMonths, daysBetween, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
@@ -31,6 +31,11 @@ export const RETENTION = {
    * (B4a reader, P11-B73): until then a deleted month would only be gone from every report. Part 1 runs.
    */
   deletes: false,
+  /**
+   * B3d security review S2: nights the step waits for node sums it cannot make yet (backfill not done, a person-day set
+   * aside); then the deletion period wins and the month is deleted without node sums (logged, `nodeMonthsSkipped`)
+   */
+  waitDays: 7,
 } as const;
 
 const POLICY_PATH = 'insights.factsRetentionMonths';
@@ -116,13 +121,21 @@ export class FactsRetention implements OnModuleInit {
     const over = () => performance.now() - started > this.limits.budgetMs;
     const plan = await inTx(async (tx) => {
       const [s] = await tx.$queryRaw<
-        { day: string | null; months: string | null; first: string | null; filled: string | null; done: boolean }[]
+        {
+          day: string | null;
+          months: string | null;
+          first: string | null;
+          filled: string | null;
+          done: boolean;
+          since: string | null;
+        }[]
       >`
         INSERT INTO kpi_fact_state (tenant_id) VALUES (${tenantId}::uuid)
         ON CONFLICT (tenant_id) DO UPDATE SET updated_at = kpi_fact_state.updated_at
         RETURNING retention_day::text AS day, node_months_through::text AS months,
                   (SELECT min(f.date)::text FROM kpi_daily_facts f WHERE f.edition = 'LIVE') AS first,
-                  backfill_from::text AS filled, backfill_done_at IS NOT NULL AS done`;
+                  backfill_from::text AS filled, backfill_done_at IS NOT NULL AS done,
+                  retention_waiting_since::text AS since`;
       if (s?.day && s.day >= today) return null;
       const gpsCut = retentionCuts(today, await this.tracking.orgPolicy(tx, tenantId)).summaryFrom;
       const { effective, field } = await this.policy.orgEffectiveIn(tx, tenantId);
@@ -133,14 +146,22 @@ export class FactsRetention implements OnModuleInit {
       const dropBefore = def?.maxValue ? monthOf(monthsBefore(today, def.maxValue)) : null;
       // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
       const filled = s?.done ? null : (s?.filled ?? MAX_DAY);
-      return { gpsCut, factsCut, dropBefore, months: s?.months ?? null, first: s?.first ?? null, filled };
+      return {
+        gpsCut,
+        factsCut,
+        dropBefore,
+        months: s?.months ?? null,
+        first: s?.first ?? null,
+        filled,
+        since: s?.since ?? null,
+      };
     });
     if (!plan) return {};
     const out: Record<string, number> = {};
     const add = (k: string, n: number) => {
       if (n) out[k] = (out[k] ?? 0) + n;
     };
-    let complete = await this.nodeMonths(inTx, tenantId, plan.gpsCut, plan.months, plan.first, plan.filled, over, add);
+    let complete = await this.nodeMonths(inTx, tenantId, today, plan, over, add);
     // deletion switched off (RETENTION.deletes): the night stays open, so the first night with it on does every part
     if (!this.limits.deletes) {
       if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
@@ -171,37 +192,68 @@ export class FactsRetention implements OnModuleInit {
    * Part 1: every month from the one after `node_months_through` (or the first stored month) whose first day is before
    * the GPS cut — the night the cut enters a month, the month is still whole. One month per transaction; a month
    * already written is kept. `filled`: the backfill has filled every day from here on (null = all of them); a month
-   * before it waits (B3d review: its sums would miss the days still to come), and so does the rest of the night — no GPS
-   * figure is emptied before its month's node sums exist.
+   * before it waits (B3d review: its sums would miss the days still to come), and so does a month with a person-day
+   * set aside (B3d code review) — and the rest of the night: no GPS figure is emptied before its month's node sums
+   * exist. B3d security review S2: the deletion period wins — after {@link RETENTION.waitDays} nights of waiting the
+   * month is passed without node sums (logged, `nodeMonthsSkipped`), and its GPS figures go as promised.
    */
   private async nodeMonths(
     inTx: StepTx,
     tenantId: string,
-    gpsCut: IsoDay,
-    through: IsoDay | null,
-    first: IsoDay | null,
-    filled: IsoDay | null,
+    today: IsoDay,
+    p: { gpsCut: IsoDay; months: IsoDay | null; first: IsoDay | null; filled: IsoDay | null; since: IsoDay | null },
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
+    const { gpsCut, months: through, first, filled } = p;
     if (!first && !through) return true;
+    let since = p.since;
     for (let m = through ? nextMonth(through) : monthOf(first!); m < gpsCut; m = nextMonth(m)) {
-      if (filled && filled > m) {
+      const last = addDays(nextMonth(m), -1);
+      const aside =
+        !filled || filled <= m
+          ? await inTx(async (tx) => {
+              const [x] = await tx.$queryRaw<{ n: number }[]>`
+                SELECT count(*)::int AS n FROM kpi_set_aside_days
+                 WHERE tenant_id = ${tenantId}::uuid AND date BETWEEN ${m}::date AND ${last}::date`;
+              return x?.n ?? 0;
+            })
+          : 0;
+      const waiting = (filled && filled > m) || aside > 0;
+      if (waiting && !(since && daysBetween(since, today) >= RETENTION.waitDays)) {
+        if (!since) {
+          since = today;
+          await inTx(
+            (tx) => tx.$executeRaw`
+              UPDATE kpi_fact_state SET retention_waiting_since = ${today}::date, updated_at = now()
+               WHERE tenant_id = ${tenantId}::uuid`,
+          );
+        }
         add('nodeMonthsWaiting', 1);
-        logger.info({ tenantId, month: m, filledFrom: filled }, 'insights.facts retention waits for the backfill');
+        logger.info(
+          { tenantId, month: m, filledFrom: filled, setAside: aside, since },
+          'insights.facts retention waits for the backfill',
+        );
         return false;
       }
-      const last = addDays(nextMonth(m), -1);
+      if (waiting)
+        logger.warn(
+          { tenantId, month: m, filledFrom: filled, setAside: aside, since },
+          'insights.facts retention: the node sums of the month cannot be made, its GPS figures are deleted without them',
+        );
       add(
-        'nodeMonths',
+        waiting ? 'nodeMonthsSkipped' : 'nodeMonths',
         await inTx(async (tx) => {
-          const n = await this.writeNodeMonths(tx, tenantId, m, last);
+          const n = waiting ? 1 : await this.writeNodeMonths(tx, tenantId, m, last);
           await tx.$executeRaw`
-            UPDATE kpi_fact_state SET node_months_through = ${m}::date, updated_at = now()
+            UPDATE kpi_fact_state
+               SET node_months_through = ${m}::date, retention_waiting_since = ${waiting ? since : null}::date,
+                   updated_at = now()
              WHERE tenant_id = ${tenantId}::uuid`;
           return n;
         }),
       );
+      if (!waiting) since = null;
       if (over()) return false;
     }
     return true;
