@@ -66,7 +66,7 @@ describe('stored part of refused work (P11-C49)', () => {
         form: { formKey: 'visit', formVersion: 1, values: { qty: 4 } },
         customData: { qty: 1 },
       },
-      notStored: ['checkOutLat', 'signatureFileId', 'customData.other'],
+      notStored: ['*', 'signatureFileId', 'customData.*'],
     });
     // an edit knows no positions, no files, no form
     expect(keptPayload('UPDATE', { notes: 'n', lat: 1, photoFileIds: [ID] }, { form: null, custom: [] })).toEqual({
@@ -77,10 +77,10 @@ describe('stored part of refused work (P11-C49)', () => {
     expect(
       keptPayload(
         'ACTION',
-        { form: { formKey: 'v', formVersion: 2, values: { remark: 'IMPORTANT' } } },
+        { form: { formKey: 'v', formVersion: 2, values: { 'Mr Rao 98220': 'IMPORTANT', remark: 'x' } } },
         { form: null, custom: [] },
       ).notStored,
-    ).toEqual(['form.remark', 'form']);
+    ).toEqual(['form.*', 'form']);
   });
 
   it('text, ids and versions the database takes', () => {

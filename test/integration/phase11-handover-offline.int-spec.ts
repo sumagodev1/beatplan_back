@@ -1120,7 +1120,7 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
       const form = { formKey: 'visit', formVersion: 77, values: { remark: 'IMPORTANT' } };
       await push(first, [act(w.visitId, 'complete', w.v, 40, { notes: 'n', form, customData: { gone: 'OLD' } })]);
       const [k] = await conflicts(w.visitId);
-      expect(k!.notStored).toEqual(['form.remark', 'form', 'customData.gone']);
+      expect(k!.notStored).toEqual(['form.*', 'form', 'customData.*']);
       const read = async (s: { headers: Record<string, string> }, path: string) =>
         (await h.http().get(`${api}${path}`).set(s.headers).expect(200)).body.data.find(
           (x: { id: string }) => x.id === k!.id,

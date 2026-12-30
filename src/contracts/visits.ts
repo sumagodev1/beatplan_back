@@ -258,7 +258,7 @@ export const VisitHandoverConflict = z
     receivedAt: z.string(),
     payload: z.record(z.string(), z.unknown()).nullable(),
     payloadHidden: z.boolean(),
-    /** names of what was sent and could not be stored (unknown form version, own field that is gone): no values */
+    /** names of what was sent and could not be stored: no values; `*` = a name we do not know (form version or own field that is gone) */
     notStored: z.array(z.string()),
     /** the positions in `payload` and in the data of `files` were removed (gps.rawRetentionDays) */
     positionsRemoved: z.boolean(),

@@ -10,7 +10,7 @@ import {
 export type KeptField = { key: string; type: string; maxFiles?: number; maxRows?: number; fields?: KeptField[] };
 export type KeptPayload = {
   payload: Record<string, unknown>;
-  /** names of what was sent and not stored (unknown or unreadable) */
+  /** names of what was sent and not stored; a name we do not know is only counted as `*` (it could say anything) */
   notStored: string[];
 };
 
@@ -21,6 +21,8 @@ const MAX_TEXT = 10_000;
 const MAX_SIGNATURE = 200_000;
 const MAX_ROWS = 200;
 const MAX_NAMES = 50;
+/** Names a visit operation can have by its contract, whichever operation it is */
+const KNOWN = new Set([...Object.keys(VisitActionPayload.shape), ...Object.keys(VisitUpdatePayload.shape)]);
 /** int4: a larger number is no form version */
 const MAX_VERSION = 2_147_483_647;
 
@@ -76,10 +78,16 @@ export function keptAnswers(fields: readonly KeptField[], raw: unknown): Record<
 }
 
 /** Names of the answers that `keptAnswers` left out, below `path`: names only, never what was answered. */
-export function leftOut(path: string, raw: unknown, kept: Record<string, unknown>): string[] {
+export function leftOut(
+  path: string,
+  raw: unknown,
+  kept: Record<string, unknown>,
+  fields: readonly KeptField[],
+): string[] {
+  const known = new Set(fields.map((f) => f.key));
   return Object.entries(obj(raw))
     .filter(([k, v]) => v !== null && v !== undefined && v !== '' && !Object.hasOwn(kept, k))
-    .map(([k]) => `${path}.${k}`);
+    .map(([k]) => `${path}.${known.has(k) ? k : '*'}`);
 }
 
 /** Strings inside a value of a known field, storable; what is nested deeper than any known field is left out. */
@@ -115,7 +123,7 @@ export function keptPayload(
     else if (key === 'signatureFileId') kept = fileIds(value, 1)[0];
     else if (key === 'customData') {
       const own = keptAnswers(schemas.custom, value);
-      notStored.push(...leftOut(key, value, own));
+      notStored.push(...leftOut(key, value, own, schemas.custom));
       kept = own;
     } else if (key === 'form') {
       const f = obj(value);
@@ -123,7 +131,7 @@ export function keptPayload(
       const known = typeof f.formKey === 'string' && version !== null && schemas.form;
       const values = known ? keptAnswers(known, f.values) : {};
       if (known) kept = { formKey: storable(f.formKey as string), formVersion: version, values };
-      notStored.push(...leftOut(key, f.values, values));
+      notStored.push(...leftOut(key, f.values, values, schemas.form ?? []));
     } else {
       const v = readable(value);
       const parsed = field.safeParse(v);
@@ -133,8 +141,8 @@ export function keptPayload(
         kept = [2000, 500, 64].map((n) => v.slice(0, n)).find((x) => field.safeParse(x).success);
       else if (Array.isArray(v)) kept = v.filter((x) => field.safeParse([x]).success).slice(0, 20);
     }
-    if (kept === undefined) notStored.push(key);
+    if (kept === undefined) notStored.push(KNOWN.has(key) ? key : '*');
     else payload[key] = kept;
   }
-  return { payload, notStored: notStored.slice(0, MAX_NAMES).map((n) => storable(n).slice(0, 128)) };
+  return { payload, notStored: [...new Set(notStored)].slice(0, MAX_NAMES).map((n) => storable(n).slice(0, 128)) };
 }
