@@ -64,47 +64,66 @@ export class KpiBreakdownService {
     modules: ReadonlySet<string>,
     input: Input,
   ): Promise<Answer> {
-    const f = this.figures;
     this.combination(input);
-    const make = async (tx: Tx, c: FigureContext) => {
-      const p = await f.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
-      const { kind } = p.subject.subject;
-      if (kind === 'USER' && input.by !== 'DAY') refuse('by');
-      if (kind !== 'ORG' && input.tree) refuse('tree');
-      return p;
+    return this.figures.answer(
+      auth,
+      authz,
+      modules,
+      (tx, c) => this.make(tx, c, input),
+      (tx, plan) => this.work(tx, plan, input),
+    );
+  }
+
+  /**
+   * The same answer inside a transaction and context that the caller already has (the standard reports RPT-14, 16 and
+   * 17, §4.2c: their rows ARE this breakdown). The caller is a figure answer itself, so the facts are refreshed and the
+   * state is that of its transaction.
+   */
+  async inside(tx: Tx, c: FigureContext, input: Input): Promise<Answer> {
+    this.combination(input);
+    return this.work(tx, await this.make(tx, c, input), input);
+  }
+
+  private async make(tx: Tx, c: FigureContext, input: Input): Promise<FigurePlan> {
+    const p = await this.figures.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
+    const { kind } = p.subject.subject;
+    if (kind === 'USER' && input.by !== 'DAY') refuse('by');
+    if (kind !== 'ORG' && input.tree) refuse('tree');
+    return p;
+  }
+
+  private async work(tx: Tx, plan: FigurePlan, input: Input): Promise<Answer> {
+    const f = this.figures;
+    const rows = await this.rows(tx, plan, input);
+    const e = await f.evaluate(tx, plan, rows.of, rows.first);
+    const ids = rows.list.map((r) => r.id);
+    const order = await this.order(plan, input, rows, (only) =>
+      f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
+    );
+    const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
+    const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
+    const totals = values.get(TOTAL)!;
+    await f.logLocation(tx, plan, e);
+    const hidden =
+      [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
+      (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
+    return {
+      ...(await f.head(tx, plan, e, totals)),
+      omitted: plan.omitted,
+      columns: plan.items.map((i, n) => ({
+        code: i.kpi.code,
+        label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
+        unit: totals[n]!.unit,
+        direction: i.version.direction,
+      })),
+      rows: page.map((r) => ({
+        key: r.key,
+        values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
+      })),
+      totals,
+      pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
+      ...(hidden ? { hiddenPeople: true as const } : {}),
     };
-    return f.answer(auth, authz, modules, make, async (tx, plan) => {
-      const rows = await this.rows(tx, plan, input);
-      const e = await f.evaluate(tx, plan, rows.of, rows.first);
-      const ids = rows.list.map((r) => r.id);
-      const order = await this.order(plan, input, rows, (only) =>
-        f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
-      );
-      const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
-      const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
-      const totals = values.get(TOTAL)!;
-      await f.logLocation(tx, plan, e);
-      const hidden =
-        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
-        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
-      return {
-        ...(await f.head(tx, plan, e, totals)),
-        omitted: plan.omitted,
-        columns: plan.items.map((i, n) => ({
-          code: i.kpi.code,
-          label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
-          unit: totals[n]!.unit,
-          direction: i.version.direction,
-        })),
-        rows: page.map((r) => ({
-          key: r.key,
-          values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
-        })),
-        totals,
-        pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
-        ...(hidden ? { hiddenPeople: true as const } : {}),
-      };
-    });
   }
 
   private combination(input: Input): void {
