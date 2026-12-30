@@ -144,10 +144,14 @@ export class ReportReader {
     const gap = this.gap(run, ds);
     if (!gap || !run.ready || !ds.missing) return gap;
     const s = ds.missing({ ...run, inside: (f) => this.placed(run, null, f) });
-    const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+    const [x] = await this.hashed(
+      tx,
+      ds,
+      () => tx.$queryRaw<{ some: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id
                       WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, run.c.today)}
-                        AND ${andAll(this.wanted(run, q))}) AS some`;
+                        AND ${andAll(this.wanted(run, q))}) AS some`,
+    );
     return x?.some ? gap : null;
   }
 
@@ -255,6 +259,26 @@ export class ReportReader {
   }
 
   /**
+   * For the statements of a dataset with `once`: they join several results that PostgreSQL makes on the way (visits,
+   * attendance, summaries of the period), and it can only guess their size. Without statistics (right after a large
+   * import) it guesses one row and joins them row by row, which never ends for thousands of people. Without nested loops
+   * it takes hash joins, which are as fast when the statistics are there. The setting holds for `ask` only: it is undone
+   * with the savepoint, also when `ask` fails or runs out of time.
+   */
+  async hashed<T>(tx: Tx, ds: ReportDataset, ask: () => Promise<T>): Promise<T> {
+    if (!ds.once) return ask();
+    await tx.$executeRaw`SAVEPOINT report_rows`;
+    try {
+      await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+      return await ask();
+    } finally {
+      // a rollback, not only a release: that would keep the setting. A lost connection has nothing left to undo
+      await tx.$executeRaw`ROLLBACK TO SAVEPOINT report_rows`.catch(() => undefined);
+      await tx.$executeRaw`RELEASE SAVEPOINT report_rows`.catch(() => undefined);
+    }
+  }
+
+  /**
    * Everything that an answer needs of the rows: totals, one page and the chart. For a dataset with `once` in one
    * statement: PostgreSQL makes the rows once, with all their columns, and reads them three times. Otherwise each of the
    * three makes only the columns that it needs, which is less work when the rows are cheap.
@@ -281,11 +305,15 @@ export class ReportReader {
     let list: Rows;
     if (ds.once) {
       // the first row of the answer is the head, the others are the page
-      const [first, ...rest] = await tx.$queryRaw<Rows>`
+      const [first, ...rest] = await this.hashed(
+        tx,
+        ds,
+        () => tx.$queryRaw<Rows>`
         WITH kept AS MATERIALIZED (SELECT x.*, row_number() OVER () AS "__i" FROM (${rows}) x)
         SELECT h.*, r.* FROM (SELECT TRUE AS "__head", ${totals}, ${points}, ${people}) h
           FULL JOIN (${this.pageSql(terms, this.numbered(terms, o), { limit: o.limit })}) r ON FALSE
-         ORDER BY h."__head", ${orderBy(terms)}`;
+         ORDER BY h."__head", ${orderBy(terms)}`,
+      );
       [head, list] = [first as Head, rest];
     } else {
       [head] = (await tx.$queryRaw<Head[]>`SELECT ${totals}`) as [Head];
@@ -435,10 +463,8 @@ export class ReportReader {
     o: { sort: Sort; limit: number; after: ReportCursor | null },
   ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
     const terms = this.order(run, o.sort);
-    const list = await tx.$queryRaw<Record<string, unknown>[]>`${this.pageSql(terms, Prisma.sql`(${rows})`, {
-      limit: o.limit + 1,
-      after: o.after,
-    })}`;
+    const sql = this.pageSql(terms, Prisma.sql`(${rows})`, { limit: o.limit + 1, after: o.after });
+    const list = await this.hashed(tx, ds, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     const shown = list.slice(0, o.limit);
     const last = list.length > o.limit ? shown[shown.length - 1]! : null;
     return {
@@ -542,9 +568,13 @@ export class ReportReader {
         const only = await this.few(tx, run, [who], limits);
         if (only?.length === 0) continue;
         const s = await ds.source({ ...run, only, inside: (f) => andAll(each.map((l) => this.placed(run, l, f))) }, tx);
-        const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+        const [x] = await this.hashed(
+          tx,
+          ds,
+          () => tx.$queryRaw<{ some: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id WHERE ${andAll(parts)} AND ${this.present(run, ds)}
-                            AND ${who}) AS some`;
+                            AND ${who}) AS some`,
+        );
         if (x?.some) why.add(k);
       }
     }

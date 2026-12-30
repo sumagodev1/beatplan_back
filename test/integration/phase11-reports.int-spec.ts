@@ -8,7 +8,7 @@ import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
 import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
 import { ReportsService } from '../../src/insights/reports/reports.service.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -695,6 +695,90 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
   });
 
   // ───────────────────────────── the frame for later modules ─────────────────────────────
+
+  describe('RPT-03 and RPT-05 without statistics, as right after a large import', () => {
+    const setting = async (tx: Tx) =>
+      (await tx.$queryRaw<{ v: string }[]>`SELECT current_setting('enable_nestloop') AS v`)[0]!.v;
+    const inTx = <T>(fn: (tx: Tx) => Promise<T>) => h.app.get(PrismaService).withTenant(org.tenantId, fn);
+
+    it('the setting holds for one statement: it is gone after an answer, an error and a timeout', async () => {
+      const reader = h.app.get(ReportReader);
+      const once = h.app.get(ReportDatasets).get('activity.days')!;
+      expect(once.once).toBe(true);
+      await inTx(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('statement_timeout', '300', true)`;
+        const after = async () => [
+          await setting(tx),
+          (await tx.$queryRaw<{ v: string }[]>`SELECT current_setting('statement_timeout') AS v`)[0]!.v,
+        ];
+        expect(await reader.hashed(tx, once, () => setting(tx))).toBe('off');
+        expect(await after()).toEqual(['on', '300ms']);
+        await expect(reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 / 0`)).rejects.toThrow(/division by zero/);
+        expect(await after()).toEqual(['on', '300ms']);
+        await expect(reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 FROM pg_sleep(3)`)).rejects.toThrow();
+        expect(await after()).toEqual(['on', '300ms']);
+        expect(await reader.hashed(tx, { ...once, once: undefined }, () => setting(tx))).toBe('on');
+      });
+      // and a transaction that ends in the error leaves nothing on its connection
+      await expect(inTx((tx) => reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 / 0`))).rejects.toThrow();
+      expect(await Promise.all(Array.from({ length: 12 }, () => inTx(setting)))).toEqual(Array(12).fill('on'));
+    });
+
+    it('two results made on the way are never joined row by row', async () => {
+      type Plan = { 'Node Type': string; Plans?: Plan[]; 'Index Cond'?: string };
+      const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
+      /** Nested loops whose inner side is no lookup in an index: they read all of it once per row of the outer side */
+      const loops = (p: Plan) =>
+        nodes(p).filter((x) => x['Node Type'] === 'Nested Loop' && !nodes(x.Plans![1]!).some((y) => y['Index Cond']));
+      const tables = [
+        'visits',
+        'attendance_days',
+        'location_daily_summaries',
+        'visit_participants',
+        'form_submissions',
+      ];
+      await h.owner.$executeRaw`DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class
+        WHERE relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
+      await h.owner.$executeRaw`UPDATE pg_class SET reltuples = -1, relpages = 0
+        WHERE relkind = 'r' AND (relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
+      const seen: { now: number; before: number }[] = [];
+      const reader = h.app.get(ReportReader);
+      const read = reader.read.bind(reader);
+      const spy = vi.spyOn(reader, 'read').mockImplementation((tx, ...rest) => {
+        const plan = async (sql: Prisma.Sql) => {
+          const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
+          return loops(x!['QUERY PLAN'][0]!.Plan).length;
+        };
+        const watched = new Proxy(tx, {
+          get(target, key) {
+            const v: unknown = Reflect.get(target, key);
+            if (key !== '$queryRaw') return typeof v === 'function' ? (v.bind(target) as unknown) : v;
+            return async (text: TemplateStringsArray, ...values: unknown[]) => {
+              const sql = Prisma.sql(text, ...values);
+              const now = await plan(sql);
+              await target.$executeRaw`SET LOCAL enable_nestloop = on`;
+              seen.push({ now, before: await plan(sql) });
+              await target.$executeRaw`SET LOCAL enable_nestloop = off`;
+              return target.$queryRaw(text, ...values);
+            };
+          },
+        });
+        return read(watched, ...rest) as never;
+      });
+      try {
+        for (const code of ['RPT-03', 'RPT-05']) {
+          expect((await run(code, { filters: { period: BOTH } })).rows.length).toBeGreaterThan(0);
+          const { now, before } = seen.pop()!;
+          expect(now, code).toBe(0);
+          // without the setting it would be planned that way
+          expect(before, code).toBeGreaterThan(0);
+        }
+      } finally {
+        spy.mockRestore();
+        await h.owner.$executeRaw`ANALYZE`;
+      }
+    });
+  });
 
   /** What the export of B7b does: prepare, then rows by batch, in the state and rights of one request. */
   const file = async (who: string, code: string, input: object, limit: number) => {
