@@ -349,7 +349,16 @@ export class PlatformReportsService {
           orderBy: { endDate: 'asc' },
           take: 100,
         }),
-        tx.tenantSubscription.count({ where: { ...inTenants, paymentStatus: 'OVERDUE' } }),
+        // organizations, not subscription rows: an expired or replaced subscription that stayed OVERDUE is history, and a
+        // plan change must not count one organization twice (B10). The subscription of an organization is the one RPT-20
+        // shows: the current one, else the latest.
+        tx.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM (
+            SELECT DISTINCT ON (s.tenant_id) s.payment_status
+              FROM tenant_subscriptions s
+             WHERE ${ids ? Prisma.sql`s.tenant_id = ANY(${ids}::uuid[])` : Prisma.sql`TRUE`}
+             ORDER BY s.tenant_id, (s.status IN ('TRIAL', 'ACTIVE')) DESC, s.start_date DESC, s.created_at DESC
+          ) x WHERE x.payment_status = 'OVERDUE'`.then((r) => r[0]?.n ?? 0),
         this.latestUsage(tx, today, ids, { notBefore: addDays(today, -USAGE_STALE_DAYS), skipArchived: true }),
         tx.appVersion.findMany({ select: { platform: true, minimumSupportedBuild: true, blockedBuilds: true } }),
         tx.tenant.findMany({ where: { ...(ids ? { id: { in: ids } } : {}), status: { not: 'ARCHIVED' } } }),
