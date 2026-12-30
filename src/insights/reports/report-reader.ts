@@ -384,19 +384,30 @@ export class ReportReader {
   /**
    * Does the node of the run hold other work of its closed week than when the week was closed (P11-C86)? Asked for
    * rows with frozen and live values together: a row lies where the corrected structure has it, with all its values.
+   * Only work within the depth that the caller sees counts: a correction further down must not show (P11-C91, P11-K70).
    */
   async structureChanged(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<boolean> {
     if (run.edition !== 'CLOSED' || ds.keptPaths || !(run.filters.nodeId || run.filters.territoryNodeId)) return false;
     if (!run.columns.some((c) => ds.frozen?.includes(c.key))) return false;
+    // an opening for the caller alone has no node whose people could have changed (as `hiddenPeople`)
+    const open = run.open.filter((v) => v.grants.every((g) => g.scope === 'ORG' || isSubtree(g.scope)));
+    if (!open.length) return false;
+    const mine = (at: FactPlace) =>
+      Prisma.sql`(${Prisma.join(
+        open.map((v) =>
+          andAll(v.grants.map((g) => this.placed(run, g.scope === 'ORG' ? null : this.limit(run, g), at))),
+        ),
+        ' OR ',
+      )})`;
     const f = { user: Prisma.sql`f.user_id`, day: Prisma.sql`f.day` };
-    const kept = this.placed(run, null, {
+    const kept = mine({
       ...f,
       org: Prisma.sql`f.org_node_id`,
       territory: Prisma.sql`f.territory_node_id`,
       paths: { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` },
     });
     // the place of a row, as `within` asks it
-    const now = this.placed(run, null, {
+    const now = mine({
       ...f,
       org: placeOn('f', REPORTING_TREE),
       territory: placeOn('f', TERRITORY_TREE),

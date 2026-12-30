@@ -67,12 +67,17 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
   const liveOnly = (items: Value[]) => Object.fromEntries(Object.entries(shown(items)).filter(([c]) => !frozen.has(c)));
   const one = (items: Value[], code: string) => items.find((x) => x.code === code)!;
   /** Does the report say that the structure was corrected after the closure (P11-C86)? */
-  const corrected = async (node: string | null, code = 'RPT-05', period: object = { periodId: f.periods.week }) => {
+  const corrected = async (
+    node: string | null,
+    code = 'RPT-05',
+    period: object = { periodId: f.periods.week },
+    as = admin,
+  ) => {
     const r = await h
       .http()
       .post(`/api/v1/reports/${code}/run`)
-      .set(admin)
-      .send({ filters: { period, ...(node ? { nodeId: f.nodes[node as 'root'] } : {}) } });
+      .set(as)
+      .send({ filters: { period, ...(node ? { nodeId: f.nodes[node as 'root'] ?? node } : {}) } });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     return r.body.data.structureChangedSinceClosure as true | undefined;
   };
@@ -97,6 +102,13 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
       totals: line(totals),
       changed: totals.changedSinceClosure === true,
     };
+  };
+  /** The fields of forms of a closed day, all 0: a closed row without them says "not known" for the whole node (§2.2) */
+  const noFields = async () => {
+    const { dyn } = await h.owner.kpiDailyFact.findFirstOrThrow({
+      where: { tenantId: f.tenantId, userId: f.users.A, edition: 'CLOSED' },
+    });
+    return Object.fromEntries(Object.keys(dyn as object).map((k) => [k, 0]));
   };
   /** `node` below `parent` from `from` on, as a back-dated restructure writes it (§2.8, restructure.service). */
   const below = (node: string, parent: string, from: string) =>
@@ -499,6 +511,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
         orgNodeId: f.nodes.south,
         orgPath: [f.nodes.root, f.nodes.north, f.nodes.south],
         completedVisits: 5,
+        dyn: await noFields(),
       },
     });
     const after = await askRoot(root1);
@@ -547,6 +560,7 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
         orgNodeId: ghost.id,
         orgPath: [f.nodes.root, f.nodes.north, ghost.id],
         completedVisits: 2,
+        dyn: await noFields(),
       },
     });
     const ever = await h.owner.$queryRaw<{ n: number }[]>`
@@ -626,4 +640,83 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     expect(await report('south')).toMatchObject({ rows: before.rows, totals: before.totals });
     expect(closedOnly(await values('south'))).toEqual(closedBefore);
   }, 180_000);
+
+  it('a correction below the depth of the caller is not hinted at (P11-C91, P11-K70)', async () => {
+    const { tenantId } = f;
+    const o = h.owner;
+    const treeKey = 'ORG_REPORTING';
+    const { levelId } = await o.hierarchyNode.findUniqueOrThrow({ where: { id: f.nodes.south } });
+    const since = new Date('2026-11-01T00:00:00Z');
+    /** A node below these, the nearest first, since before the week */
+    const node = async (code: string, above: string[]) => {
+      const data = { tenantId, treeKey, levelId, parentId: above[0]!, code, name: code, createdAt: since };
+      const { id } = await o.hierarchyNode.create({ data });
+      const rows = [id, ...above].map((ancestorId, depth) => ({
+        tenantId,
+        treeKey,
+        ancestorId,
+        descendantId: id,
+        depth,
+      }));
+      await o.hierarchyClosure.createMany({ data: rows });
+      await o.hierarchyClosureHistory.createMany({ data: rows.map((r) => ({ ...r, validFrom: since })) });
+      return id;
+    };
+    const { root } = f.nodes;
+    const [a, b] = [await node('DA', [root]), await node('DB', [root])];
+    const deep = await node('DD', [a, root]);
+    const { id: userId } = await o.user.create({
+      data: {
+        tenantId,
+        employeeCode: 'KFX-DEEP2',
+        name: 'Deep two',
+        mobile: '9100000995',
+        status: 'ACTIVE',
+        createdAt: new Date('2026-01-01T06:00:00Z'),
+      },
+    });
+    await o.nodeUserAssignment.create({
+      data: { tenantId, treeKey, nodeId: deep, userId, isPrimary: true, effectiveFrom: since },
+    });
+    await o.kpiDailyFact.create({
+      data: {
+        tenantId,
+        userId,
+        date: new Date(`${FIX.from}T00:00:00Z`),
+        edition: 'CLOSED',
+        orgNodeId: deep,
+        orgPath: [root, a, deep],
+        plannedVisits: 1,
+        dyn: await noFields(),
+      },
+    });
+    await addFixViewer(h, f, {
+      name: 'Root reports 1',
+      mobile: '9100000996',
+      places: [['ORG_REPORTING', root]],
+      grants: [
+        {
+          scope: 'REPORTING_SUBTREE',
+          keys: [...new Set([...FIX_MANAGER_KEYS, 'portal.org.access', 'report.standard.view', 'visit.record.view'])],
+          depth: 1,
+        },
+      ],
+    });
+    const lead = (await webLogin(h, f.T.code, '9100000996', DEMO_PASSWORD)).headers;
+    const told = async (as: Record<string, string>) => [
+      await corrected(a, 'RPT-05', undefined, as),
+      await corrected(b, 'RPT-05', undefined, as),
+    ];
+    expect([await told(admin), await told(lead)]).toEqual([
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+    // DD hangs below DB from the first day on, as a back-dated restructure writes it
+    await o.hierarchyClosureHistory.updateMany({
+      where: { tenantId, treeKey, ancestorId: a, descendantId: deep },
+      data: { ancestorId: b },
+    });
+    expect(await told(admin)).toEqual([true, true]);
+    expect(await told(lead)).toEqual([undefined, undefined]);
+  }, 120_000);
 });
