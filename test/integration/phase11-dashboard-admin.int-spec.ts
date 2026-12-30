@@ -32,7 +32,7 @@ type Template = {
   maxWidgets: number;
 };
 type Refusal = { error: { code: string; details?: unknown } };
-const MIGRATION = 'prisma/migrations/20270220100000_phase11_dashboards/migration.sql';
+const MIGRATION = 'prisma/migrations/20270220200000_phase11_dashboards/migration.sql';
 const reason = 'test';
 
 type TestTenant = Awaited<ReturnType<typeof seedTestTenant>>;
