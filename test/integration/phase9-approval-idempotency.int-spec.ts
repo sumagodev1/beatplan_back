@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { addDays } from '../../src/common/dates.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
+import { leaveYearOf } from '../../src/leave/leave-rules.js';
 import { act } from '../support/approvals.js';
 import {
   createHarness,
@@ -157,7 +158,10 @@ describeDb('Phase 9 exit criterion 3 — approvals idempotent for every core ent
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgrId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, mobile: '9876543211' } })).id;
-    const year = Number(A.today.slice(0, 4));
+    // the days of the test stay in one leave year, whenever it runs (as in phase9-leave)
+    const yearStartMonth = ['12', '01'].includes(A.today.slice(5, 7)) ? 7 : 1;
+    await policy({ leave: { yearStartMonth } });
+    const year = leaveYearOf(A.today, yearStartMonth);
 
     // ── leave_request ×2 (one working day each; balance 4)
     await send(
@@ -168,7 +172,6 @@ describeDb('Phase 9 exit criterion 3 — approvals idempotent for every core ent
     let d = A.today;
     for (let i = 0; i < 2; i++) {
       d = nextWorking(d);
-      if (d.slice(0, 4) !== String(year)) throw new Error('year boundary: rerun tomorrow');
       const r = (
         await send(
           '/mobile/leave/requests',
