@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
 import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
 import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
-import { addFixViewer, FIX, FIX_MANAGER_KEYS } from '../fixtures/kpi-fix.js';
+import { addFixViewer, FIX, FIX_MANAGER_KEYS, grantFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -145,7 +145,8 @@ describeDb('Phase 11 B5 — dashboards', () => {
       customer[name] = c.id;
     }
     const sub = 'REPORTING_SUBTREE' as const;
-    const keys = [...FIX_MANAGER_KEYS, 'employee.record.view', 'plan.exception.view', PHONE];
+    const more = ['employee', 'exception', 'issue', 'device'].map((x) => `${x}.record.view`);
+    const keys = [...FIX_MANAGER_KEYS, ...more, 'gps.alert.view', PHONE];
     const places = (name: string): [string, string][] => [['ORG_REPORTING', o.n[name]!]];
     const viewers: Record<string, Parameters<typeof addFixViewer>[2]> = {
       manager: { name: 'Manager', mobile: '9000007801', places: places('Region'), grants: [{ scope: sub, keys }] },
@@ -452,6 +453,162 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(await seen()).toEqual([{ subjectUserId: o.p.Tina }]);
       expect((await ask('manager', w.id)).status).toBe(404);
       await h.owner.dashboardWidget.delete({ where: { id: w.id } });
+    });
+  });
+
+  /**
+   * Work of today, 11 January. In the region: Tina and Uma; Omar is outside, so none of his rows may count for the
+   * manager, and all of them for the head of the organization.
+   */
+  describe('cards about work', () => {
+    const now = new Date(FIX.now);
+    const minutes = (n: number) => new Date(now.getTime() + n * 60_000);
+
+    beforeAll(async () => {
+      const { owner } = h;
+      const { tenantId } = o;
+      const [Tina, Uma, Omar] = [o.p.Tina!, o.p.Uma!, o.p.Omar!];
+      const [cTina, cOmar] = [customer['Cust Tina']!, customer['Cust Omar']!];
+      for (const p of [Tina, Uma, Omar]) await grantFix(h, o.f, p, [{ scope: 'OWN', keys: ['att.record.mark'] }]);
+      const today = D(FIX.today);
+      const day = { tenantId, date: today, checkInAt: minutes(-30) };
+      await owner.attendanceDay.deleteMany({ where: { tenantId, date: today } });
+      await owner.attendanceDay.create({ data: { id: randomUUID(), userId: Tina, lateMinutes: 12, ...day } });
+      await owner.attendanceDay.create({ data: { id: randomUUID(), userId: Omar, lateMinutes: 0, ...day } });
+      const visit = (userId: string, customerId: string, status: string, more: object = {}) =>
+        owner.visit.create({
+          data: { id: randomUUID(), tenantId, userId, customerId, plannedDate: today, status, ...more },
+        });
+      await visit(Tina, cTina, 'COMPLETED');
+      await visit(Tina, cTina, 'COMPLETED', { source: 'UNPLANNED', flags: ['OUTSIDE_RADIUS'] });
+      await visit(Tina, cTina, 'IN_PROGRESS');
+      await visit(Uma, cTina, 'CANCELLED', { missedReason: 'OTHER' });
+      await visit(Uma, cOmar, 'PLANNED');
+      await visit(Omar, cOmar, 'COMPLETED', { flags: ['OUTSIDE_RADIUS'] });
+      const exception = (userId: string, kind: string, date: string, more: object = {}) =>
+        owner.exceptionEvent.create({ data: { tenantId, userId, kind, date: D(date), source: 'JOB', ...more } });
+      await exception(Uma, 'MISSED', FIX.today, { customerId: cTina, reasonCode: 'NO_SUCH_REASON' });
+      await exception(Uma, 'MISSED', '2027-01-08', { status: 'CLOSED' });
+      await exception(Tina, 'ABSENCE', '2027-01-08', { escalationLevel: 1 });
+      await exception(Omar, 'MISSED', FIX.today, { customerId: cOmar });
+      const task = (assigneeUserId: string, due: number, more: object = {}) =>
+        owner.task.create({
+          data: {
+            ...{ tenantId, batchId: randomUUID(), title: 'T', categoryCode: 'X', status: 'ASSIGNED' },
+            ...{ assigneeUserId, dueAt: minutes(due), ...more },
+          },
+        });
+      await task(Tina, -60);
+      await task(Tina, 60);
+      await task(Tina, 3 * 24 * 60);
+      await task(Uma, -60, { closedAt: now, status: 'COMPLETED' });
+      await task(Omar, -60);
+      const issue = (raisedByUserId: string, more: object = {}) =>
+        owner.issue.create({
+          data: { tenantId, title: 'I', status: 'OPEN', workflowVersion: 1, raisedByUserId, ...more },
+        });
+      await issue(Tina, { slaDueAt: minutes(-5) });
+      await issue(Uma);
+      await issue(Uma, { resolvedAt: now });
+      await issue(Omar);
+      const alert = (userId: string, endedAt: Date | null) =>
+        owner.trackingAlert.create({ data: { tenantId, userId, kind: 'NO_SIGNAL', startedAt: minutes(-90), endedAt } });
+      await alert(Uma, null);
+      await alert(Tina, now);
+      await alert(Omar, null);
+      const device = (userId: string, deviceKey: string, locationPermission: string, seen: number) =>
+        owner.device.create({
+          data: { tenantId, userId, deviceKey, platform: 'android', locationPermission, lastSeenAt: minutes(seen) },
+        });
+      await device(Uma, 'u1', 'denied', -10);
+      await device(Tina, 't-old', 'denied', -9_000);
+      await device(Tina, 't-new', 'granted', -10);
+      await device(Omar, 'o1', 'denied', -10);
+    });
+
+    const of = async (who: string, template: string, widget: string, body: object = {}) =>
+      (await data(who, (await stored(template, widget)).id, body)).data;
+
+    it('attendance: here, late, not here yet; people outside the scope or the filter do not count', async () => {
+      const r = await of('manager', 'MANAGER', 'attendance_today');
+      expect(r).toMatchObject({ people: 2, expected: 2, attended: 1, late: 1, notCheckedIn: 1, onLeave: 0, absent: 0 });
+      expect((r.list as { name: string; state: string }[]).map((x) => [x.name, x.state])).toEqual([
+        ['Uma', 'NOT_CHECKED_IN'],
+        ['Tina', 'ATTENDED'],
+      ]);
+      expect(await of('head', 'BUSINESS_HEAD', 'attendance_today')).toMatchObject({ people: 3, attended: 2 });
+      expect(await of('manager', 'MANAGER', 'attendance_today', { teamId: team.Alpha })).toMatchObject({ people: 1 });
+      expect(await of('leader', 'TEAM_LEADER', 'absent_today')).toMatchObject({ people: 1, attended: 1, list: [] });
+    });
+
+    it('visits of today by state, also of one customer', async () => {
+      expect(await of('manager', 'MANAGER', 'visits_today')).toMatchObject({
+        ...{ planned: 4, done: 2, inProgress: 1, missed: 1 },
+      });
+      const one = { customerId: customer['Cust Tina'] };
+      expect(await of('manager', 'MANAGER', 'visits_today', one)).toMatchObject({ planned: 3, done: 2, missed: 1 });
+      expect(await of('manager', 'MANAGER', 'visits_today', { userId: o.p.Uma })).toMatchObject({
+        planned: 2,
+        done: 0,
+      });
+      expect(await of('head', 'MANAGER', 'visits_today')).toMatchObject({ done: 3 });
+    });
+
+    it('exceptions, tasks, issues and alerts: only rows of the scope, open ones, with what is late', async () => {
+      const manager = (
+        await h.owner.dashboardTemplate.findFirstOrThrow({ where: { tenantId: o.tenantId, key: 'MANAGER' } })
+      ).id;
+      const add = async (widgetKey: string, config: object = {}) =>
+        (
+          await h.owner.dashboardWidget.create({
+            data: { tenantId: o.tenantId, templateId: manager, widgetKey, config, sortOrder: 900 },
+          })
+        ).id;
+      const ids = {
+        missed: await add('missed_today', { windowDays: 1 }),
+        open: await add('exceptions_open'),
+        tasks: await add('tasks_open'),
+        issues: await add('open_issues'),
+      };
+      const read = async (who: string, x: keyof typeof ids) => (await data(who, ids[x])).data;
+      expect(await read('manager', 'missed')).toMatchObject({
+        total: 1,
+        items: [{ userName: 'Uma', customerName: 'Cust Tina', date: FIX.today }],
+      });
+      expect(await read('head', 'missed')).toMatchObject({ total: 2 });
+      expect(await read('manager', 'open')).toMatchObject({ total: 2, escalated: 1 });
+      expect(await read('head', 'open')).toMatchObject({ total: 3 });
+      expect(await read('manager', 'tasks')).toEqual({ open: 3, dueToday: 2, overdue: 1 });
+      expect(await read('head', 'tasks')).toEqual({ open: 4, dueToday: 3, overdue: 2 });
+      expect(await read('manager', 'issues')).toMatchObject({
+        open: 2,
+        overdue: 1,
+        byState: [{ code: 'OPEN', count: 2 }],
+      });
+      expect(await read('head', 'issues')).toMatchObject({ open: 3 });
+      await h.owner.dashboardWidget.deleteMany({ where: { id: { in: Object.values(ids) } } });
+
+      const alerts = async (who: string) => {
+        const { items } = (await of(who, 'MANAGER', 'alerts')) as { items: { alert: string; count: number }[] };
+        return Object.fromEntries(items.map((i) => [i.alert, i.count]));
+      };
+      const mine = { TASKS_OVERDUE: 1, GPS_SILENT: 1, DEVICES_TO_CHECK: 1, VISITS_MISSED: 1, VISITS_FLAGGED: 1 };
+      expect(await alerts('manager')).toMatchObject(mine);
+      expect(await alerts('head')).toMatchObject(Object.fromEntries(Object.keys(mine).map((k) => [k, 2])));
+      // without the key of an alert there is no line, not a zero
+      expect(Object.keys(await alerts('narrow'))).toEqual(['VISITS_FLAGGED']);
+    });
+
+    it('my day is about me alone', async () => {
+      const visit = { tenantId: o.tenantId, userId: id.worker!, customerId: customer['Cust Tina']!, status: 'PLANNED' };
+      const mine = await h.owner.visit.create({ data: { id: randomUUID(), plannedDate: D(FIX.today), ...visit } });
+      expect(await of('worker', 'EMPLOYEE', 'my_visits')).toMatchObject({ planned: 1, done: 0 });
+      expect(await of('worker', 'EMPLOYEE', 'my_beat_today')).toMatchObject({
+        next: { visitId: mine.id, customerName: 'Cust Tina' },
+      });
+      expect(await of('worker', 'EMPLOYEE', 'my_pending_work')).toMatchObject({ visitsPending: 1, total: 1 });
+      expect(await of('worker', 'EMPLOYEE', 'my_tasks')).toEqual({ open: 0, dueToday: 0, overdue: 0 });
+      expect(await of('worker', 'EMPLOYEE', 'my_attendance')).toMatchObject({ state: 'NOT_CHECKED_IN' });
     });
   });
 
