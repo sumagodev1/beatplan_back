@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { FIX } from '../fixtures/kpi-fix.js';
 import { D } from '../fixtures/figure-org.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
@@ -169,6 +170,28 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(day, ['NO_DATA'])).toEqual(['12-11 P2 1 60 NO_DATA']);
     await same('closed alert');
     expect(await stored('P2', day)).toEqual(kept);
+  });
+
+  it('days written in slices have their gaps too, in every slice', async () => {
+    const service = h.app.get(FactsService);
+    const was = service.sliceSize;
+    const past = { expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } };
+    const gaps = async () =>
+      (await facts(past)).map((f) => [f.userId, f.date.toISOString(), JSON.stringify(f.trackingGaps)].join(' ')).sort();
+    const before = await gaps();
+    expect(before.length).toBeGreaterThan(5);
+    await forget();
+    await h.owner.kpiDirtyMark.createMany({
+      data: (await facts(past)).map((f) => ({ tenantId: org.tenantId, userId: f.userId, date: f.date, reason: 'test' })),
+      skipDuplicates: true,
+    });
+    try {
+      service.sliceSize = 1;
+      await night(['marks']);
+    } finally {
+      service.sliceSize = was;
+    }
+    expect(await gaps()).toEqual(before);
   });
 
   it('today is calculated when it is asked for, up to now', async () => {
