@@ -36,7 +36,14 @@ import { ReportDatasets } from './report-datasets.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
-import { type ChartPoint, type ReportCursor, ReportReader, type Sort, type Totals } from './report-reader.js';
+import {
+  addTotals,
+  type ChartPoint,
+  type ReportCursor,
+  ReportReader,
+  type Sort,
+  type Totals,
+} from './report-reader.js';
 import type {
   ChartDef,
   ColumnDef,
@@ -67,6 +74,16 @@ type ReportPlan = FigurePlan & { report: PreparedRun };
 const PAGE_SIZES = [25, 50, 100];
 /** Days that a file reads at once; short enough for a batch of the largest report, long enough for a small team */
 const PART_DAYS = 7;
+/** Days that one statement adds up for the totals of a file: more of them do not fit into its time for every report */
+const TOTAL_DAYS = 31;
+const partsOf = (days: Days, size: number): Days[] => {
+  const parts: Days[] = [];
+  for (let { from } = days; from <= days.to; from = addDays(from, size)) {
+    const to = addDays(from, size - 1);
+    parts.push({ from, to: to < days.to ? to : days.to });
+  }
+  return parts;
+};
 const COMMON = ['period', 'includeInactive', ...Object.keys(PICKER_OF)];
 const notFound = () => new AppError('NOT_FOUND', 'Report not found');
 
@@ -481,18 +498,25 @@ export class ReportsService {
       return { report, parts: [run.days], reordered: false, narrower };
     const reordered = report.sort.key !== 'day';
     const sort = reordered ? byDay : report.sort;
-    const parts: Days[] = [];
-    for (let { from } = run.days; from <= run.days.to; from = addDays(from, PART_DAYS)) {
-      const to = addDays(from, PART_DAYS - 1);
-      parts.push({ from, to: to < run.days.to ? to : run.days.to });
-    }
+    const parts = partsOf(run.days, PART_DAYS);
     return { report: { ...report, sort }, parts: sort.dir === 'DESC' ? parts.reverse() : parts, reordered, narrower };
   }
 
-  /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
+  /**
+   * The totals of a file: those of the screen, with the people whose location data is in them (`behind`), everybody whose
+   * records are in them (`people`), and what the screen says about rows that are missing. A long period of rows by day is
+   * added up in parts, each in its own statement; a total that is no sum (a percentage of the rows) needs all of them at
+   * once.
+   */
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
     const { run, ds } = forFile(report);
-    const totals = await this.reader.totals(tx, run, ds, await this.reader.rows(tx, run, ds, o.q));
+    const sums = run.def.defaultSort.key === 'day' && !run.columns.some((c) => c.total === 'OWN');
+    const parts = [];
+    for (const days of sums ? partsOf(run.days, TOTAL_DAYS) : [run.days]) {
+      const part = { ...run, days };
+      parts.push(await this.reader.totals(tx, part, ds, await this.reader.rows(tx, part, ds, o.q)));
+    }
+    const totals = addTotals(parts);
     const kpis = await this.kpiTotals(tx, report, totals.people);
     return {
       ...this.totalCells(run, totals, kpis),
@@ -500,6 +524,9 @@ export class ReportsService {
       /** The file says so, as the screen does (`structureChangedSinceClosure`) */
       structureChanged: await this.reader.structureChanged(tx, run, ds),
       hidden: totals.hidden || kpis.hidden,
+      hiddenWhy: await this.reader.hiddenPeople(tx, run, ds),
+      incomplete: await this.reader.incomplete(tx, run, ds, o.q),
+      people: totals.people,
       behind: [...new Set([...totals.behind, ...kpis.behind])],
     };
   }

@@ -738,7 +738,8 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   it('the totals of a file are those of the screen, whatever its order', async () => {
     for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
-      for (const period of [WEEK, BOTH]) {
+      // the last one is added up in two parts
+      for (const period of [WEEK, BOTH, { from: '2026-11-01', to: RPT.to }]) {
         const body = { filters: { period, nodeId: org.n.RX } };
         const screen = await run(code, body);
         const { totals, rows } = await file('admin', code, body, 50);
@@ -748,6 +749,15 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
           reasons: screen.totals.reasons,
         });
         expect([totals.count, rows.length], name).toEqual([screen.pagination.total, screen.pagination.total]);
+        const said = [totals.hidden, totals.hiddenWhy, totals.incomplete, totals.structureChanged];
+        expect(said, name).toEqual([
+          screen.hiddenPeople === true,
+          screen.hiddenPeopleWhy ?? [],
+          (screen as { incomplete?: string }).incomplete ?? null,
+          false,
+        ]);
+        const people = rows.flatMap((r) => (r.cells.person as { id: string } | undefined)?.id ?? []);
+        expect([...totals.people].sort(), name).toEqual([...new Set(people)].sort());
       }
   });
 

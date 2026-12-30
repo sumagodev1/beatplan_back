@@ -24,6 +24,31 @@ export type Totals = {
   /** The only other person behind a total with location data (§2.8b "exactly one person") */
   behind: string[];
 };
+/**
+ * The totals of consecutive parts of a period as one. A sum with an unknown part is unknown, never smaller; what is closed
+ * to the caller (`SCOPE`) is said only when nothing else was in it. `behind` can name one person more than the whole
+ * period would: alone in one part, not alone in all of them. It decides about the log only.
+ */
+export function addTotals(parts: readonly (Totals & { people: string[] })[]): Totals & { people: string[] } {
+  if (parts.length === 1) return parts[0]!;
+  const out: Totals & { people: string[] } = {
+    count: parts.reduce((n, p) => n + p.count, 0),
+    values: {},
+    reasons: {},
+    hidden: parts.some((p) => p.hidden),
+    behind: [...new Set(parts.flatMap((p) => p.behind))],
+    people: [...new Set(parts.flatMap((p) => p.people))],
+  };
+  for (const key of new Set(parts.flatMap((p) => Object.keys(p.values)))) {
+    const why = new Set(parts.flatMap((p) => p.reasons[key] ?? []));
+    const sum = parts.reduce((n, p) => n.plus(p.values[key] ?? 0), new Prisma.Decimal(0));
+    const reason = ['RETENTION', 'BUILDING'].find((r) => why.has(r)) ?? (sum.isZero() ? [...why][0] : undefined);
+    out.values[key] = reason ? null : sum.toFixed();
+    if (reason) out.reasons[key] = reason;
+  }
+  return out;
+}
+
 /** Where a batch ended: the values of the order columns, as text. */
 export type ReportCursor = (string | null)[];
 type OrderTerm = { sql: Prisma.Sql; dir: 'ASC' | 'DESC'; cast: string };

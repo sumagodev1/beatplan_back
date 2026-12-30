@@ -5,7 +5,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import type { FigureReader } from '../kpi/figure-reader.js';
 import type { ReportAccess } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
-import { ReportReader } from './report-reader.js';
+import { addTotals, ReportReader } from './report-reader.js';
 import type { ColumnDef, ReportDataset, ReportDef, ReportRun } from './report-types.js';
 
 const records: ReportDataset = {
@@ -33,6 +33,47 @@ const definition = (over: Partial<ReportDef> = {}) =>
     pickers: ['BEAT'],
     ...over,
   }) as unknown as ReportDef;
+
+describe('totals of a long period, added up from its parts', () => {
+  const part = (count: number, values: Record<string, string | null>, x: object = {}) => ({
+    count,
+    values,
+    reasons: {},
+    hidden: false,
+    behind: [],
+    people: [],
+    ...x,
+  });
+
+  it('adds exactly, and names everybody once', () => {
+    const t = addTotals([
+      part(2, { km: '0.1', done: '9007199254740993' }, { people: ['a', 'b'], behind: ['a'] }),
+      part(3, { km: '0.2', done: '1' }, { people: ['b', 'c'], hidden: true }),
+    ]);
+    expect(t).toEqual({
+      count: 5,
+      values: { km: '0.3', done: '9007199254740994' },
+      reasons: {},
+      hidden: true,
+      behind: ['a'],
+      people: ['a', 'b', 'c'],
+    });
+  });
+
+  it('an unknown part makes the sum unknown; what is gone wins over what is still coming', () => {
+    const gone = part(1, { km: null }, { reasons: { km: 'RETENTION' } });
+    const coming = part(1, { km: null }, { reasons: { km: 'BUILDING' } });
+    const known = part(1, { km: '5' });
+    expect(addTotals([known, coming])).toMatchObject({ values: { km: null }, reasons: { km: 'BUILDING' } });
+    expect(addTotals([coming, known, gone])).toMatchObject({ values: { km: null }, reasons: { km: 'RETENTION' } });
+  });
+
+  it('closed values say so only when there is nothing else', () => {
+    const closed = part(1, { km: null }, { reasons: { km: 'SCOPE' }, hidden: true });
+    expect(addTotals([closed, part(1, { km: '5' })])).toMatchObject({ values: { km: '5' }, reasons: {} });
+    expect(addTotals([closed, part(0, { km: '0' })])).toMatchObject({ values: { km: null }, reasons: { km: 'SCOPE' } });
+  });
+});
 
 describe('rows that belong to no person', () => {
   it('shows only what the dataset opens, also when something is searched', async () => {
