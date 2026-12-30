@@ -15,7 +15,6 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { writeFactsSql } from '../insights/facts/facts-sql.js';
 import { FactsService } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
 import { MEASURES } from '../insights/kpi/catalogue.js';
@@ -400,7 +399,10 @@ export class WeekClosureService implements OnModuleInit {
       days: people.flatMap(() => days),
     };
     const c = await this.facts.context(tx, tenantId, today);
-    if (pairs.userIds.length) await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // slice by slice, each person read in one state (P11-B112): a change of the week that commits between two slices is
+    // in the closure (its person comes later) or left as a mark that makes the live value differ, shown as changed since
+    // the closure — never lost
+    await this.facts.writeSources(tx, c, pairs);
     // the closure writes the measures of plans, visits and customers only (§2.7 step 4); a LIVE row it made new has no
     // attendance, task, approval, GPS or claim measures yet, which a figure would read as "not calculated": the job
     // calculates those days in full (a mark of its own), so no figure of the week is left without them (P11-B97)
@@ -443,8 +445,7 @@ export class WeekClosureService implements OnModuleInit {
     pairs: { userIds: string[]; days: IsoDay[] },
   ): Promise<{ days: number; periods: number }> {
     const to = dateToDay(period.endDate);
-    if (pairs.userIds.length)
-      await tx.$executeRaw(writeFactsSql(await this.facts.context(tx, tenantId, today), pairs.userIds, pairs.days));
+    await this.facts.writeSources(tx, await this.facts.context(tx, tenantId, today), pairs);
     const path = pathOn;
     const day = FROZEN_DAY.filter((k) => k !== 'carry_forward_count');
     const days = await tx.$executeRaw`
@@ -685,13 +686,11 @@ export class WeekClosureService implements OnModuleInit {
     // the rollback removes the temporary tables anyway
     if (people.length) {
       const c = await this.facts.context(tx, tenantId, today);
-      await tx.$executeRaw(
-        writeFactsSql(
-          c,
-          people.flatMap((u) => days.map(() => u)),
-          people.flatMap(() => days),
-        ),
-      );
+      // in slices, person by person (P11-B112): no person of the answer is read in two states
+      await this.facts.writeSources(tx, c, {
+        userIds: people.flatMap((u) => days.map(() => u)),
+        days: people.flatMap(() => days),
+      });
       const last = to < today ? to : today;
       await this.periodFacts.blockInto(
         tx,

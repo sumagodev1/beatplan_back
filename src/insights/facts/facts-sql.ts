@@ -45,6 +45,10 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
   const set = [...B3B_COLUMNS, 'org_node_id', 'territory_node_id', 'dyn', 'computed_at']
     .map((k) => `"${k}" = EXCLUDED."${k}"`)
     .join(', ');
+  // the people and days of these pairs: every source is read for them only, through its (tenant, user, date) index
+  // (P11-B112: PostgreSQL reads the list of pairs as a few rows; a source left unbounded was read whole for each slice)
+  const people = [...new Set(userIds)];
+  const dates = [...new Set(days)];
   return Prisma.sql`
     WITH p AS (
       SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
@@ -55,7 +59,10 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     vv AS (
       SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, ${visitPlannedSql(Prisma.sql`v`)} AS planned
         FROM p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date
-       WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
+       -- bounded to the slice: unbounded, the inner side of a nested loop held every done visit of the organization
+       -- for each pair (84 million rows compared at 1 000 people)
+       WHERE v.tenant_id = ${c.tenantId}::uuid AND v.user_id = ANY(${people}::uuid[]) AND v.planned_date = ANY(${dates}::date[])
+         AND v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
          AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status)),
     va AS (
       SELECT user_id, date, count(*) AS completed, count(*) FILTER (WHERE planned) AS completed_planned,
@@ -72,7 +79,8 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
         FROM p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date
         JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
              AND (pl.workflow_version || ':' || pl.status) = ANY(${c.liveKeys}::text[])
-       WHERE i.deleted_at IS NULL),
+       WHERE i.tenant_id = ${c.tenantId}::uuid AND i.user_id = ANY(${people}::uuid[]) AND i.date = ANY(${dates}::date[])
+         AND i.deleted_at IS NULL),
     ia AS (
       SELECT user_id, date,
              count(*) FILTER (WHERE item_type = 'VISIT' AND once) AS planned,
@@ -126,12 +134,14 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     -- placements of the day (§2.8): the primary place in each tree (a secondary place counts for neither)
     po AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
-        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+        FROM p JOIN node_user_assignments a ON a.tenant_id = ${c.tenantId}::uuid AND a.user_id = p.user_id
+             AND a.user_id = ANY(${people}::uuid[]) AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC),
     pt AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
-        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
+        FROM p JOIN node_user_assignments a ON a.tenant_id = ${c.tenantId}::uuid AND a.user_id = p.user_id
+             AND a.user_id = ANY(${people}::uuid[]) AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC)
     INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id,
