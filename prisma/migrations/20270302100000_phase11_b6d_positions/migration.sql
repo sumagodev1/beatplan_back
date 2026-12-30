@@ -1,0 +1,19 @@
+-- Phase 11 B6d (PHASE11_CONTRACT §4.2d, P11-C72, P11-C73): place of other people at check-in.
+
+-- 1. gps.checkInDistanceLimitM: the distance to the customer shown to people who may not see the person's positions.
+INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", "max_value", "is_integer", "unit", "default_value", "labels", "legacy_key", "org_only", "is_future", "sort_order", "is_active", "updated_at") VALUES
+  ('gps.checkInDistanceLimitM', 'gps', 'number', ARRAY[]::TEXT[], 100, 10000, true, 'm', '1000'::jsonb, '{"en":"Distance to the customer shown to people without location access, at most","hi":"लोकेशन की अनुमति के बिना लोगों को दिखने वाली ग्राहक से दूरी, अधिकतम","mr":"लोकेशनची परवानगी नसलेल्यांना दिसणारे ग्राहकापासूनचे अंतर, जास्तीत जास्त"}'::jsonb, NULL, true, false, 970, true, CURRENT_TIMESTAMP)
+ON CONFLICT ("path") DO NOTHING;
+
+-- 2. An organization whose check-in radius is above 1,000 m starts with its radius (a full 100) as the limit; the
+--    limit is never below the radius. Organizations without an own radius keep the default.
+UPDATE "tenants" t
+   SET "policy_settings" = jsonb_set(
+         COALESCE(t."policy_settings", '{}'::jsonb),
+         '{gps}',
+         COALESCE(t."policy_settings" -> 'gps', '{}'::jsonb)
+           || jsonb_build_object('checkInDistanceLimitM', LEAST(10000, CEIL((t."policy_settings" #>> '{visit,radiusM}')::numeric / 100) * 100)::int),
+         true)
+ WHERE jsonb_typeof(t."policy_settings" #> '{visit,radiusM}') = 'number'
+   AND (t."policy_settings" #>> '{visit,radiusM}')::numeric > 1000
+   AND (t."policy_settings" #> '{gps,checkInDistanceLimitM}') IS NULL;
