@@ -285,7 +285,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       await measure('RPT-07 month reason by compliance', MONTH_MS, RUNS, () =>
         ask({ sort: { key: 'compliance', dir: 'DESC' } }),
       );
-      const area = async () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
+      const area = () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
       await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
       if (x!.n) expect(first?.pagination.total).toBeGreaterThan(0);
       expect(slow).toEqual([]);

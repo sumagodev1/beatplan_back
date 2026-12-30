@@ -21,12 +21,17 @@ export type Totals = {
   hidden: boolean;
   /** The only other person behind a total with location data (§2.8b "exactly one person") */
   behind: string[];
+  /** Rows that may belong to the report, but nobody can say so (`ReportDataset.unsure`) */
+  unsure: 'BUILDING' | 'RETENTION' | null;
 };
 /** Where a batch ended: the values of the order columns, as text. */
 export type ReportCursor = (string | null)[];
 type OrderTerm = { sql: Prisma.Sql; dir: 'ASC' | 'DESC'; cast: string };
 /** A point of the chart; `behind`: up to two other people whose movement is in it */
 export type ChartPoint = { key: string; values: (string | null)[]; behind: string[] | null };
+/** Are the rows of this run made once per answer? */
+const isOnce = (ds: ReportDataset, run: ReportRun): boolean =>
+  typeof ds.once === 'function' ? ds.once(run) : !!ds.once;
 const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
   Prisma.join(
     terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
@@ -117,7 +122,11 @@ export class ReportReader {
     for (const { key, sql } of why) cols.push(Prisma.sql`${sql} AS ${Prisma.raw(`"${key}__r"`)}`);
     const present = this.present(run, ds);
     const unknown = why.map(({ sql }) => Prisma.sql`${sql} IN ${UNKNOWN}`);
-    const kept = ds.presence && unknown.length ? Prisma.sql`(${present} OR ${Prisma.join(unknown, ' OR ')})` : present;
+    if (ds.unsure) {
+      cols.push(Prisma.sql`${extra('s', ds.unsure)} AS "__unsure"`);
+      unknown.push(Prisma.sql`${extra('s', ds.unsure)} IS NOT NULL`);
+    }
+    const kept = ds.presence && unknown.length ? Prisma.sql`(${Prisma.join([present, ...unknown], ' OR ')})` : present;
     const rows = Prisma.sql`
       SELECT s.key, s.user_id, s.day, u.full_name AS "__name", u.employee_code AS "__code", u.status <> 'ACTIVE' AS "__inactive",
              ${present} AS "__row", ${Prisma.join(cols, ', ')}
@@ -146,7 +155,7 @@ export class ReportReader {
     const s = ds.missing({ ...run, inside: (f) => this.placed(run, null, f) });
     const [x] = await this.hashed(
       tx,
-      ds,
+      isOnce(ds, run),
       () => tx.$queryRaw<{ some: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id
                       WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, run.c.today)}
@@ -265,8 +274,8 @@ export class ReportReader {
    * it takes hash joins, which are as fast when the statistics are there. The setting holds for `ask` only: it is undone
    * with the savepoint, also when `ask` fails or runs out of time.
    */
-  async hashed<T>(tx: Tx, ds: ReportDataset, ask: () => Promise<T>): Promise<T> {
-    if (!ds.once) return ask();
+  async hashed<T>(tx: Tx, once: boolean, ask: () => Promise<T>): Promise<T> {
+    if (!once) return ask();
     await tx.$executeRaw`SAVEPOINT report_rows`;
     try {
       await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
@@ -291,7 +300,8 @@ export class ReportReader {
     o: { sort: Sort; limit: number; offset: number; chart: ChartDef | null; people: boolean },
   ): Promise<{ totals: Totals; rows: RawRow[]; points: ChartPoint[]; people: string[] }> {
     const terms = this.order(run, o.sort);
-    const from = ds.once ? Prisma.raw('kept') : Prisma.sql`(${rows})`;
+    const once = isOnce(ds, run);
+    const from = once ? Prisma.raw('kept') : Prisma.sql`(${rows})`;
     const totals = Prisma.sql`(SELECT row_to_json(t) FROM (${this.totalsSql(run, ds, from)}) t) AS "__totals"`;
     const points = o.chart
       ? Prisma.sql`(SELECT json_agg(c ORDER BY c.key) FROM (${this.chartSql(run, ds, o.chart, from)}) c) AS "__points"`
@@ -303,11 +313,11 @@ export class ReportReader {
     type Rows = Record<string, unknown>[];
     let head: Head;
     let list: Rows;
-    if (ds.once) {
+    if (once) {
       // the first row of the answer is the head, the others are the page
       const [first, ...rest] = await this.hashed(
         tx,
-        ds,
+        isOnce(ds, run),
         () => tx.$queryRaw<Rows>`
         WITH kept AS MATERIALIZED (SELECT x.*, row_number() OVER () AS "__i" FROM (${rows}) x)
         SELECT h.*, r.* FROM (SELECT TRUE AS "__head", ${totals}, ${points}, ${people}) h
@@ -340,6 +350,8 @@ export class ReportReader {
     const named = (key: string) => (key.startsWith('__') ? extra('r', key) : at('r', key));
     const totals = ds.totals?.(run, (key) => inRow(named(key))) ?? {};
     const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`];
+    // RETENTION comes after BUILDING: what is gone wins over what is still coming
+    if (ds.unsure) parts.push(Prisma.sql`max(r."__unsure") AS u`);
     this.summed(run, ds).forEach((c, i) => {
       const x = inRow(at('r', c.key));
       const as = (p: string) => Prisma.raw(`"${p}${i}"`);
@@ -366,7 +378,8 @@ export class ReportReader {
   }
 
   private totalsOf(run: ReportRun, ds: ReportDataset, t: Record<string, unknown>): Totals {
-    const out: Totals = { count: Number(t.n), values: {}, reasons: {}, hidden: false, behind: [] };
+    const unsure = (t.u as Totals['unsure'] | undefined) ?? null;
+    const out: Totals = { count: Number(t.n), values: {}, reasons: {}, hidden: false, behind: [], unsure };
     const behind = new Set<string>();
     const gap = this.gap(run, ds);
     // what the closure froze is complete, whatever is still being filled today
@@ -377,6 +390,7 @@ export class ReportReader {
       const reason =
         // a value of a missing row is in no sum, whatever column it belongs to: never a 0 for what is not known
         (gap && !frozen(c.key) ? gap : null) ??
+        unsure ??
         (t[`r${i}`] as string | null | undefined) ??
         (hidden && t[`s${i}`] === false ? 'SCOPE' : t[`t${i}`] === null ? 'NO_BASE' : null);
       out.values[c.key] = reason ? null : (t[`t${i}`] as string);
@@ -464,7 +478,7 @@ export class ReportReader {
   ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
     const terms = this.order(run, o.sort);
     const sql = this.pageSql(terms, Prisma.sql`(${rows})`, { limit: o.limit + 1, after: o.after });
-    const list = await this.hashed(tx, ds, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
+    const list = await this.hashed(tx, isOnce(ds, run), () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     const shown = list.slice(0, o.limit);
     const last = list.length > o.limit ? shown[shown.length - 1]! : null;
     return {
@@ -570,7 +584,7 @@ export class ReportReader {
         const s = await ds.source({ ...run, only, inside: (f) => andAll(each.map((l) => this.placed(run, l, f))) }, tx);
         const [x] = await this.hashed(
           tx,
-          ds,
+          isOnce(ds, run),
           () => tx.$queryRaw<{ some: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id WHERE ${andAll(parts)} AND ${this.present(run, ds)}
                             AND ${who}) AS some`,

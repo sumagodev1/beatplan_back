@@ -322,7 +322,9 @@ export class ReportsService {
     });
     const cells = await this.cells(tx, report, page.rows);
     const kpis = await this.kpiTotals(tx, report, page.people);
-    const incomplete = await this.reader.incomplete(tx, run, ds, input.q);
+    const gaps = [await this.reader.incomplete(tx, run, ds, input.q), totals.unsure];
+    // what is gone wins over what is still coming
+    const incomplete = gaps.includes('RETENTION') ? 'RETENTION' : (gaps[0] ?? gaps[1]);
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
     const head = await this.figures.head(tx, p, e, tiles);

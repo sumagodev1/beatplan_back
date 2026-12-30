@@ -8,6 +8,7 @@ import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
 import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { GapsFill } from './facts/gaps-fill.js';
 import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
@@ -75,6 +76,7 @@ import { ReportsService } from './reports/reports.service.js';
     TrackingReports,
     FactsBackfill,
     FactsRetention,
+    GapsFill,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

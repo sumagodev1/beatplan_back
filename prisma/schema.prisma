@@ -4697,6 +4697,8 @@ model KpiDailyFact {
   trackedMinutes         Int?     @map("tracked_minutes")
   expenseApproved        Decimal? @map("expense_approved") @db.Decimal(18, 2)
   trackingRule           Json?    @map("tracking_rule")
+  /// times without a position, [[from, to], …] in ms, no coordinates; [] = none, JSON null = lost, NULL = not calculated (P11-C89)
+  trackingGaps           Json?    @map("tracking_gaps")
   dyn                    Json     @default("{}")
   computedAt             DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
 
@@ -4946,10 +4948,10 @@ model ReportDefinition {
   chart            Json?
   defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
   maxDays          Int      @default(366) @map("max_days")
-  settings         Json     @default("{}")
-  available        Boolean  @default(false)
   /// longest period of a file; NULL = as on the page
   fileMaxDays      Int?     @map("file_max_days")
+  settings         Json     @default("{}")
+  available        Boolean  @default(false)
   openWithDataView Boolean  @default(false) @map("open_with_data_view")
   sortOrder        Int      @default(0) @map("sort_order")
   updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)

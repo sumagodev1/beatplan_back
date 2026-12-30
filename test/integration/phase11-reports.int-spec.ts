@@ -718,33 +718,41 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
     it('the setting holds for one statement: it is gone after an answer, an error and a timeout', async () => {
       const reader = h.app.get(ReportReader);
-      const once = h.app.get(ReportDatasets).get('activity.days')!;
-      expect(once.once).toBe(true);
+      for (const key of ['attendance.exceptions', 'activity.days'])
+        expect(h.app.get(ReportDatasets).get(key)!.once).toBe(true);
       await inTx(async (tx) => {
         await tx.$executeRaw`SELECT set_config('statement_timeout', '300', true)`;
         const after = async () => [
           await setting(tx),
           (await tx.$queryRaw<{ v: string }[]>`SELECT current_setting('statement_timeout') AS v`)[0]!.v,
         ];
-        expect(await reader.hashed(tx, once, () => setting(tx))).toBe('off');
+        expect(await reader.hashed(tx, true, () => setting(tx))).toBe('off');
         expect(await after()).toEqual(['on', '300ms']);
-        await expect(reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 / 0`)).rejects.toThrow(/division by zero/);
+        await expect(reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 / 0`)).rejects.toThrow(/division by zero/);
         expect(await after()).toEqual(['on', '300ms']);
-        await expect(reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 FROM pg_sleep(3)`)).rejects.toThrow();
+        await expect(reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 FROM pg_sleep(3)`)).rejects.toThrow();
         expect(await after()).toEqual(['on', '300ms']);
-        expect(await reader.hashed(tx, { ...once, once: undefined }, () => setting(tx))).toBe('on');
+        expect(await reader.hashed(tx, false, () => setting(tx))).toBe('on');
       });
       // and a transaction that ends in the error leaves nothing on its connection
-      await expect(inTx((tx) => reader.hashed(tx, once, () => tx.$queryRaw`SELECT 1 / 0`))).rejects.toThrow();
+      await expect(inTx((tx) => reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 / 0`))).rejects.toThrow();
       expect(await Promise.all(Array.from({ length: 12 }, () => inTx(setting)))).toEqual(Array(12).fill('on'));
     });
 
     it('two results made on the way are never joined row by row', async () => {
-      type Plan = { 'Node Type': string; Plans?: Plan[]; 'Index Cond'?: string };
+      type Plan = { 'Node Type': string; Plans?: Plan[]; 'Index Cond'?: string; [k: string]: unknown };
       const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
-      /** Nested loops whose inner side is no lookup in an index: they read all of it once per row of the outer side */
+      /**
+       * Nested loops whose inner side is no lookup in an index: they read all of it once per row of the outer side. The
+       * elements of a list that the outer row itself holds (a function in FROM) are no such result.
+       */
       const loops = (p: Plan) =>
-        nodes(p).filter((x) => x['Node Type'] === 'Nested Loop' && !nodes(x.Plans![1]!).some((y) => y['Index Cond']));
+        nodes(p).filter(
+          (x) =>
+            x['Node Type'] === 'Nested Loop' &&
+            x.Plans![1]!['Node Type'] !== 'Function Scan' &&
+            !nodes(x.Plans![1]!).some((y) => y['Index Cond']),
+        );
       const tables = [
         'visits',
         'attendance_days',
@@ -756,13 +764,16 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
         WHERE relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
       await h.owner.$executeRaw`UPDATE pg_class SET reltuples = -1, relpages = 0
         WHERE relkind = 'r' AND (relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
-      const seen: { now: number; before: number }[] = [];
+      const seen: { now: string[]; before: string[] }[] = [];
       const reader = h.app.get(ReportReader);
       const read = reader.read.bind(reader);
       const spy = vi.spyOn(reader, 'read').mockImplementation((tx, ...rest) => {
         const plan = async (sql: Prisma.Sql) => {
           const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
-          return loops(x!['QUERY PLAN'][0]!.Plan).length;
+          return loops(x!['QUERY PLAN'][0]!.Plan).map((l) => {
+            const said = (n: Plan) => [n['Node Type'], n['Relation Name'], n['CTE Name'], n['Alias'], n['Plan Rows']];
+            return JSON.stringify([l['Join Type'], ...l.Plans!.map((s) => nodes(s).map(said))]);
+          });
         };
         const watched = new Proxy(tx, {
           get(target, key) {
@@ -778,15 +789,15 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
             };
           },
         });
-        return read(watched, ...rest) as never;
+        return read(watched, ...rest);
       });
       try {
         for (const code of ['RPT-03', 'RPT-05']) {
           expect((await run(code, { filters: { period: BOTH } })).rows.length).toBeGreaterThan(0);
           const { now, before } = seen.pop()!;
-          expect(now, code).toBe(0);
+          expect(now, code).toEqual([]);
           // without the setting it would be planned that way
-          expect(before, code).toBeGreaterThan(0);
+          expect(before.length, code).toBeGreaterThan(0);
         }
       } finally {
         spy.mockRestore();

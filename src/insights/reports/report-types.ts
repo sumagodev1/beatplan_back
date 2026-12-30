@@ -179,8 +179,14 @@ export type ReportDataset = {
   /** Rows that come from the daily facts: open changes are calculated first and `asOf` is that of the figures */
   figures?: boolean;
   source(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
-  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
-  once?: true;
+  /** The rows are expensive (for this run) and have few columns that only some answers need: they are made once per answer */
+  once?: true | ((run: ReportRun) => boolean);
+  /**
+   * Text column of `source` for a row of which nobody can say whether it belongs to the report: BUILDING or RETENTION
+   * (NULL = it does). `presence` must keep such a row out. The totals are then empty with this reason, and the answer is
+   * `incomplete` for it
+   */
+  unsure?: string;
   /** Days that the KPI columns of a row cover; left out: its own day */
   daysOf?(run: ReportRun, row: RawRow): { from: IsoDay; to: IsoDay };
   /** Total of a column that is not a sum; `r(name)` is a column of `source`, empty in rows that are not shown */
