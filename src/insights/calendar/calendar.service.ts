@@ -24,7 +24,8 @@ import {
   type CalendarLayerKey,
   layerAccess,
   layerDef,
-  layerFigures,
+  dueWithinSql,
+  layerOptions,
   measureCode,
   measureKpis,
   type Part,
@@ -151,12 +152,14 @@ export class CalendarService {
     // review B9 #3 (§2.8a, P11-C63): a node's calendar has hiddenPeople under the condition of its lists of people,
     // over all days and layers of the answer
     let hiddenPeople = all.some((a) => a.hiddenPeople) || !!ahead?.hidden;
+    // review of the speed (M1): only the yes/no is asked (stops at the first person), never a list of people. Figures
+    // opened for the whole organization (the key and every key their measures need) ask no query at all.
     if (subject.subject.kind === 'NODE')
       for (const [key, ls] of groups) {
         if (hiddenPeople) break;
         const mine = ls.filter((l) => answers.has(l));
         if (!mine.length) continue;
-        const r = await this.breakdown(key, auth, authz, modules, {
+        hiddenPeople = await this.hidden(key, auth, authz, modules, {
           codes: [...new Set(mine.flatMap((l) => Object.values(layerDef(l).parts).map(measureCode)))],
           subject: input,
           period: { from: q.from, to: q.to },
@@ -164,7 +167,6 @@ export class CalendarService {
           page: 1,
           pageSize: 1,
         });
-        if (!('reason' in r) && r.hiddenPeople) hiddenPeople = true;
       }
 
     const userId = subject.subject.kind === 'USER' ? subject.subject.id : null;
@@ -308,12 +310,39 @@ export class CalendarService {
     modules: ReadonlySet<string>,
     input: Parameters<KpiBreakdownService['breakdown']>[3],
   ): Promise<Breakdown | { reason: Reason }> {
-    const f = layerFigures(this.figures, key, this.kpis);
     try {
-      return await new KpiBreakdownService(f, this.reader).breakdown(auth, authz, modules, input);
+      return await new KpiBreakdownService(this.figures, this.reader).breakdown(
+        auth,
+        authz,
+        modules,
+        input,
+        layerOptions(key, this.kpis),
+      );
     } catch (e) {
       if (e instanceof AppError && e.code === 'NOT_FOUND') return { reason: 'SCOPE' };
       if (e instanceof AppError && e.code === 'FORBIDDEN') return { reason: 'PERMISSION' };
+      throw e;
+    }
+  }
+
+  /** Whether people out of scope worked in the subject's period, for one view key (false when it cannot be opened). */
+  private async hidden(
+    key: string,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Parameters<KpiBreakdownService['breakdown']>[3],
+  ): Promise<boolean> {
+    try {
+      return await new KpiBreakdownService(this.figures, this.reader).hasHiddenPeople(
+        auth,
+        authz,
+        modules,
+        input,
+        layerOptions(key, this.kpis),
+      );
+    } catch (e) {
+      if (e instanceof AppError && (e.code === 'NOT_FOUND' || e.code === 'FORBIDDEN')) return false;
       throw e;
     }
   }
@@ -338,9 +367,9 @@ export class CalendarService {
       open: (user: Prisma.Sql) => Prisma.Sql,
     ) => Promise<void>,
   ): Promise<void> {
-    const f = layerFigures(this.figures, layerAccess(TASKS).key, this.kpis);
+    const f = this.figures;
     await this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const c = await f.context(tx, auth, authz, modules, new Date());
+      const c = await f.context(tx, auth, authz, modules, new Date(), layerOptions(layerAccess(TASKS).key, this.kpis));
       const p = await f.plan(
         tx,
         c,
@@ -377,7 +406,7 @@ export class CalendarService {
       SELECT t.assignee_user_id::text AS user_id, (t.due_at AT TIME ZONE ${c.timezone})::date::text AS date, count(*)::int AS n
         FROM tasks t
        WHERE t.deleted_at IS NULL AND ${who}
-         AND (t.due_at AT TIME ZONE ${c.timezone})::date BETWEEN ${from}::date AND ${to}::date
+         AND ${dueWithinSql(Prisma.sql`t.due_at`, from, to, c.timezone)}
          AND NOT EXISTS (SELECT 1 FROM st WHERE st.version = t.workflow_version AND st.code = t.status)
        GROUP BY 1, 2`;
   }

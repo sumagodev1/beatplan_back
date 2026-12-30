@@ -1,7 +1,9 @@
+import type { IsoDay } from '../../common/dates.js';
 import type { CALENDAR_LAYERS } from '../../contracts/insights.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { measureOf } from '../kpi/catalogue.js';
 import type { LoadedKpi } from '../kpi/definitions.js';
-import type { FigureContext, FiguresService } from '../kpi/figures.service.js';
+import type { FigureOptions } from '../kpi/figures.service.js';
 
 export type CalendarLayerKey = (typeof CALENDAR_LAYERS)[number];
 /** What a cell shows: its count, and beside it "of these, moved on" or "of these, missed". */
@@ -72,13 +74,8 @@ export function measureKpis(): LoadedKpi[] {
  * The figures as seen by one layer: its view key is the only surface (each layer has its own key and scope, §7.1), and
  * the measure KPIs are known. Everything else is FiguresService itself.
  */
-export function layerFigures(base: FiguresService, surface: string, kpis: readonly LoadedKpi[]): FiguresService {
-  const w = Object.create(base) as FiguresService;
-  w.context = async (...args: Parameters<FiguresService['context']>): Promise<FigureContext> => {
-    const c = await base.context.apply(w, args);
-    return { ...c, surfaces: [surface], kpis: [...c.kpis, ...kpis] };
-  };
-  return w;
+export function layerOptions(surface: string, kpis: readonly LoadedKpi[]): FigureOptions {
+  return { surfaces: [surface], kpis };
 }
 
 /** "3.00" → "3", "0.50" → "0.5". */
@@ -86,3 +83,12 @@ export const plainCount = (v: string): string => {
   const s = v.includes('.') ? v.replace(/0+$/, '').replace(/\.$/, '') : v;
   return s === '-0' ? '0' : s;
 };
+
+/**
+ * A time that falls on a day from `from` to `to` in the organization's time zone, written as a range on the time itself
+ * so the index (tenant_id, due_at) is used (review of the speed, point 3).
+ */
+export function dueWithinSql(at: Prisma.Sql, from: IsoDay, to: IsoDay, timezone: string): Prisma.Sql {
+  return Prisma.sql`${at} >= (${from}::date::timestamp AT TIME ZONE ${timezone})
+    AND ${at} < ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})`;
+}

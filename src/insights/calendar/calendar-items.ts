@@ -5,7 +5,8 @@ import { countedItemSql, livePlanKeys, plannedOnceSql } from '../../planning/kpi
 import { masterValues } from '../../planning/planning-masters.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { textIn } from '../kpi/definitions.js';
-import type { CalendarLayerKey } from './calendar-layers.js';
+import { dueWithinSql, type CalendarLayerKey } from './calendar-layers.js';
+import { missedExceptionSql, pendingOrMissedSql } from '../../planning/plan-item-states.js';
 
 export const ITEMS_PER_CELL = 50;
 export type CalendarItemView = {
@@ -91,14 +92,12 @@ export class CalendarItems {
     const which =
       layer === 'planned_visits'
         ? Prisma.sql`once`
-        : Prisma.sql`once AND ((state = 'PENDING' OR (state = 'PLANNED' AND date < ${c.today}::date))
-            OR (state NOT IN ('EXECUTED', 'CANCELLED') AND (state = 'MISSED' OR missed_ex)))`;
+        : Prisma.sql`once AND ${pendingOrMissedSql(Prisma.sql`state`, Prisma.sql`date`, Prisma.sql`missed_ex`, c.today)}`;
     const rows = await tx.$queryRaw<Raw[]>`
       WITH ii AS (
         SELECT i.id, i.date, COALESCE(cu.name, i.title) AS title, i.state, i.sequence,
                ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, live)} AS once,
-               EXISTS (SELECT 1 FROM exception_events e
-                        WHERE e.plan_item_id IN (i.id, i.source_item_id) AND e.kind = 'MISSED') AS missed_ex
+               ${missedExceptionSql(Prisma.sql`i`)} AS missed_ex
           FROM plan_items i
           JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
                AND (pl.workflow_version || ':' || pl.status) = ANY(${live}::text[])
@@ -146,7 +145,7 @@ export class CalendarItems {
                row_number() OVER (PARTITION BY (t.due_at AT TIME ZONE ${c.timezone})::date ORDER BY t.due_at, t.id) AS k
           FROM tasks t JOIN st ON st.version = t.workflow_version AND st.code = t.status
          WHERE t.assignee_user_id = ${userId}::uuid AND t.deleted_at IS NULL AND st.category <> 'CANCELLED'
-           AND (t.due_at AT TIME ZONE ${c.timezone})::date BETWEEN ${from}::date AND ${to}::date)
+           AND ${dueWithinSql(Prisma.sql`t.due_at`, from, to, c.timezone)})
       SELECT * FROM x WHERE k <= ${ITEMS_PER_CELL} ORDER BY date, k`;
   }
 

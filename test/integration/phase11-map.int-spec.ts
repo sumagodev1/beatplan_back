@@ -12,7 +12,16 @@ import {
   type WebSession,
 } from '../support/harness.js';
 
-type Point = { id: string; lat: number; lng: number; title: string; at?: string; link: { kind: string; id: string } };
+type Point = {
+  id: string;
+  lat: number;
+  lng: number;
+  title: string;
+  at?: string;
+  state?: string;
+  stateLabel?: string;
+  link: { kind: string; id: string };
+};
 type Layer = {
   layer: string;
   total: number;
@@ -115,7 +124,6 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
   });
 
   it('completed visits: at the check-in by the §2.8b rule, logged once; at the customer with no position', async () => {
-    const before = (await audits(adminId)).length;
     const m = await map(admin, { layers: 'visits_completed' });
     const done = layer(m, 'visits_completed');
     expect(done.points!.map((p) => p.id).sort()).toEqual(visitsOfDay.map((v) => v.id).sort());
@@ -125,13 +133,46 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
       if (v.id === noCheckIn) expect(p).toMatchObject({ at: 'CUSTOMER', lat: home.lat, lng: home.lng });
       else expect(p).toMatchObject({ at: 'CHECK_IN', lat: home.lat + 0.01, lng: home.lng + 0.01 });
     }
-    const logged = (await audits(adminId)).slice(before);
-    expect(logged).toHaveLength(1);
+    // the state in words where the organization names it (workflow state of the visit), never the code alone
+    const named = await h.owner.$queryRaw<{ code: string; en: string | null }[]>`
+      SELECT s ->> 'code' AS code, s -> 'labels' ->> 'en' AS en
+        FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+       WHERE wd.tenant_id = ${o.tenantId}::uuid AND wd.key = 'visit'`;
+    for (const p of done.points!) {
+      const en = named.find((n) => n.code === p.state)?.en;
+      expect(p.stateLabel).toBe(en ?? undefined);
+    }
     // the people whose check-in positions were drawn (the visit without a position shows none)
     const people = [...new Set(visitsOfDay.filter((v) => v.id !== noCheckIn).map((v) => v.userId))].sort();
-    expect(logged[0]).toMatchObject({ kind: 'VISIT_DETAIL', subjects: people.length });
-    expect([...logged[0]!.subjectUserIds].sort()).toEqual(people.length > 1 ? people : []);
-    expect(logged[0]!.rangeFrom).toEqual(D(DAY));
+    const ofDay = async () =>
+      (await audits(adminId)).filter((a) => a.kind === 'VISIT_DETAIL' && a.rangeFrom?.getTime() === D(DAY).getTime());
+    const whom = (rows: Awaited<ReturnType<typeof ofDay>>) =>
+      rows.flatMap((r) => (r.subjectUserIds.length ? r.subjectUserIds : r.subjectUserId ? [r.subjectUserId] : []));
+    const rows = await ofDay();
+    // P11-B9-8: within the window each person of the day once (also over the earlier looks of this caller)
+    expect([...whom(rows)].sort()).toEqual(people);
+    expect(rows.reduce((n, r) => n + r.subjects, 0)).toBe(people.length);
+    expect(rows.every((r) => r.rangeTo?.getTime() === D(DAY).getTime())).toBe(true);
+    // looking again within the window adds no row
+    await map(admin, { layers: 'visits_completed' });
+    expect(await ofDay()).toHaveLength(rows.length);
+    // a person not logged yet in the window: a row with that person only
+    const [first, ...rest] = people;
+    await h.owner
+      .$executeRaw`UPDATE location_access_audit SET subject_user_ids = array_remove(subject_user_ids, ${first}::uuid),
+        subject_user_id = NULLIF(subject_user_id, ${first}::uuid) WHERE actor_user_id = ${adminId}::uuid`;
+    await map(admin, { layers: 'visits_completed' });
+    const added = (await ofDay()).slice(rows.length);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ subjectUserId: first, subjects: 1, subjectUserIds: [] });
+    void rest;
+    // after the window: everybody again, one row
+    await h.owner
+      .$executeRaw`UPDATE location_access_audit SET at = at - interval '11 minutes' WHERE actor_user_id = ${adminId}::uuid`;
+    await map(admin, { layers: 'visits_completed' });
+    const again = (await ofDay()).slice(rows.length + 1);
+    expect(again).toHaveLength(1);
+    expect(again[0]!.subjects).toBe(people.length);
   });
 
   it('without gps.timeline.view: every visit at its customer, a hidden position looks exactly like none; nothing logged', async () => {
@@ -355,6 +396,24 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
     const small = await map(admin, { bbox: '73.9,17.9,74.0049,18.2', layers: 'customers' });
     expect(layer(small, 'customers').points!.length).toBe(layer(small, 'customers').total);
     expect(layer(small, 'customers').total).toBeLessThanOrEqual(2000);
+  });
+
+  it('spread over the whole box: never more than 2 000 clusters (grid 44 × 44)', async () => {
+    const side = 46;
+    await h.owner.customer.createMany({
+      data: Array.from({ length: side * side }, (_, i) => ({
+        id: randomUUID(),
+        tenantId: o.tenantId,
+        name: `Spread ${i}`,
+        lat: 30 + (Math.floor(i / side) / side) * 0.999,
+        lng: 80 + ((i % side) / side) * 0.999,
+        assignedUserId: o.f.users.A,
+      })),
+    });
+    const c = layer(await map(admin, { bbox: '80,30,81,31', layers: 'customers' }), 'customers');
+    expect(c.total).toBe(side * side);
+    expect(c.clusters!.length).toBeLessThanOrEqual(2000);
+    expect(c.clusters!.reduce((a, x) => a + x.count, 0)).toBe(side * side);
   });
 
   it('rules of the request: a bad box, a node and a person together, an unknown layer → 400', async () => {
