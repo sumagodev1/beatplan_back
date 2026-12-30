@@ -673,6 +673,11 @@ export const ReportResult = z
     /** Labels of columns I asked for (or default ones) that I may not see */
     hiddenFields: z.array(z.string()).optional(),
     /**
+     * One closed week by a node: the structure was corrected after the closure, so the node holds other people here than
+     * in the closed figures above, and the totals can differ from them (P11-C86)
+     */
+    structureChangedSinceClosure: z.literal(true).optional(),
+    /**
      * Rows can be missing: some days of the period are still being calculated (BUILDING) or are older than what was
      * calculated (RETENTION)
      */

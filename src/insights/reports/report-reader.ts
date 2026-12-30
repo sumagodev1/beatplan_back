@@ -106,7 +106,7 @@ export class ReportReader {
       // a customer can be what is searched for
       ...(like && !customer ? [finds(...person)] : []),
     ];
-    const only = byCustomer ? null : await this.few(tx, run, who, []);
+    const only = byCustomer ? null : await this.few(tx, run, ds, who, []);
     const s = await this.source(tx, { ...run, only, inside: (f) => this.placed(run, null, f) }, ds);
     const opens = (gate: Visible) => (byCustomer ? this.access.customer([gate], 'cu') : this.gate(run, gate));
     /** what belongs to a column is closed together with it */
@@ -280,33 +280,40 @@ export class ReportReader {
   private async few(
     tx: Tx,
     run: ReportRun,
+    ds: ReportDataset,
     who: readonly Prisma.Sql[],
     limits: readonly NonNullable<Scoped['limit']>[],
   ): Promise<string[] | null> {
     const { nodeId, territoryNodeId, teamId, userId } = run.filters;
     const until = Prisma.sql`${run.days.to}::date`;
-    const placed = (tree: string, above: Prisma.Sql) => Prisma.sql`u.id IN (
+    // a closed week may keep somebody below a node that a correction of the structure took them away from
+    const kept = (tree: string, nodes: Prisma.Sql) =>
+      ds.keptPaths && !run.beatId
+        ? Prisma.sql`OR u.id IN (SELECT kf.user_id FROM kpi_daily_facts kf
+            WHERE kf.edition = 'CLOSED' AND kf.date BETWEEN ${run.days.from}::date AND ${until}
+              AND ${tree === TERRITORY_TREE ? Prisma.sql`kf.territory_path` : Prisma.sql`kf.org_path`} && ${nodes})`
+        : Prisma.empty;
+    const placed = (tree: string, above: Prisma.Sql, nodes: Prisma.Sql) => Prisma.sql`(u.id IN (
       SELECT pa.user_id FROM node_user_assignments pa
         JOIN hierarchy_closure_history ph ON ph.tree_key = pa.tree_key AND ph.descendant_id = pa.node_id
        WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until} AND ph.valid_from <= ${until}
-         AND ${above})`;
-    const under = (id: string) => Prisma.sql`ph.ancestor_id = ${id}::uuid`;
+         AND ${above}) ${kept(tree, nodes)})`;
+    const under = (tree: string, id: string) =>
+      placed(tree, Prisma.sql`ph.ancestor_id = ${id}::uuid`, Prisma.sql`ARRAY[${id}::uuid]`);
     const all = [
       ...who,
-      ...(nodeId ? [placed(REPORTING_TREE, under(nodeId))] : []),
-      ...(territoryNodeId ? [placed(TERRITORY_TREE, under(territoryNodeId))] : []),
+      ...(nodeId ? [under(REPORTING_TREE, nodeId)] : []),
+      ...(territoryNodeId ? [under(TERRITORY_TREE, territoryNodeId)] : []),
       ...(teamId
         ? [Prisma.sql`u.id IN (SELECT tm.user_id FROM team_memberships tm WHERE tm.team_id = ${teamId}::uuid)`]
         : []),
       ...(userId ? [Prisma.sql`u.id = ${userId}::uuid`] : []),
-      ...limits.map((l) =>
-        placed(
-          l.treeKey,
-          Prisma.sql`ph.depth <= ${l.maxDepth} AND ph.ancestor_id IN (
-            SELECT la.node_id FROM node_user_assignments la
-             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', run.c.today)})`,
-        ),
-      ),
+      ...limits.map((l) => {
+        const mine = Prisma.sql`SELECT la.node_id FROM node_user_assignments la
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', run.c.today)}`;
+        const above = Prisma.sql`ph.depth <= ${l.maxDepth} AND ph.ancestor_id IN (${mine})`;
+        return placed(l.treeKey, above, Prisma.sql`ARRAY(${mine})`);
+      }),
     ];
     const list = await tx.$queryRaw<{ id: string }[]>`
       SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`;
@@ -330,6 +337,35 @@ export class ReportReader {
 
   private placed(run: ReportRun, limit: Scoped['limit'], f: FactPlace): Prisma.Sql {
     return this.figures.within({ subject: { kind: 'ORG' }, filters: run.filters, limit }, run.c.today, f);
+  }
+
+  /**
+   * Does the node of the run hold other work of its closed week than when the week was closed (P11-C86)? Asked for
+   * rows with frozen and live values together: a row lies where the corrected structure has it, with all its values.
+   */
+  async structureChanged(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<boolean> {
+    if (run.edition !== 'CLOSED' || ds.keptPaths || !(run.filters.nodeId || run.filters.territoryNodeId)) return false;
+    if (!run.columns.some((c) => ds.frozen?.includes(c.key))) return false;
+    const f = { user: Prisma.sql`f.user_id`, day: Prisma.sql`f.day` };
+    const kept = this.placed(run, null, {
+      ...f,
+      org: Prisma.sql`f.org_node_id`,
+      territory: Prisma.sql`f.territory_node_id`,
+      paths: { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` },
+    });
+    // the place of a row, as `within` asks it
+    const now = this.placed(run, null, {
+      ...f,
+      org: placeOn('f', REPORTING_TREE),
+      territory: placeOn('f', TERRITORY_TREE),
+    });
+    const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM (
+        SELECT t.user_id, t.date AS day, t.org_node_id, t.territory_node_id, t.org_path, t.territory_path
+          FROM kpi_daily_facts t
+         WHERE t.edition = 'CLOSED' AND t.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date) f
+         WHERE (${kept}) <> (${now})) AS some`;
+    return x!.some;
   }
 
   /** Is the structure of the past complete for the filters of this run? */
@@ -658,7 +694,7 @@ export class ReportReader {
       for (const [k, who] of kinds) {
         if (why.has(k)) continue;
         // usually nobody: then no row has to be read
-        const only = await this.few(tx, run, [who], limits);
+        const only = await this.few(tx, run, ds, [who], limits);
         if (only?.length === 0) continue;
         const s = await this.source(
           tx,

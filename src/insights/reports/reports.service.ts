@@ -402,6 +402,7 @@ export class ReportsService {
     const cells = await this.cells(tx, report, page.rows);
     const kpis = await this.kpiTotals(tx, report, page.people);
     const incomplete = await this.reader.incomplete(tx, run, ds, input.q);
+    const moved = await this.reader.structureChanged(tx, run, ds);
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
     const head = await this.figures.head(tx, p, e, tiles);
@@ -461,6 +462,7 @@ export class ReportsService {
       ...(hidden ? { hiddenPeople: true as const } : {}),
       ...(why.length ? { hiddenPeopleWhy: why } : {}),
       ...(report.hiddenFields.length ? { hiddenFields: report.hiddenFields } : {}),
+      ...(moved ? { structureChangedSinceClosure: true as const } : {}),
       ...(incomplete ? { incomplete } : {}),
     };
   }
@@ -495,6 +497,8 @@ export class ReportsService {
     return {
       ...this.totalCells(run, totals, kpis),
       count: totals.count,
+      /** The file says so, as the screen does (`structureChangedSinceClosure`) */
+      structureChanged: await this.reader.structureChanged(tx, run, ds),
       hidden: totals.hidden || kpis.hidden,
       behind: [...new Set([...totals.behind, ...kpis.behind])],
     };

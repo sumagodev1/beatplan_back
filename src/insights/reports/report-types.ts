@@ -5,7 +5,7 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
-import type { Filters } from '../kpi/figure-reader.js';
+import type { Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 export type Labels = { en: string; hi?: string; mr?: string };
@@ -134,7 +134,8 @@ export type ReportRun = {
    */
   inside?: (f: FactPlace) => Prisma.Sql;
 };
-export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql>;
+/** `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7) */
+export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & { paths?: Paths };
 /** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
 export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 
@@ -244,6 +245,8 @@ type DatasetBase = {
   closedRows?(run: ReportRun): boolean;
   /** 'SOURCE': the source applies `run.inside` to every fact itself */
   within?: 'SOURCE';
+  /** Frozen values of a closed week count by the structure that the week keeps (`FactPlace.paths`, §2.7) */
+  keptPaths?: true;
   /** Condition on the value of a column as the caller sees it (a value that is closed to them matches nothing) */
   after?(run: ReportRun): { column: string; where: (value: Prisma.Sql) => Prisma.Sql } | null;
   /** Why the figures of the whole period are not complete: their totals are then empty with this reason (§2.6) */
