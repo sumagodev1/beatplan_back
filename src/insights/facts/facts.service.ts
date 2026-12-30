@@ -93,6 +93,33 @@ export function setAsideSql(tenantId: string, userIds: string[], days: string[],
 const orgKey = orgFactsKey;
 
 export type FactPairs = { userIds: string[]; days: IsoDay[] };
+/** Person-days written by one statement at most (perf, P11-B112) */
+export const FACT_WRITE_SLICE = 500;
+/**
+ * The person-days in slices of at most `size`, person by person: the days of one person are never cut into two slices
+ * (each statement reads the database as it is when it starts, so every person is read in one state; P11-B112). People
+ * in the order they first appear, their days in their order; a person with more days than `size` is a slice alone.
+ */
+export function* slices(pairs: FactPairs, size = FACT_WRITE_SLICE): Generator<FactPairs> {
+  const byUser = new Map<string, IsoDay[]>();
+  pairs.userIds.forEach((u, i) => {
+    const d = byUser.get(u);
+    if (d) d.push(pairs.days[i]!);
+    else byUser.set(u, [pairs.days[i]!]);
+  });
+  let part: FactPairs = { userIds: [], days: [] };
+  for (const [u, days] of byUser) {
+    if (part.userIds.length && part.userIds.length + days.length > size) {
+      yield part;
+      part = { userIds: [], days: [] };
+    }
+    for (const d of days) {
+      part.userIds.push(u);
+      part.days.push(d);
+    }
+  }
+  if (part.userIds.length) yield part;
+}
 type Gone = { user_id: string; date: string; reason: string };
 /** Reason of the marks a tracking batch writes (migration kpi_sources, trigger on tracking_batches). */
 const TRACKING_MARK = 'tracking_batches';
@@ -182,12 +209,69 @@ export class FactsService implements OnModuleInit {
     };
   }
 
+  /** Person-days per statement of every write of facts (P11-B112); a field, so a test can cut a small fixture. */
+  sliceSize = FACT_WRITE_SLICE;
+
+  /**
+   * The measures of plans, visits, forms and customers ({@link writeFactsSql}) of these person-days into the LIVE rows,
+   * slice by slice (P11-B112): the statements join the person-days with themselves and PostgreSQL underestimates a list
+   * from parameters, so one statement for a whole week of the organization grew with the square of its size; a slice
+   * keeps the work linear. Each person is read in one state of the database (person by person, {@link slices}).
+   */
+  async writeSources(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
+    let n = 0;
+    for (const part of slices(pairs, this.sliceSize)) n += await this.writeSourcesSlice(tx, c, part);
+    return n;
+  }
+
+  /**
+   * {@link writeSources} for a result that is kept as one whole (the closure, the closed copy, the preview of a week):
+   * the slices read the database at different moments, so a change between two of them — a visit handed over from a
+   * person already written to one written later — would count for both people or for neither. So the marks of these
+   * person-days are noted before the first slice, and after the last one every pair with a mark that was not there is
+   * written again, all together in one statement that reads its marks and its sources in one state. A change marks
+   * every person it touches (a hand-over both), so it counts for all of them or, committed after that statement, for
+   * none (its mark stays: the live value then differs, "changed since the closure"). The moment of a mark
+   * (`marked_at`) is not used: it is the start of the writing transaction, which can lie before the first slice although
+   * it commits after it.
+   */
+  async writeSourcesSteady(tx: Tx, c: FactContext, pairs: FactPairs, from: IsoDay, to: IsoDay): Promise<number> {
+    if (!pairs.userIds.length) return 0;
+    await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.fact_marks_seen`;
+    await tx.$executeRaw`
+      CREATE TEMP TABLE fact_marks_seen ON COMMIT DROP AS
+      SELECT m.id FROM kpi_dirty_marks m
+       WHERE m.tenant_id = ${c.tenantId}::uuid AND m.date BETWEEN ${from}::date AND ${to}::date`;
+    let n = await this.writeSources(tx, c, pairs);
+    const parts = [...slices(pairs, this.sliceSize)];
+    if (parts.length > 1)
+      n += await this.writeSourcesSlice(
+        tx,
+        c,
+        pairs,
+        Prisma.sql`NOT EXISTS (SELECT 1 FROM pg_temp.fact_marks_seen s WHERE s.id = m.id)`,
+      );
+    await tx.$executeRaw`DROP TABLE pg_temp.fact_marks_seen`;
+    return n;
+  }
+
+  /** One slice of {@link writeSources}: one statement (`marked`: see writeFactsSql). */
+  async writeSourcesSlice(tx: Tx, c: FactContext, part: FactPairs, marked?: Prisma.Sql): Promise<number> {
+    return tx.$executeRaw(writeFactsSql(c, part.userIds, part.days, marked));
+  }
+
   /** Writes the LIVE facts of these (person, day) pairs from the sources (caller holds the locks). */
   async write(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
-    if (!pairs.userIds.length) return 0;
+    // in slices, person by person (P11-B112, see writeSources): every statement of a slice joins its person-days
+    let n = 0;
+    for (const part of slices(pairs, this.sliceSize)) n += await this.writeSlice(tx, c, part);
+    return n;
+  }
+
+  private async writeSlice(tx: Tx, c: FactContext, pairs: FactPairs): Promise<number> {
     // late positions: the summary of a marked past day is made again first (v2.3)
     await this.gps.summarizeLate(tx, c, pairs.userIds, pairs.days);
-    const n = await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    const n = await this.writeSourcesSlice(tx, c, pairs);
     // B3c: the other sources into the rows just written (same transaction)
     const cuts = await this.gps.cuts(tx, c);
     await tx.$executeRaw(writeWorkSql(c, pairs.userIds, pairs.days, cuts));
@@ -249,6 +333,25 @@ export class FactsService implements OnModuleInit {
     await this.write(tx, await this.context(tx, tenantId, today, now), pairs);
     await this.markPeriods(tx, tenantId, today, pairs.days);
     return picked.length;
+  }
+
+  /**
+   * The week closure (B4b): every open mark of these days calculated in full now, in the closure's own transaction,
+   * which holds the organization lock. Set-aside days ("failed:") stay with the job.
+   */
+  async writeMarkedDays(tx: Tx, tenantId: string, today: IsoDay, from: IsoDay, to: IsoDay): Promise<number> {
+    const gone = await tx.$queryRaw<Gone[]>`
+      DELETE FROM kpi_dirty_marks m
+       WHERE m.tenant_id = ${tenantId}::uuid AND m.date BETWEEN ${from}::date AND ${to}::date
+         AND m.reason NOT LIKE 'failed:%'
+      RETURNING m.user_id::text, m.date::text, m.reason`;
+    if (!gone.length) return 0;
+    const pairs = [...new Map(gone.map((g) => [`${g.user_id}|${g.date}`, g])).values()];
+    await this.requeueLate(tx, tenantId, today, gone);
+    const days = pairs.map((g) => g.date);
+    await this.write(tx, await this.context(tx, tenantId, today), { userIds: pairs.map((g) => g.user_id), days });
+    await this.markPeriods(tx, tenantId, today, days);
+    return pairs.length;
   }
 
   /**
