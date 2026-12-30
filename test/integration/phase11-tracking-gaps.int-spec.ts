@@ -231,6 +231,17 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     const columns = ['day', 'person', 'gaps', 'gps_off'];
     const off = async (d = period) => {
       const r = await run({ period: d, userId: org.p.P3 }, columns);
+      const file = await reportFile(
+        h,
+        {
+          tenantId: org.tenantId,
+          userId: (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id,
+        },
+        'RPT-07',
+        { columns, filters: { nodeId: org.n.RX, period: d, userId: org.p.P3 } },
+        5,
+      );
+      expect(file.rows).toEqual(r.rows);
       return r.rows.map((x) => x.cells.gps_off);
     };
     await night(['marks']);

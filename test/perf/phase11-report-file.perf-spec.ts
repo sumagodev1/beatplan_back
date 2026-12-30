@@ -120,6 +120,9 @@ describeDb(`Phase 11 stress — a file of RPT-10 with ${N * PER} customers`, () 
       rows += value.rows.length;
       after = value.next;
       times.push(ms);
+      // a run that is stopped early still says how long a batch is
+      if (times.length <= 3 || times.length % 10 === 0)
+        process.stdout.write(`[perf] phase11 file of RPT-10, batch ${times.length}: ${ms} ms\n`);
     } while (after);
     const totals = await step((tx, report) => reports.totals(tx, report, {}));
     const said = { rows, batch: BATCH, batches: times.length, first: times.slice(0, 3), longest: Math.max(...times) };
