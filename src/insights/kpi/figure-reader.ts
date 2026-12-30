@@ -113,6 +113,18 @@ const onPath = (ancestor: string, path: Prisma.Sql): Prisma.Sql => Prisma.sql`${
 const byPath = (path: Prisma.Sql, kept: Prisma.Sql, history: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`(CASE WHEN ${path} IS NOT NULL THEN ${kept} ELSE ${history} END)`;
 
+/**
+ * Every person's primary place in a tree on `day`, one row per person (`user_id`, `node_id`): the latest assignment, as
+ * a lookup per person picks it (effective_from, then created_at). Read once for all people; looked up person by person,
+ * PostgreSQL takes the GiST index of node_user_assignments (node before user) and reads about 115 pages each time
+ * (B9 speed review, a24b0e4d3719ed4d7's plans).
+ */
+export const placedOn = (treeKey: string, day: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a
+     WHERE a.tree_key = ${treeKey} AND a.is_primary AND a.effective_from <= ${day}
+       AND (a.effective_to IS NULL OR a.effective_to >= ${day})
+     ORDER BY a.user_id, a.effective_from DESC, a.created_at DESC`;
+
 /** Row `a` of the closure history counts on `day`. */
 const onDay = (a: string, day: Prisma.Sql) => {
   const t = Prisma.raw(a);
@@ -252,6 +264,50 @@ export class FigureReader {
         // stays the stored path alone (above), and what may be opened stays today's rule
         parts.push(byPath(p, Prisma.sql`(${kept} OR ${history})`, history));
       } else parts.push(history);
+    }
+    return andAll(parts);
+  }
+
+  /**
+   * The rule of `within` for a person with their primary places of `day` (`placedOn`), as a condition on the person
+   * alone: for records that carry no place of their own (tasks, plans, beats). Each part is one set of people, read once
+   * for the whole statement; never the place looked up again for every row (B9 speed review).
+   * Keep the form `(user IN (SELECT …)) IS TRUE`: it stays a hashed subplan. Written as a JOIN or a plain IN, PostgreSQL
+   * may turn it into a join, and with a wrong estimate (one row expected, 30 000 read — the day condition on a due time)
+   * it compares every row with every person (150 million comparisons, 12 s). Do not "tidy" it into a join.
+   */
+  personWithin(s: Scoped, today: IsoDay, user: Prisma.Sql, day: Prisma.Sql = Prisma.sql`${today}::date`): Prisma.Sql {
+    const among = (people: Prisma.Sql) => Prisma.sql`(${user} IN (${people})) IS TRUE`;
+    const placedIn = (tree: string, inside: (node: Prisma.Sql) => Prisma.Sql) =>
+      among(Prisma.sql`SELECT p.user_id FROM (${placedOn(tree, day)}) p WHERE ${inside(Prisma.sql`p.node_id`)}`);
+    const parts: Prisma.Sql[] = [];
+    if (s.subject.kind === 'NODE') {
+      const { treeKey, id } = s.subject;
+      parts.push(placedIn(treeKey, (n) => inSubtree(treeKey, id, n, day)));
+    } else if (s.subject.kind === 'USER') parts.push(Prisma.sql`${user} = ${s.subject.id}::uuid`);
+    const { nodeId, territoryNodeId, teamId, userId } = s.filters;
+    if (nodeId) parts.push(placedIn(REPORTING_TREE, (n) => inSubtree(REPORTING_TREE, nodeId, n, day)));
+    if (territoryNodeId)
+      parts.push(placedIn(TERRITORY_TREE, (n) => inSubtree(TERRITORY_TREE, territoryNodeId, n, day)));
+    if (teamId)
+      parts.push(
+        among(Prisma.sql`SELECT tm.user_id FROM team_memberships tm
+          WHERE tm.team_id = ${teamId}::uuid AND tm.effective_from <= ${day}
+            AND (tm.effective_to IS NULL OR tm.effective_to >= ${day})`),
+      );
+    if (userId) parts.push(Prisma.sql`${user} = ${userId}::uuid`);
+    if (s.limit && s.subject.kind !== 'USER') {
+      const l = s.limit;
+      parts.push(
+        placedIn(
+          l.treeKey,
+          (n) => Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
+               ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
+               AND lh.descendant_id = ${n} AND lh.depth <= ${l.maxDepth}
+               AND lh.valid_from <= ${day} AND (lh.valid_to IS NULL OR lh.valid_to > ${day}))`,
+        ),
+      );
     }
     return andAll(parts);
   }
@@ -590,6 +646,7 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
+          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`}
           AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, r, last) : null;
@@ -603,6 +660,23 @@ export class FigureReader {
       SELECT DISTINCT w.user_id::text AS id FROM (${Prisma.join(parts, ' UNION ALL ')}) w
        ${limit ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`;
     return rows.map((x) => x.id);
+  }
+
+  /**
+   * For an area (a node below the top): the facts whose place was ever below it, as one set read once, in front of the
+   * dated check of the subtree, which stays. Without it the dated check runs for every fact of the organization (an area
+   * manager's hidden people: 711 000 of 722 000 pages, 727 → 104 ms, B9 speed review). Not for the top node: there it
+   * gains nothing and cost more in a24b0e4d's measurement (489 → 934 ms). IS TRUE keeps it a hashed subplan.
+   */
+  private async nodesFirst(tx: Tx, s: Scoped): Promise<Prisma.Sql> {
+    if (s.subject.kind !== 'NODE') return Prisma.sql`TRUE`;
+    const { treeKey, id } = s.subject;
+    const [n] = await tx.$queryRaw<{ top: boolean }[]>`
+      SELECT parent_id IS NULL AS top FROM hierarchy_nodes WHERE id = ${id}::uuid`;
+    if (!n || n.top) return Prisma.sql`TRUE`;
+    const place = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_node_id` : Prisma.sql`f.org_node_id`;
+    return Prisma.sql`(${place} IN (SELECT x.descendant_id FROM hierarchy_closure_history x
+      WHERE x.tree_key = ${treeKey} AND x.ancestor_id = ${id}::uuid)) IS TRUE`;
   }
 
   /**

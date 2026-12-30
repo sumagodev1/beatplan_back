@@ -1,7 +1,6 @@
 import { officeGeofences } from './office-geofences.js';
 import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
 import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
-import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -28,7 +27,6 @@ import type { AreaGeometry } from '../geo/geo.js';
 import {
   AttendanceContext,
   ATTENDANCE_MODULE,
-  attendanceEmployeeSql,
   attPolicy,
   type AttMasters,
   type AttPolicy,
@@ -194,15 +192,6 @@ export class AttendanceService implements OnModuleInit {
       everyMinutes: 15,
       runChunked: async (inTx, tenantId, _day, _hhmm, now) => ({
         autoCheckedOut: await this.autoCheckoutChunks(inTx, tenantId, now),
-      }),
-    });
-    this.field.addStep({
-      key: 'dayClose',
-      order: 20,
-      modules: [ATTENDANCE_MODULE],
-      everyMinutes: 60,
-      runChunked: async (inTx, tenantId, day, hhmm, now) => ({
-        daysClosed: await this.dayCloseChunks(inTx, tenantId, day, hhmm, now),
       }),
     });
   }
@@ -1002,6 +991,8 @@ export class AttendanceService implements OnModuleInit {
       tx,
       done.flatMap(({ row, at }) => {
         const day = dateToDay(row.date);
+        // §2.6 (B3e): days that were open for longer get no message now; row, event and audit are enough
+        if (day < addDays(today, -1)) return [];
         const mgr = managers.get(row.userId);
         return [
           {
@@ -1028,153 +1019,6 @@ export class AttendanceService implements OnModuleInit {
       }),
     );
     return { closed: done.length, last };
-  }
-
-  /**
-   * Day close: rows for every active employee with the attendance permission and no row on the closed days —
-   * HOLIDAY / WEEKLY_OFF (source CALENDAR) or ABSENT (source JOB). Rows that already exist are not touched (their
-   * status was computed when they were written). Closes the previous 3 days, and today once the organization's auto
-   * check-out time has passed. Idempotent. Set-based (review M3 / M14): chunks of {@link STEP_CHUNK} employees per
-   * day, each in its own transaction, with every employee's own effective policy.
-   */
-  async dayCloseChunks(inTx: StepTx, tenantId: string, today: IsoDay, hhmm: string, now: Date): Promise<number> {
-    const plan = await inTx(async (tx) => {
-      const org = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
-      return { tz: await this.ctx.tz(tx, tenantId), orgAuto: attPolicy(org.policyDefaults).autoCheckoutTime };
-    });
-    const days = [addDays(today, -3), addDays(today, -2), addDays(today, -1), ...(hhmm >= plan.orgAuto ? [today] : [])];
-    let n = 0;
-    for (const day of days) {
-      let after = '00000000-0000-0000-0000-000000000000';
-      for (;;) {
-        const r = await inTx((tx) => this.dayCloseChunk(tx, tenantId, plan.tz, day, now, after));
-        n += r.created;
-        if (!r.last) break;
-        after = r.last;
-      }
-    }
-    return n;
-  }
-
-  /** One transaction: the whole step (tests / small organizations). */
-  async dayClose(tx: Tx, tenantId: string, today: IsoDay, hhmm: string, now: Date): Promise<number> {
-    return this.dayCloseChunks((fn) => fn(tx), tenantId, today, hhmm, now);
-  }
-
-  private async dayCloseChunk(
-    tx: Tx,
-    tenantId: string,
-    tz: string,
-    day: IsoDay,
-    now: Date,
-    after: string,
-  ): Promise<{ created: number; last: string | null }> {
-    // candidates in id order (cursor), then those without a live row of the day
-    const people = await tx.$queryRaw<{ id: string; missing: boolean }[]>`
-      SELECT u.id::text,
-             NOT EXISTS (SELECT 1 FROM attendance_days a
-                          WHERE a.user_id = u.id AND a.date = ${day}::date AND a.deleted_at IS NULL) AS missing
-        FROM users u
-       WHERE u.status = 'ACTIVE' AND u.created_at < ${startOfDayIn(addDays(day, 1), tz)} AND u.id > ${after}::uuid
-         AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}
-       ORDER BY u.id LIMIT ${STEP_CHUNK}`;
-    const last = people.length === STEP_CHUNK ? people[people.length - 1]!.id : null;
-    const candidates = people.filter((p) => p.missing).map((p) => p.id);
-    if (!candidates.length) return { created: 0, last };
-    // review re-check S2: under the day lock of each candidate (a check-in / leave decision of the day waits or has
-    // committed), people who have a live row by now are skipped; one person never fails the chunk
-    await this.ctx.lockDays(tx, candidates, day);
-    const live = new Set(
-      (
-        await tx.attendanceDay.findMany({
-          where: { userId: { in: candidates }, date: dayToDate(day), deletedAt: null },
-          select: { userId: true },
-        })
-      ).map((r) => r.userId),
-    );
-    const ids = candidates.filter((u) => !live.has(u));
-    if (!ids.length) return { created: 0, last };
-    const [cls, policies, masters, gone] = await Promise.all([
-      this.ctx.classify(tx, day, ids),
-      this.ctx.policiesOf(tx, tenantId, ids),
-      this.ctx.masters(tx),
-      // a removed row of the day (cancelled leave) comes back with its id, so phones get an update, not a twin
-      tx.attendanceDay.findMany({
-        where: { userId: { in: ids }, date: dayToDate(day), deletedAt: { not: null }, checkInAt: null },
-        orderBy: { updatedAt: 'desc' },
-      }),
-    ]);
-    const goneOf = new Map<string, AttendanceDay>();
-    for (const g of gone) if (!goneOf.has(g.userId)) goneOf.set(g.userId, g);
-    const rows = ids.map((userId) => {
-      const c = cls.get(userId);
-      const prev = goneOf.get(userId);
-      const base = {
-        id: prev?.id ?? randomUUID(),
-        userId,
-        date: dayToDate(day),
-        source: c?.nonWorking ? 'CALENDAR' : 'JOB',
-        checkInAt: null,
-        checkOutAt: null,
-        breakMinutes: 0,
-        workTypeCode: null,
-        flags: [] as string[],
-        statusCode: null,
-      };
-      const st = this.ctx.statusFields(base, { tz, policy: policies.get(userId)!, masters, cls: c, closed: true })!;
-      return { base, st, prev };
-    });
-    const written = new Set<string>();
-    const fresh = rows.filter((r) => !r.prev);
-    if (fresh.length)
-      for (const r of await tx.attendanceDay.createManyAndReturn({
-        select: { id: true },
-        data: fresh.map(({ base, st }) => ({
-          id: base.id,
-          tenantId,
-          userId: base.userId,
-          date: base.date,
-          source: base.source,
-          ...st,
-          version: 1,
-          createdAt: now,
-          updatedAt: now,
-        })),
-        skipDuplicates: true,
-      }))
-        written.add(r.id);
-    // a removed row comes back only as it was read: still removed, same version, no check-in
-    for (const { base, st, prev } of rows.filter((r) => r.prev)) {
-      const n = await tx.attendanceDay.updateMany({
-        where: { id: prev!.id, version: prev!.version, deletedAt: { not: null }, checkInAt: null },
-        data: {
-          deletedAt: null,
-          source: base.source,
-          checkInAt: null,
-          checkOutAt: null,
-          leaveTypeCode: null,
-          note: null,
-          ...st,
-          version: { increment: 1 },
-          updatedAt: now,
-        },
-      });
-      if (n.count === 1) written.add(base.id);
-    }
-    await this.ctx.events(
-      tx,
-      rows
-        .filter(({ base }) => written.has(base.id))
-        .map(({ base, st }) => ({
-          tenantId,
-          day: base,
-          kind: 'DAY_CLOSED',
-          at: now,
-          source: 'JOB',
-          data: { statusCode: st.statusCode },
-        })),
-    );
-    return { created: written.size, last };
   }
 
   // ───────────────────────────── phone reads ─────────────────────────────

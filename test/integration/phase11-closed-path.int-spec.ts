@@ -449,4 +449,58 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
       (Number(one(adminBefore.items, 'completed_visits').value) + 5).toFixed(2),
     );
   }, 180_000);
+
+  it('the people of an area in a closed week go by the stored path, also where the structure history never had it (B9 nodesFirst LIVE only)', async () => {
+    // a node that stood below North when the week was closed and was corrected later so that it never did: its closed row
+    // keeps the path Root › North › Ghost, the structure history has no Ghost below North at any time. The shortcut of B9
+    // ("facts ever placed below the area", read from the history) would drop the row from North's people
+    const south = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: f.nodes.south } });
+    const ghost = await h.owner.hierarchyNode.create({
+      data: {
+        tenantId: f.tenantId,
+        treeKey: south.treeKey,
+        levelId: south.levelId,
+        parentId: f.nodes.root,
+        code: 'GHOST',
+        name: 'Ghost',
+        createdAt: new Date('2026-11-01T00:00:00Z'),
+      },
+    });
+    const worker = await h.owner.user.create({
+      data: {
+        tenantId: f.tenantId,
+        employeeCode: 'KFX-GHOST',
+        name: 'Ghost worker',
+        mobile: '9100000994',
+        status: 'ACTIVE',
+        createdAt: new Date('2026-01-01T06:00:00Z'),
+      },
+    });
+    await h.owner.kpiDailyFact.create({
+      data: {
+        tenantId: f.tenantId,
+        userId: worker.id,
+        date: new Date(`${FIX.from}T00:00:00Z`),
+        edition: 'CLOSED',
+        orgNodeId: ghost.id,
+        orgPath: [f.nodes.root, f.nodes.north, ghost.id],
+        completedVisits: 2,
+      },
+    });
+    const ever = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM hierarchy_closure_history
+       WHERE tree_key = 'ORG_REPORTING' AND ancestor_id = ${f.nodes.north}::uuid AND descendant_id = ${ghost.id}::uuid`;
+    expect(ever[0]!.n).toBe(0);
+    const people = (as: Record<string, string>) =>
+      ask<Parts>(as, 'breakdown', { by: 'PEOPLE', codes: ['completed_visits'], subject: subjectOf(f, 'north') });
+    // whoever sees everybody: the person is a row of North's closed week
+    const all = await people(admin);
+    expect(all.rows.map((r) => r.key.id)).toEqual(expect.arrayContaining([f.users.A, f.users.B, worker.id]));
+    // the North lead: the person is out of scope today, so hidden — and said so
+    const north = (await webLogin(h, f.T.code, '9100000992', DEMO_PASSWORD)).headers;
+    const lead = await people(north);
+    expect(lead.rows.map((r) => r.key.id)).toEqual(expect.arrayContaining([f.users.A, f.users.B]));
+    expect(lead.rows.map((r) => r.key.id)).not.toContain(worker.id);
+    expect(lead.hiddenPeople).toBe(true);
+  }, 120_000);
 });

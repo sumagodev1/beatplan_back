@@ -3,6 +3,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { countedItemSql, plannedOnceSql } from '../../planning/kpi-engine.js';
 import { visitPlannedSql } from '../../visits/visit-counts.js';
+import { missedExceptionSql, missedItemSql, pendingItemSql } from '../../planning/plan-item-states.js';
 
 /**
  * Daily facts of plans, visits, forms and customers (PHASE11_CONTRACT §2.4, B3b): one set-based statement for many
@@ -72,8 +73,7 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     ii AS (
       SELECT i.user_id, i.date, i.item_type, i.state,
              ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, c.liveKeys)} AS once,
-             EXISTS (SELECT 1 FROM exception_events e
-                      WHERE e.plan_item_id IN (i.id, i.source_item_id) AND e.kind = 'MISSED') AS missed_ex,
+             ${missedExceptionSql(Prisma.sql`i`)} AS missed_ex,
              EXISTS (SELECT 1 FROM carry_forward_records cf
                       WHERE cf.from_item_id = i.id AND cf.decision = 'CARRY_FORWARD') AS carried
         FROM p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date
@@ -85,10 +85,10 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
       SELECT user_id, date,
              count(*) FILTER (WHERE item_type = 'VISIT' AND once) AS planned,
              count(*) FILTER (WHERE item_type = 'VISIT' AND once AND state NOT IN ('PLANNED', 'PENDING')) AS planned_settled,
-             count(*) FILTER (WHERE item_type = 'VISIT' AND once AND state NOT IN ('EXECUTED', 'CANCELLED')
-                                AND (state = 'MISSED' OR missed_ex)) AS missed,
              count(*) FILTER (WHERE item_type = 'VISIT' AND once
-                                AND (state = 'PENDING' OR (state = 'PLANNED' AND date < ${c.today}::date))) AS pending,
+                                AND ${missedItemSql(Prisma.sql`state`, Prisma.sql`missed_ex`)}) AS missed,
+             count(*) FILTER (WHERE item_type = 'VISIT' AND once
+                                AND ${pendingItemSql(Prisma.sql`state`, Prisma.sql`date`, c.today)}) AS pending,
              count(*) FILTER (WHERE item_type = 'VISIT' AND state NOT IN ('EXECUTED', 'CANCELLED') AND carried) AS carried,
              count(*) FILTER (WHERE item_type = 'VISIT' AND state = 'RESCHEDULED') AS rescheduled,
              count(*) FILTER (WHERE item_type = 'VISIT' AND state = 'REASSIGNED') AS reassigned,

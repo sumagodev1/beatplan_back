@@ -29,6 +29,7 @@ import {
   FiguresService,
   type KpiValueView,
   type Planned,
+  type FigureOptions,
   type ValueOptions,
 } from './figures.service.js';
 
@@ -63,6 +64,7 @@ export class KpiBreakdownService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     input: Input,
+    opts: FigureOptions = {},
   ): Promise<Answer> {
     const f = this.figures;
     this.combination(input);
@@ -73,38 +75,74 @@ export class KpiBreakdownService {
       if (kind !== 'ORG' && input.tree) refuse('tree');
       return p;
     };
-    return f.answer(auth, authz, modules, make, async (tx, plan) => {
-      const rows = await this.rows(tx, plan, input);
-      const e = await f.evaluate(tx, plan, rows.of, rows.first);
-      const ids = rows.list.map((r) => r.id);
-      const order = await this.order(plan, input, rows, (only) =>
-        f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
-      );
-      const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
-      const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
-      const totals = values.get(TOTAL)!;
-      await f.logLocation(tx, plan, e);
-      const hidden =
-        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
-        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
-      return {
-        ...(await f.head(tx, plan, e, totals)),
-        omitted: plan.omitted,
-        columns: plan.items.map((i, n) => ({
-          code: i.kpi.code,
-          label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
-          unit: totals[n]!.unit,
-          direction: i.version.direction,
-        })),
-        rows: page.map((r) => ({
-          key: r.key,
-          values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
-        })),
-        totals,
-        pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
-        ...(hidden ? { hiddenPeople: true as const } : {}),
-      };
-    });
+    return f.answer(
+      auth,
+      authz,
+      modules,
+      make,
+      async (tx, plan) => {
+        const rows = await this.rows(tx, plan, input);
+        const e = await f.evaluate(tx, plan, rows.of, rows.first);
+        const ids = rows.list.map((r) => r.id);
+        const order = await this.order(plan, input, rows, (only) =>
+          f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
+        );
+        const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
+        const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
+        const totals = values.get(TOTAL)!;
+        await f.logLocation(tx, plan, e);
+        const hidden =
+          [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
+          (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
+        return {
+          ...(await f.head(tx, plan, e, totals)),
+          omitted: plan.omitted,
+          columns: plan.items.map((i, n) => ({
+            code: i.kpi.code,
+            label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
+            unit: totals[n]!.unit,
+            direction: i.version.direction,
+          })),
+          rows: page.map((r) => ({
+            key: r.key,
+            values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
+          })),
+          totals,
+          pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
+          ...(hidden ? { hiddenPeople: true as const } : {}),
+        };
+      },
+      opts,
+    );
+  }
+
+  /**
+   * Only `hiddenPeople` of the PEOPLE breakdown of `input` (§2.8a): whether people out of scope today worked in the
+   * subject's period, without calculating any figure or row. Stops at the first such person; false at once for figures
+   * the caller sees for the whole organization. For callers that need the yes/no only (the calendar of a node, B9).
+   */
+  async hasHiddenPeople(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+    opts: FigureOptions = {},
+  ): Promise<boolean> {
+    const f = this.figures;
+    const asked = { ...input, by: 'PEOPLE' as const, page: 1, pageSize: 1 };
+    this.combination(asked);
+    return f.answer(
+      auth,
+      authz,
+      modules,
+      (tx, c) => f.plan(tx, c, asked, {}),
+      (tx, plan) => {
+        // the asks of each figure, as evaluate() makes them (no figure is read or calculated here)
+        for (const i of plan.items) i.asks ??= f.asksOf(plan, i);
+        return this.hiddenPeople(tx, plan);
+      },
+      opts,
+    );
   }
 
   private combination(input: Input): void {
