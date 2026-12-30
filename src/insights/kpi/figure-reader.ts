@@ -24,6 +24,9 @@ export const rangeKey = (r: Range): string => `${r.edition}|${r.from}|${r.to}`;
 /** A subtree scope with a depth counts only placements within it, from the caller's own nodes (§2.8). */
 export type DepthLimit = { treeKey: string; actorId: string; maxDepth: number };
 export type Scoped = { subject: Subject; filters: Filters; limit: DepthLimit | null };
+/** The one person whose figures these are; null = more than one. */
+export const personOf = (s: Scoped): string | null =>
+  s.subject.kind === 'USER' ? s.subject.id : (s.filters.userId ?? null);
 /**
  * The measures of one figure with location data (§2.8b): ALL of them count the same people, so distance ÷ visits has
  * both sides from the same rows. `open` = whose rows count; null = everybody's (ORG scope on gps.timeline.view). It is a
@@ -80,7 +83,18 @@ export const TOTAL = '';
 export type MeasureSum = { v: string | null; missing?: IsoDay; people?: People };
 export type Sums = Map<string, Map<string, Record<string, MeasureSum>>>;
 
-export type FigureClock = { tenantId: string; today: IsoDay; timezone: string; /** the caller */ actorId: string };
+export type FigureClock = {
+  tenantId: string;
+  today: IsoDay;
+  timezone: string;
+  /** The caller */
+  actorId: string;
+  /**
+   * Coverage of many people that the job is about to store is not calculated here: BUILDING until then. One that is only
+   * compared with is not calculated either (WEB_ONLY)
+   */
+  storedOnly?: boolean;
+};
 /** Measures that count the whole period, also the days after today (§2.2 "Running period"). */
 export const WHOLE_PERIOD: ReadonlySet<string> = new Set(['planned_visits', 'planned_activities']);
 /** Location data (§2.8b): the catalogue says it, never the name of a measure. */
@@ -112,6 +126,7 @@ const onPath = (ancestor: string, path: Prisma.Sql): Prisma.Sql => Prisma.sql`${
  */
 const byPath = (path: Prisma.Sql, kept: Prisma.Sql, history: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`(CASE WHEN ${path} IS NOT NULL THEN ${kept} ELSE ${history} END)`;
+
 /**
  * Every person's primary place in a tree on `day`, one row per person (`user_id`, `node_id`): the latest assignment, as
  * a lookup per person picks it (effective_from, then created_at). Read once for all people; looked up person by person,
@@ -258,7 +273,10 @@ export class FigureReader {
         const kept = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la
            WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
              AND la.node_id = ANY(${p}) AND cardinality(${p}) - array_position(${p}, la.node_id) <= ${l.maxDepth})`;
-        parts.push(byPath(p, kept, history));
+        // P11-C91: within the depth along the stored path OR by the structure history of the row's day, so a back-dated
+        // correction counts as for a live row and a move of today changes nothing; which rows belong to the asked node
+        // stays the stored path alone (above), and what may be opened stays today's rule
+        parts.push(byPath(p, Prisma.sql`(${kept} OR ${history})`, history));
       } else parts.push(history);
     }
     return andAll(parts);
@@ -572,7 +590,7 @@ export class FigureReader {
     if (rows?.by === 'DAY') throw new Error('a period measure cannot be split by day');
     if (r.from > c.today) return; // it has not begun: nothing is due yet
     const last = r.to < c.today ? r.to : c.today;
-    const rel = await this.periodRows(tx, c, r, last);
+    const rel = await this.periodRows(tx, c, s, r, last);
     if (!rel) return;
     const cols = measures.map((m, i) => {
       return Prisma.sql`COALESCE(sum(${column(m)}), 0)::text AS ${name(`m${i}`)}`;
@@ -609,12 +627,17 @@ export class FigureReader {
     return p?.id ?? null;
   }
 
+  /** The next run of the job stores coverage of exactly these days (at most about 30 minutes, P11-K72). */
+  storedNext(tx: Tx, c: FigureClock, r: Range): Promise<boolean> {
+    return r.edition === 'LIVE' ? this.periods.storedNext(tx, r, c.today) : Promise.resolve(false);
+  }
+
   /** Coverage rows of a range in one edition (alias `f`), or null when that edition has none. */
-  private async periodRows(tx: Tx, c: FigureClock, r: Range, last: IsoDay): Promise<Prisma.Sql | null> {
+  private async periodRows(tx: Tx, c: FigureClock, s: Scoped, r: Range, last: IsoDay): Promise<Prisma.Sql | null> {
     const stored = await this.storedPeriod(tx, r, r.edition);
     if (stored)
       return Prisma.sql`(SELECT * FROM kpi_period_facts x WHERE x.period_id = ${stored}::uuid AND x.edition = ${r.edition})`;
-    return r.edition === 'CLOSED' ? null : this.periods.rangeSql(tx, c.tenantId, r, last);
+    return r.edition === 'CLOSED' ? null : this.periods.rangeSql(tx, c.tenantId, r, last, personOf(s));
   }
 
   /** A daily fact `f` has a value other than 0 of this measure, on a day that counts for it. */
@@ -642,9 +665,10 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
-          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`} AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
+          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`}
+          AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
-    const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, r, last) : null;
+    const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, s, r, last) : null;
     if (rel) {
       const some = period.map((m) => Prisma.sql`${column(m)} <> 0`);
       parts.push(Prisma.sql`SELECT f.user_id FROM ${rel} f

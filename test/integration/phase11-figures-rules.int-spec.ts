@@ -42,7 +42,8 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
     h = await createHarness();
     o = await figureOrg(h, 'KFR');
     n = o.n;
-    for (const x of ['Q', 'Q2', 'Comp', 'Closed', 'Old', 'Ver', 'Asof', 'Other']) await o.node(x, 'Root');
+    for (const x of ['Q', 'Q2', 'Comp', 'Closed', 'Old', 'Ver', 'Asof', 'Other', 'Joined', 'Before', 'Between'])
+      await o.node(x, 'Root');
     await o.node('Terr', 'Area');
     await o.kpi('x_ver', 'COUNT', [
       { formula: done(1), from: '2000-01-01' },
@@ -280,6 +281,22 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
     for (const part of ['numerator', 'denominator'] as const)
       expect(Number(north[part]) + Number(south[part])).toBeLessThanOrEqual(Number(both[part]));
     expect(Number(north.denominator)).toBeGreaterThan(0);
+  });
+
+  it('coverage of one person in days that are not stored: read from their customers, the same as their row', async () => {
+    const period = { from: MON, to: WED };
+    const parts = (v: object) => {
+      const { numerator, denominator } = v as { numerator?: string; denominator?: string };
+      return [numerator, denominator];
+    };
+    const all = await o.parts(admin, { by: 'PEOPLE', codes: [COVERAGE], subject: { kind: 'ORG' }, period });
+    const rows = all.rows.map((r) => [r.key.id!, parts(r.values[0]!)] as const);
+    expect(rows.filter(([, [, due]]) => Number(due) > 0).length).toBeGreaterThan(1);
+    for (const [id, row] of rows) {
+      const own = await o.values(admin, { codes: [COVERAGE], subject: { kind: 'USER', id }, period });
+      const chosen = await o.values(admin, { codes: [COVERAGE], filters: { userId: id }, period });
+      expect([parts(own.items[0]!), parts(chosen.items[0]!)]).toEqual([row, row]);
+    }
   });
 
   // ───────────────────────────── compare ─────────────────────────────
@@ -746,6 +763,106 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       const rows = await o.parts(admin, { by: 'PEOPLE', codes: [DONE], subject: node('Old'), period });
       expect(rows.rows[0]!.values[0]).toMatchObject({ value: '9.00', closedValueAvailable: false });
     });
+
+    it('whoever the closure did not count has no closed value; whoever it counted keeps it, also a 0 (P11-B111)', async () => {
+      const day = '2026-12-28';
+      // j1 counted with 4; j4 counted with 0, its visits of the week synced after the closure
+      for (const x of ['j1', 'j4']) await o.person(x, 'Joined');
+      // j2 came after the closure; j3 had an account, but its first place was entered after the closure, back-dated
+      await o.person('j2', 'Joined');
+      await o.person('j3', 'Joined');
+      await close(day);
+      await o.fact('j1', 'Joined', day, { completedVisits: 4 }, 'CLOSED');
+      await o.fact('j1', 'Joined', day, { completedVisits: 4 });
+      await o.fact('j4', 'Joined', day, { completedVisits: 0 }, 'CLOSED');
+      await o.fact('j4', 'Joined', day, { completedVisits: 3 });
+      await h.owner.user.update({ where: { id: o.p.j2! }, data: { createdAt: new Date('2027-01-11T06:00:00Z') } });
+      await o.fact('j2', 'Joined', day, { completedVisits: 2 });
+      await o.fact('j3', 'Joined', day, { completedVisits: 1 });
+      const period = { from: day, to: '2027-01-03' };
+      const alone = async (who: string) =>
+        (await o.values(admin, { codes: [DONE], subject: user(who), period })).items[0];
+      expect(await alone('j1')).toMatchObject({ value: '4.00' });
+      expect(await alone('j4')).toMatchObject({ value: '0.00', current: '3.00', changedSinceClosure: true });
+      expect(await alone('j2')).toMatchObject({ value: '2.00', closedValueAvailable: false });
+      expect(await alone('j3')).toMatchObject({ value: '1.00', closedValueAvailable: false });
+      // the node's own total stays the closed one: 4 + 0, today 10
+      const team = await o.values(admin, { codes: [DONE], subject: node('Joined'), period });
+      expect(team.items[0]).toMatchObject({ value: '4.00', current: '10.00', changedSinceClosure: true });
+      const rows = await o.parts(admin, { by: 'PEOPLE', codes: [DONE], subject: node('Joined'), period });
+      expect(rows.rows.map((r) => [r.key.name, r.values[0]!.value, r.values[0]!.closedValueAvailable ?? true])).toEqual(
+        [
+          ['j1', '4.00', true],
+          ['j2', '2.00', false],
+          ['j3', '1.00', false],
+          ['j4', '0.00', true],
+        ],
+      );
+    });
+
+    it('each closed week by itself: a node and a person made between two closures keep the later closed value (P11-B111)', async () => {
+      const A = '2026-12-07';
+      const B = '2026-12-14';
+      const weekA = { from: A, to: '2026-12-13' };
+      const weekB = { from: B, to: '2026-12-20' };
+      await o.person('k0', 'Before');
+      await o.person('k1', 'Between');
+      await close(A);
+      await close(B);
+      // week A: only k0 was counted; the work of k1 in that week was entered later, back-dated. Closed facts are never
+      // changed: the moment the closure wrote them is given at once
+      const closedA = new Date('2026-12-14T03:00:00Z');
+      const closedB = new Date('2026-12-21T03:00:00Z');
+      await o.fact('k0', 'Before', A, { completedVisits: 1, computedAt: closedA }, 'CLOSED');
+      await o.fact('k0', 'Before', A, { completedVisits: 1 });
+      await o.fact('k1', 'Between', '2026-12-09', { completedVisits: 2 });
+      // week B: k1 counted with 5, today 7
+      await o.fact('k1', 'Between', B, { completedVisits: 5, computedAt: closedB }, 'CLOSED');
+      await o.fact('k1', 'Between', B, { completedVisits: 7 });
+      // the node was made after the closure of week A and before that of week B
+      await h.owner.hierarchyNode.update({
+        where: { id: n.Between! },
+        data: { createdAt: new Date('2026-12-17T06:00:00Z') },
+      });
+
+      // a comparison: week B closed, week A beside it the present value (closed, the node would show 0)
+      for (const subject of [node('Between'), user('k1')]) {
+        const item = (await o.values(admin, { codes: [DONE], subject, period: weekB, compare: 'PREVIOUS' })).items[0]!;
+        expect(item, JSON.stringify(subject)).toMatchObject({
+          value: '5.00',
+          current: '7.00',
+          changedSinceClosure: true,
+          previous: '2.00',
+          previousPeriod: weekA,
+        });
+        expect(item).not.toHaveProperty('closedValueAvailable');
+        // week A alone: no closed value
+        const alone = (await o.values(admin, { codes: [DONE], subject, period: weekA })).items[0]!;
+        expect(alone).toMatchObject({ value: '2.00', closedValueAvailable: false });
+      }
+      // a series of weeks: each point by its own week
+      const series = await o.values(admin, {
+        codes: [DONE],
+        subject: node('Between'),
+        period: { from: A, to: weekB.to },
+        bucket: 'WEEK',
+      });
+      expect(series.items[0]!.trend!.map((t) => t.value)).toEqual(['2.00', '5.00']);
+      // the days of one week follow that week
+      const daysA = await o.values(admin, { codes: [DONE], subject: node('Between'), period: weekA, bucket: 'DAY' });
+      expect(daysA.items[0]!.trend![2]!.value).toBe('2.00');
+      const daysB = await o.values(admin, { codes: [DONE], subject: node('Between'), period: weekB, bucket: 'DAY' });
+      expect(daysB.items[0]!.trend![0]!.value).toBe('5.00');
+      // the rows of people: k1 counted in week B, not in week A
+      const rowsOf = async (period: object) =>
+        (await o.parts(admin, { by: 'PEOPLE', codes: [DONE], subject: node('Between'), period })).rows.map((r) => [
+          r.key.name,
+          r.values[0]!.value,
+          r.values[0]!.closedValueAvailable ?? true,
+        ]);
+      expect(await rowsOf(weekB)).toEqual([['k1', '5.00', true]]);
+      expect(await rowsOf(weekA)).toEqual([['k1', '2.00', false]]);
+    });
   });
 
   // ───────────────────────────── days before the upgrade (last: it changes the whole organization) ─────────────────
@@ -777,6 +894,20 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
     expect((await ask({ from: '2025-11-03', to: '2025-11-09' })).items.map(show)).toEqual(['RETENTION', 'RETENTION']);
     const before = await ask({ from: '2026-12-01', to: '2026-12-31' });
     expect(before.items.map(show)).toEqual(['BUILDING', 'BUILDING']);
+    // days that are still calculated and a day whose positions were deleted: gone for good is said first (§2.2 v2.3)
+    const km = 'distance_travelled';
+    const mixed = async (name: string) =>
+      (
+        await o.values(admin, {
+          codes: [km, DONE],
+          subject: node(name),
+          period: { from: '2026-12-01', to: '2026-12-31' },
+        })
+      ).items.map(show);
+    expect(await mixed('Closed')).toEqual(['BUILDING', 'BUILDING']);
+    await o.fact('c1', 'Closed', '2026-12-03', { completedVisits: 1, distanceKm: null });
+    expect(await mixed('Closed')).toEqual(['RETENTION', 'BUILDING']);
+    expect(await mixed('Q2')).toEqual(['BUILDING', 'BUILDING']);
     // from the day before the upgrade on everything is there
     const since = await ask({ from: TUE, to: TUE });
     expect(since.items.map((x) => x.reason)).toEqual([undefined, undefined]);

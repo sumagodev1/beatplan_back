@@ -384,7 +384,8 @@ describeDb('Phase 10 — field-work rules (§7.4)', () => {
         action: 'check_in',
         baseVersion: (await h.owner.visit.findUniqueOrThrow({ where: { id: v1 } })).version,
         payload: AT,
-        clientTime: new Date().toISOString(),
+        // clearly before the start below: the phone's clock is corrected by the time a request takes
+        clientTime: new Date(Date.now() - 60_000).toISOString(),
       });
       const [b] = (await push([queued])) as [Res];
       expect(b.error).toMatchObject({ details: { reason: 'FIELD_WORK_NOT_STARTED', dayId: overnight.id } });

@@ -171,7 +171,13 @@ export class KpisController {
   @ApiEnvelope('KpiBreakdown')
   async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiBreakdownRequest, body);
-    return this.parts.breakdown(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+    const { belowBase: _, ...answer } = await this.parts.breakdown(
+      auth,
+      authzOf(req),
+      await modulesOf(this.entitlements, req),
+      input,
+    );
+    return answer;
   }
 }
 
@@ -211,6 +217,12 @@ export class MobileKpisController {
   @ApiEnvelope('KpiBreakdown')
   async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiBreakdownRequest, body);
-    return this.parts.breakdown(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+    const { belowBase: _, ...answer } = await this.parts.breakdown(
+      auth,
+      authzOf(req),
+      await modulesOf(this.entitlements, req),
+      input,
+    );
+    return answer;
   }
 }

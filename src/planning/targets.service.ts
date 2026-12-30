@@ -1119,7 +1119,7 @@ export class TargetsService implements OnModuleInit {
         };
       return { ask: await this.subjectAsk(tx, s, name, period) };
     });
-    if ('empty' in r) return r.empty;
+    if (r.empty) return r.empty;
     return this.subjectAchievement(caller, r.ask, true);
   }
 
@@ -1335,7 +1335,7 @@ export class TargetsService implements OnModuleInit {
         };
       return { ask: await this.subjectAsk(tx, { kind: 'USER', id: auth.userId }, null, period) };
     });
-    if ('empty' in r) return r.empty;
+    if (r.empty) return r.empty;
     const a = await this.subjectAchievement(caller, r.ask, false);
     return {
       periodKind: q.periodKind,

@@ -168,11 +168,15 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     execA = await login(h, T.code);
     // fixture: 20 customers per executive (customer ownership); Phase 11 B4b (§2.9, coverage rule): every one to be
     // visited weekly, so every one of them is due in the week (none was visited before: the visits below are cancelled)
-    for (const [i, x] of ['A', 'B', 'C', 'D'].entries())
+    for (const [i, x] of ['A', 'B', 'C', 'D'].entries()) {
+      const own = T.customerIds.slice(i * 20, i * 20 + 20);
       await h.owner.customer.updateMany({
-        where: { id: { in: T.customerIds.slice(i * 20, i * 20 + 20) } },
+        where: { id: { in: own } },
         data: { assignedUserId: ids[x], visitFrequency: 'WEEKLY' },
       });
+      // the history says the same: the coverage rule reads who was responsible at the end of the week from it
+      await h.owner.customerAssignment.updateMany({ where: { customerId: { in: own } }, data: { userId: ids[x] } });
+    }
     await h.owner.visit.updateMany({ where: { tenantId: T.tenantId }, data: { status: 'CANCELLED' } });
 
     const weekStart = shift(today, -1);

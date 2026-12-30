@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { columnOpen, refuseReport, reportSets } from './report-access.js';
+import { columnOpen, columnSets, refuseReport, reportSets } from './report-access.js';
 
 const viewer = (keys: string[], modules = ['attendance']) => ({
   permissions: new Set(keys),
@@ -58,5 +58,11 @@ describe('who opens a report', () => {
     expect(columnOpen(c, viewer([S, DATA], ['gps_tracking']))).toBe(false);
     expect(columnOpen(c, viewer(['gps.timeline.view'], []))).toBe(false);
     expect(columnOpen(c, viewer(['gps.timeline.view'], ['gps_tracking']))).toBe(true);
+    // only where the column says so does the key for all reports take their place, and never that of the module
+    const open = { ...c, byDataView: true as const };
+    expect(columnOpen(open, viewer([S, DATA], ['gps_tracking']))).toBe(true);
+    expect(columnOpen(open, viewer([S, DATA], []))).toBe(false);
+    expect(columnOpen(open, viewer([S], ['gps_tracking']))).toBe(false);
+    expect(columnSets(open, viewer([DATA, 'gps.timeline.view']))).toEqual([['gps.timeline.view'], [DATA]]);
   });
 });

@@ -15,6 +15,7 @@ import type {
   ReportRunRequest,
 } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { periodBounds } from '../../planning/period-math.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import type { Visible } from '../../rbac/scope.service.js';
@@ -24,6 +25,7 @@ import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import {
   columnOpen,
+  columnSets,
   exportKeys,
   PICKER_OF,
   pickersOf,
@@ -73,20 +75,35 @@ export type PreparedRun = {
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
 const PAGE_SIZES = [25, 50, 100];
-/** Days that a file reads at once; short enough for a batch of the largest report, long enough for a small team */
-const PART_DAYS = 7;
-/** Days that one statement adds up for the totals of a file: more of them do not fit into its time for every report */
-const TOTAL_DAYS = 31;
-const partsOf = (days: Days, size: number): Days[] => {
+/** Weeks that a file reads at once; short enough for a batch of the largest report, long enough for a small team */
+const PART_WEEKS = 1;
+/** Weeks that one statement adds up for the totals of a file: more do not fit into its time for every report */
+const TOTAL_WEEKS = 4;
+/**
+ * A period in parts of whole weeks of the organization; only the first and the last part can be shorter. A report may
+ * have a row per week (RPT-08): a cut one would be two rows, and a closed week would not be recognised as closed.
+ */
+export const partsOf = (days: Days, weeks: number, weekStart: number): Days[] => {
   const parts: Days[] = [];
-  for (let { from } = days; from <= days.to; from = addDays(from, size)) {
-    const to = addDays(from, size - 1);
+  for (let { from } = days; from <= days.to;) {
+    const to = addDays(periodBounds('WEEK', from, weekStart).end, 7 * (weeks - 1));
     parts.push({ from, to: to < days.to ? to : days.to });
+    from = addDays(to, 1);
   }
   return parts;
 };
 const COMMON = ['period', 'includeInactive', ...Object.keys(PICKER_OF)];
 const notFound = () => new AppError('NOT_FOUND', 'Report not found');
+
+/** The check of the period belongs to the figures and names its fields without the `filters` of a report request. */
+function inFilters(e: unknown): never {
+  if (e instanceof AppError && e.code === 'VALIDATION_FAILED' && Array.isArray(e.details))
+    throw invalid(
+      e.message,
+      (e.details as FieldIssue[]).map((x) => ({ ...x, path: `filters.${x.path}` })),
+    );
+  throw e;
+}
 
 /** Standard reports (PHASE11_CONTRACT §4, §8.2, module B6a): the catalogue and the run. */
 @Injectable()
@@ -292,12 +309,17 @@ export class ReportsService {
     const narrow = { ...(customerId ? { customerId } : {}), ...(beatId ? { beatId } : {}) };
     await this.access.assertFilters(tx, c.auth, open, { ...ids, ...narrow }, c.today);
 
-    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
     const { maxDays, fileMaxDays } = report.def;
-    if (daysIn(days) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
-      throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
-      ]);
+    const refuseLong = (d: Days) => {
+      if (daysIn(d) > (purpose === 'EXPORT' ? fileMaxDays : maxDays))
+        throw invalid('The period is too long', [
+          { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
+        ]);
+    };
+    // first the days that were asked for: the figures refuse more than a year by themselves, without these limits
+    if (period && 'from' in period) refuseLong(period);
+    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
+    refuseLong(days);
     const closed = await this.figures.closedWeek(tx, days);
     const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
 
@@ -349,7 +371,13 @@ export class ReportsService {
         file: purpose === 'EXPORT',
         fileKeys,
         columnOpen: new Map(
-          gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, [...x.requires!, ...fileKeys], 'all')]),
+          gates.map((x) => [
+            x.key,
+            this.access.visible(
+              c.auth,
+              columnSets(x, c.viewer).map((keys) => [...keys, ...fileKeys]),
+            ),
+          ]),
         ),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
@@ -494,8 +522,8 @@ export class ReportsService {
   }
 
   /**
-   * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into parts of some
-   * days, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
+   * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into its
+   * weeks, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
    * whole period is one part, otherwise the file has the order of the report (`reordered`). The parts depend on nothing
    * but the run, so they are the same after a restart. `narrower`: the file says that it holds only the area that the
    * person may export.
@@ -503,11 +531,11 @@ export class ReportsService {
   file(report: PreparedRun): { report: PreparedRun; parts: Days[]; reordered: boolean; narrower: boolean } {
     const { run, narrower } = forFile(report);
     const byDay = run.def.defaultSort;
-    if (byDay.key !== 'day' || daysIn(run.days) <= PART_DAYS)
+    if (byDay.key !== 'day' || daysIn(run.days) <= 7 * PART_WEEKS)
       return { report, parts: [run.days], reordered: false, narrower };
     const reordered = report.sort.key !== 'day';
     const sort = reordered ? byDay : report.sort;
-    const parts = partsOf(run.days, PART_DAYS);
+    const parts = partsOf(run.days, PART_WEEKS, run.c.weekStart);
     return { report: { ...report, sort }, parts: sort.dir === 'DESC' ? parts.reverse() : parts, reordered, narrower };
   }
 
@@ -522,7 +550,7 @@ export class ReportsService {
     await this.whole(tx, run, ds);
     const sums = run.def.defaultSort.key === 'day' && !run.columns.some((c) => c.total === 'OWN');
     const parts = [];
-    for (const days of sums ? partsOf(run.days, TOTAL_DAYS) : [run.days]) {
+    for (const days of sums ? partsOf(run.days, TOTAL_WEEKS, run.c.weekStart) : [run.days]) {
       const part = { ...run, days };
       parts.push(await this.reader.totals(tx, part, ds, await this.reader.rows(tx, part, ds, o.q)));
     }

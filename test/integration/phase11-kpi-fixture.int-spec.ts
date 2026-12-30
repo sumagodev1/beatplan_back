@@ -22,6 +22,7 @@ import {
   type KpiFixP,
   lateVisitOfB,
 } from '../fixtures/kpi-fix.js';
+import { expectSameCoverage } from '../support/coverage.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -596,6 +597,18 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     );
     expect(await cover(NODE('ORG_REPORTING', f.nodes.root))).toEqual([16, 11, 13]);
   });
+
+  it('coverage from the visits that count is that from all visits, customer by customer', async () => {
+    const { from, to, today } = FIX;
+    const days = [
+      { id: f.periods.week, from, to, last: to },
+      { from: '2026-12-01', to: '2026-12-31', last: '2026-12-31' },
+      { from: '2027-01-01', to: '2027-01-31', last: today },
+      { from: today, to: today, last: today },
+    ];
+    await expectSameCoverage(h, f.tenantId, days, ['HISTORY', false]);
+    await expectSameCoverage(h, f.tenantId, days.slice(0, 1), [true]);
+  });
 });
 
 describeDb('Phase 11 B3b — KPI-FIX-P: joiner, leaver, own daily plans, joint visit (§2.10 v2.4)', () => {
@@ -729,5 +742,17 @@ describeDb('Phase 11 B3b — KPI-FIX-P: joiner, leaver, own daily plans, joint v
     const { listed, stored } = await listedAndStored(app, f.tenantId);
     expect(Object.keys(stored).length).toBeGreaterThan(5);
     expect(listed).toEqual(stored);
+  });
+
+  it('coverage from the visits that count is that from all visits, customer by customer', async () => {
+    const { from, to, today } = FIX;
+    const days = [
+      { id: f.periods.week, from, to, last: to },
+      { from: '2026-12-01', to: '2026-12-31', last: '2026-12-31' },
+      { from: '2027-01-01', to: '2027-01-31', last: today },
+      { from: today, to: today, last: today },
+    ];
+    await expectSameCoverage(h, f.tenantId, days, ['HISTORY', false]);
+    await expectSameCoverage(h, f.tenantId, days.slice(0, 1), [true]);
   });
 });

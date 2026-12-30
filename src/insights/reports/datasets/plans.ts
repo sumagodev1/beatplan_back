@@ -10,7 +10,8 @@ import { countedItemsCte, countedVisitsCte, countEach, itemMeasures } from '../.
 import { type KpiFormula, measureOf, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import type { Days } from '../../kpi/figure-period.js';
-import { FiguresService } from '../../kpi/figures.service.js';
+import { FiguresService, SETTLED_BY_CLOSURE } from '../../kpi/figures.service.js';
+import { WHOLE_PERIOD } from '../../kpi/figure-reader.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, factColumn, lostSql } from '../report-facts.js';
@@ -42,9 +43,12 @@ type Bucket = Days & { closed: boolean; why: string | null; formula: KpiFormula 
  * days on which the person was in the node that is asked for, and the plan of the person for it.
  */
 const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset => {
-  /** The source calculates the percentage itself where the figures service has none: for one beat, a day of a closed week */
+  /**
+   * The source calculates the percentage itself where the figures service has none: for one beat, a day of a closed week,
+   * and for some weeks of a person only (filter `state`), as the total is of the rows that are listed (§4.1)
+   */
   const inSource = (x: { beatId: string | null; closed: boolean; own: Readonly<Record<string, unknown>> }) =>
-    x.beatId !== null || (x.closed && byDay(x.own));
+    x.beatId !== null || (x.closed && byDay(x.own)) || [x.own.state ?? []].flat().length > 0;
   const own = (run: ReportRun) => inSource({ ...run, closed: run.edition === 'CLOSED' });
 
   async function buckets(run: ReportRun, tx: Tx): Promise<Bucket[]> {
@@ -58,14 +62,20 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
     }
     const weeks = run.beatId || byDay(run.own) ? null : await figures.closedWeeks(tx, list);
     return list.map((d) => {
-      const closed = !run.beatId && (run.edition === 'CLOSED' || weeks?.get(`${d.from}|${d.to}`)?.copied === true);
+      const week = weeks?.get(`${d.from}|${d.to}`) ?? null;
+      const closed = !run.beatId && (run.edition === 'CLOSED' || week?.copied === true);
       return {
         ...d,
         closed,
         why: closed || run.beatId ? null : engine.gap(run.c.since, d, run.c.today),
         // of a day of a closed week the definition that the week was closed with (§2.7)
         formula: kpi
-          ? kpiTotal(kpi, run.closed && !run.beatId ? run.days : d, run.c.today, run.beatId ? null : run.closed)
+          ? kpiTotal(
+              kpi,
+              run.closed && !run.beatId ? run.days : d,
+              run.c.today,
+              run.beatId ? null : (run.closed ?? week),
+            )
           : null,
       };
     });
@@ -114,6 +124,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
     columns: ['until', 'state', ...KEYS, 'adherence'],
     reasons: [...KEYS, 'adherence'],
     frozen: KEYS,
+    settled: KEYS.filter((k) => FACTS[k as keyof typeof FACTS] === SETTLED_BY_CLOSURE),
     closedRows: (run) => !run.beatId,
     extra: (run) => ['__until', '__at', ...measures(run, []).map((_, i) => `__t${i}`)],
     kpis: (x): Readonly<Record<string, SqlKpi>> =>
@@ -149,9 +160,14 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
       // a frozen value belongs to the nodes it was closed with, the value of today beside it to those of today (§2.7)
       const paths = { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` };
       const kept = !run.beatId && closed.length ? run.inside!({ ...place, paths }) : null;
-      const counted = kept ? Prisma.sql`(SELECT f.*, ${kept} AS "__kept", ${live} AS "__live" FROM ${facts} f)` : facts;
-      const only = (m: string, today = false) =>
-        kept ? ` FILTER (WHERE f."${measureOf(m)?.frozen && !today ? '__kept' : '__live'}")` : '';
+      const counted = Prisma.sql`(SELECT f.*, f.date > ${run.c.today}::date AS "__ahead"
+        ${kept ? Prisma.sql`, ${kept} AS "__kept", ${live} AS "__live"` : Prisma.empty} FROM ${facts} f)`;
+      // days after today count only for what is planned (§2.2)
+      const ahead = (m: string) => (run.days.to > run.c.today && !WHOLE_PERIOD.has(m) ? 'NOT f."__ahead"' : null);
+      const only = (m: string, today = false) => {
+        const when = [ahead(m), kept && `f."${measureOf(m)?.frozen && !today ? '__kept' : '__live'}"`].filter(Boolean);
+        return when.length ? ` FILTER (WHERE ${when.join(' AND ')})` : '';
+      };
       const planned = run.inside!({
         user: Prisma.sql`p.user_id`,
         org: placeOn('p', REPORTING_TREE),
@@ -161,9 +177,14 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
       // the value of today beside a frozen one; without a closed week it is the value itself
       const now = (k: string, m: string) =>
         run.beatId ? '' : `, sum(f."${kept ? `${m}__l` : m}")${only(m, true)} AS "${k}__l"`;
+      // what the total of the percentage adds up: of a period that is no closed week the values of today (§2.7)
+      const ofToday = (m: string) => {
+        const beside = kept && run.edition !== 'CLOSED' && measureOf(m)?.frozen;
+        return beside ? `sum(f."${factColumn(all, m)}__l")${only(m, true)}` : `sum(f.${f(m)})${only(m)}`;
+      };
       const sums = [
         ...Object.entries(FACTS).map(([k, m]) => raw(`sum(f.${f(m)})${only(m)} AS "${k}"${now(k, m)}`)),
-        ...all.map((m, i) => raw(`sum(f.${f(m)})${only(m)} AS "__m${i}"`)),
+        ...all.map((m, i) => raw(`sum(f.${f(m)})${only(m)} AS "__m${i}", ${ofToday(m)} AS "__n${i}"`)),
       ];
       const parts: KpiPart[] = list
         .map((b) => ({ from: b.from, formula: b.formula }))
@@ -196,7 +217,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
                            ...KEYS.flatMap((k) => (run.beatId ? [k] : [k, `${k}__l`])).map((k) =>
                              raw(`COALESCE(a."${k}", 0) AS "${k}"`),
                            ),
-                           ...all.map((_, i) => raw(`a."__m${i}", COALESCE(a."__m${i}", 0) AS "__t${i}"`)),
+                           ...all.map((_, i) => raw(`a."__m${i}", COALESCE(a."__n${i}", 0) AS "__t${i}"`)),
                          ],
                          ', ',
                        )}
@@ -265,6 +286,10 @@ export const dayCopySql = Prisma.sql`LEFT JOIN LATERAL (
 export const visitOfItemSql = Prisma.sql`LEFT JOIN visits v ON v.id = COALESCE(i.visit_id, dc.visit_id)
   AND v.user_id = i.user_id AND v.deleted_at IS NULL`;
 
+/** Start and end always come from the same item: the daily copy when it has a start, else the weekly item */
+const plannedTime = Prisma.sql`NULLIF(CASE WHEN dc.time_from IS NOT NULL THEN concat_ws('–', dc.time_from, dc.time_to)
+  ELSE concat_ws('–', i.time_from, i.time_to) END, '')`;
+
 /** RPT-09: planned visits one by one, and beside them the visits that nobody planned. */
 const planItems: ReportDataset = {
   key: 'plans.items',
@@ -296,7 +321,7 @@ const planItems: ReportDataset = {
     const onlyPlanned = plan !== null || item !== null || run.beatId !== null;
     const planned = Prisma.sql`
       SELECT 'i|' || i.id AS key, i.user_id, i.date AS day, 'PLANNED' AS kind, i.customer_id AS customer, i.beat_id,
-             ii.counted, NULLIF(concat_ws('–', COALESCE(dc.time_from, i.time_from), COALESCE(dc.time_to, i.time_to)), '') AS planned_time,
+             ii.counted, ${plannedTime} AS planned_time,
              i.state AS item_state, v.id AS visit_id, COALESCE(dc.sequence, i.sequence) AS planned_no, i.id AS "__item"
         FROM (SELECT ii.*, ${itemMeasures(today).planned_visits} AS counted FROM ii) ii JOIN plan_items i ON i.id = ii.id
         ${plan ? Prisma.sql`JOIN plans pl ON pl.id = i.plan_id AND pl.status = ANY(${plan}::text[])` : Prisma.empty}

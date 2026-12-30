@@ -143,8 +143,8 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
 export const LIVE_GAPS = {
   /**
    * Person-days without stored gaps (today, and the past until the step `gaps` has filled it) whose positions one report
-   * reads for its filter by reason. More of them would end in REPORT_TIMEOUT: the days beyond it, the oldest ones, are
-   * "still being prepared" (BUILDING)
+   * reads for its filter by reason. More of them would end in REPORT_TIMEOUT: the past days beyond it, the oldest ones,
+   * are "still being prepared" (BUILDING)
    */
   max: 10_000,
 };
@@ -165,7 +165,8 @@ const dueGaps = (run: ReportRun, rawFrom: IsoDay) => Prisma.sql`FROM kpi_daily_f
 
 /**
  * The filter by reason for the days without stored gaps: which of them have a gap with one of these reasons. The newest
- * whole days first, as many as `max` allows.
+ * whole days first, as many as `max` allows. Today always: its gaps are stored when it is over, so "still being prepared"
+ * would be said all day. If that takes too long, the answer is REPORT_TIMEOUT with the advice to narrow the filters.
  */
 async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string[], max: number): Promise<LiveGaps> {
   const due = dueGaps(run, rawFrom);
@@ -175,7 +176,7 @@ async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string
   let sum = 0;
   for (const { day, n } of count) {
     sum += n;
-    if (sum > max) break;
+    if (sum > max && day < run.c.today) break;
     since = day;
   }
   if (!since) return { since, users: [], days: [] };
@@ -335,7 +336,8 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                  CROSS JOIN LATERAL (SELECT LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
                          ((p.day + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS e) w
                   JOIN tracking_alerts al ON al.user_id = p.user_id AND al.kind = 'GPS_OFF' AND al.started_at < w.e
-                   AND (al.ended_at IS NULL OR al.ended_at > a.check_in_at)
+                   -- an old upload could end an alert before it began: such a range does not exist
+                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, a.check_in_at)
                  WHERE w.e > a.check_in_at
                  GROUP BY p.user_id, p.day) x GROUP BY 1, 2`;
       const gapOf = new Map(gaps.map((g) => [keyOf(g.user_id, g.day), g]));

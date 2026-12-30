@@ -8,6 +8,8 @@ import type { KpiFormula } from '../kpi/catalogue.js';
 import type { Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
+/** Code of the rows without a value, where a definition has a text for them ("No outcome") */
+export const NO_CODE = '-';
 export type Labels = { en: string; hi?: string; mr?: string };
 /** Fixed codes with their texts, in the order to show (a list: JSONB does not keep the order of keys) */
 export type CodedLabels = { code: string; labels: Labels }[];
@@ -27,6 +29,8 @@ export type ColumnDef = {
   total?: 'SUM' | 'OWN';
   /** Keys this column needs beside those of the report, whatever key opened the report */
   requires?: string[];
+  /** `report.data.view` takes the place of `requires` too, in a report that it opens (`openWithDataView`); never for GPS or a phone */
+  byDataView?: true;
   /** Entitlement module this column needs beside that of the report */
   module?: string;
   /** Further modules, from the definition of the KPI behind the column (`withKpis`); never part of a stored report */
@@ -120,7 +124,7 @@ export type ReportRun = {
   /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
-  columnOpen: ReadonlyMap<string, Visible>;
+  columnOpen: ReadonlyMap<string, readonly Visible[]>;
   /** Columns of the answer, in its order, only those the caller may see */
   columns: ColumnDef[];
   /** Codes of master lists → texts in the caller's language, in the order of the list */
@@ -240,6 +244,8 @@ type DatasetBase = {
    * then also delivers the value of today as `<key>__l` (§2.7)
    */
   frozen?: readonly string[];
+  /** Of these: what the closure itself settles. A difference to today says nothing about a later change (§2.7) */
+  settled?: readonly string[];
   /**
    * Single rows can be a closed week although the period is not: `<key>__l` is then always there, and the totals of the
    * period are those of today, as its figures are

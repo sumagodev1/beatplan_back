@@ -51,12 +51,18 @@ export function refuseReport(r: Refusal): AppError {
       });
 }
 
-/** May the caller see this column at all? A key of its own is needed whatever opened the report. */
+/** May the caller see this column at all? A key of its own is needed whatever opened the report (but `byDataView`). */
 export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
   !c.off &&
   (!c.module || v.modules.has(c.module)) &&
   (c.modules ?? []).every((m) => v.modules.has(m)) &&
-  (c.requires ?? []).every((k) => v.permissions.has(k));
+  columnSets(c, v).length > 0;
+
+/** The sets of keys by which the caller may see a column with keys of its own; its values are open in the scope of each. */
+export const columnSets = (c: ColumnDef, v: Viewer): string[][] =>
+  [c.requires ?? [], ...(c.byDataView ? [[PERM.reportDataView]] : [])].filter((keys) =>
+    keys.every((k) => v.permissions.has(k)),
+  );
 
 /** Common filters → what is chosen. */
 export const PICKER_OF = {
@@ -152,8 +158,7 @@ export class ReportAccess {
   ): Promise<void> {
     const ids = Object.entries(f).filter(([, id]) => id !== undefined);
     if (!ids.length) return;
-    const able: Visible[] = [];
-    for (const v of open) if (await this.figures.takesFilters(tx, auth, v, today)) able.push(v);
+    const able = await this.figures.takesFilters(tx, auth, open, today);
     for (const [key, id] of ids) {
       let ok = false;
       for (const v of able) ok ||= await this.offers(tx, v, key, id, today);

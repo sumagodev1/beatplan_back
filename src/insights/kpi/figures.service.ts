@@ -58,7 +58,7 @@ const REFRESH_PEOPLE = 200;
 /** The caller of a calculation that nobody asked for */
 const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
-const SETTLED_BY_CLOSURE = 'pending_visits';
+export const SETTLED_BY_CLOSURE = 'pending_visits';
 
 /**
  * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
@@ -123,6 +123,13 @@ export type PlanOptions = {
   noPeriods?: string;
   /** … and in a breakdown a target has none either */
   byDay?: string;
+  /**
+   * A card of a dashboard (§3.3): when only my own figures are open it shows them without the filters, which it names as
+   * not used. PARTS needs somebody or something below the subject, so myself is never tried.
+   */
+  card?: 'VALUES' | 'PARTS';
+  /** Keys that the subject and the rows need on top of the keys of each figure (a card that names people) */
+  also?: readonly string[];
   /**
    * The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject.
    * No key is looked at again here, so whoever hands it in must have opened it with ALL keys of the figure and the answer.
@@ -219,7 +226,11 @@ export class FiguresService {
   }
 
   /** Period of the request; a `periodId` must be a week or month of this organization. */
-  async days(tx: Tx, c: FigureContext, input: AskInput['period']): Promise<FigureDays & { periodId?: string }> {
+  async days(
+    tx: Tx,
+    c: Pick<FigureContext, 'today' | 'weekStart'>,
+    input: AskInput['period'],
+  ): Promise<FigureDays & { periodId?: string }> {
     if (!('periodId' in input)) return figureDays(input, c.today, c.weekStart);
     const p = await tx.planningPeriod.findUnique({ where: { id: input.periodId } });
     if (!p) throw new AppError('NOT_FOUND', 'Period not found');
@@ -346,7 +357,7 @@ export class FiguresService {
       ? [input.subject]
       : (await this.access.candidates(tx, c.auth, c.surfaces, c.today)).filter(
           // a person's figures take no filter: with one, myself is only tried when nothing else can be
-          (s, _i, all) => !(filtered && s.kind === 'ME' && all.length > 1),
+          (s, _i, all) => s.kind !== 'ME' || (o.card !== 'PARTS' && !(filtered && all.length > 1)),
         );
     for (const s of wanted) {
       // before the id is looked up: without a key nobody learns whether it exists
@@ -357,7 +368,8 @@ export class FiguresService {
           anyOf: SURFACE_KEYS,
         });
       const subject = await this.access.subject(tx, c.auth, s);
-      const { filters, error } = this.access.filters(input.filters, subject);
+      const chosen = o.card && subject.own ? undefined : input.filters;
+      const { filters, error } = this.access.filters(chosen, subject);
       const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
       if (r && error) throw error;
       if (r) return { c, days, asked, closed, subject, filters, ...r };
@@ -411,7 +423,10 @@ export class FiguresService {
       const formulas = this.formulasFor(c, main);
       const typeKpi = type ? byCode.get(type.kpiKey) : undefined;
       const derived = derive(typeKpi ? (formulas.get(typeKpi.code) ?? null) : version.formula, formulas);
-      if (o.noPeriods && derived.period)
+      // a card shows several figures side by side: one without days, and coverage at all (a long trend of it is refused,
+      // P11-K71), has no small trend; the others keep theirs
+      const flat = !!o.card && (derived.period || (!!o.noPeriods && !!type));
+      if (o.noPeriods && derived.period && !flat)
         broken ??= invalid('This figure exists only for whole weeks and months', [
           { path: o.noPeriods, code: 'NOT_ALLOWED', params: { code } },
         ]);
@@ -419,7 +434,7 @@ export class FiguresService {
       const prev = usesWhole ? spots.whole : spots.part;
       // every version of the answer must be allowed: an older one can need other keys (§13.B3a)
       const used: { formula: KpiFormula; formulas: ReadonlyMap<string, KpiFormula | null> }[] = [];
-      for (const s of [main, ...(prev ? [prev] : []), ...trend]) {
+      for (const s of [main, ...(prev ? [prev] : []), ...(flat ? [] : trend)]) {
         const f = this.versionFor(c, kpi, s)?.formula;
         const on = this.formulasFor(c, s);
         if (f) used.push({ formula: f, formulas: on });
@@ -437,6 +452,7 @@ export class FiguresService {
       }
       const requires = [
         ...new Set([
+          ...(o.also ?? []),
           ...used.flatMap((u) =>
             u.formula.kind === 'COMPOSITE'
               ? this.scoreKeys(c, u.formula, u.formulas)
@@ -462,7 +478,7 @@ export class FiguresService {
         version,
         main,
         previous: prev && earlier ? { spot: prev, formula: earlier } : null,
-        trend,
+        trend: flat ? [] : trend,
         opening,
         type,
         period: derived.period,
@@ -471,7 +487,15 @@ export class FiguresService {
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
     const seen = asked
       ? items.length > 0
-      : (await this.access.open(tx, c.auth, c.surfaces, c.alsoKeys, subject, filters, c.today)) !== null;
+      : (await this.access.open(
+          tx,
+          c.auth,
+          c.surfaces,
+          [...(o.also ?? []), ...c.alsoKeys],
+          subject,
+          filters,
+          c.today,
+        )) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }
@@ -499,13 +523,12 @@ export class FiguresService {
    * data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
   whoCounts(
-    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys?: readonly string[] },
+    // required: a caller that reads for a file must not forget its export keys silently ([] for a screen)
+    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys: readonly string[] },
     visible: Visible,
     own = false,
   ): WhoCounts {
-    const wide = [PERM.gpsTimelineView, ...(c.alsoKeys ?? [])].every(
-      (k) => this.access.scope.grantOf(k).scope === 'ORG',
-    );
+    const wide = [PERM.gpsTimelineView, ...c.alsoKeys].every((k) => this.access.scope.grantOf(k).scope === 'ORG');
     if (own || wide) return null;
     return (user) =>
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
@@ -627,7 +650,7 @@ export class FiguresService {
     ];
     return [
       ...both('main', item.main),
-      ...(item.previous ? both('previous', item.previous.spot) : []),
+      ...(item.previous ? both('previous', item.previous.spot).map((a) => ({ ...a, compared: true as const })) : []),
       ...item.trend.flatMap((s, i) => both(`t${i}`, s)),
     ];
   }
@@ -713,7 +736,17 @@ export class FiguresService {
       const list: KpiValueView[] = [];
       for (const item of items) {
         const pick = (name: string, s: Spot) =>
-          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old, late.has(key));
+          this.pick(
+            p,
+            item,
+            name,
+            s,
+            key,
+            cells,
+            loadedOf.get(item.kpi.code)!,
+            old,
+            !!s.closed && late.has(lateKey(key, s.closed.periodId)),
+          );
         const m = pick('main', item.main);
         const cell = m.cell;
         const shown = [cell];
@@ -730,7 +763,7 @@ export class FiguresService {
           unit,
           direction: item.version.direction,
           value: cell.value,
-          ...(cell.value === null ? { reason: cell.reason ?? 'NO_BASE' } : {}),
+          ...(cell.value === null ? { reason: reasonOf(cell) } : {}),
           ...(cell.missing ? { missingComponents: cell.missing.map((x) => this.named(p, x)) } : {}),
           ...(cell.numerator !== undefined ? { numerator: cell.numerator } : {}),
           ...(cell.denominator !== undefined ? { denominator: cell.denominator } : {}),
@@ -744,6 +777,7 @@ export class FiguresService {
           const prev = before.value;
           shown.push(before);
           v.previous = prev;
+          if (prev === null) v.previousReason = before.reason ?? 'NO_BASE';
           v.previousPeriod = { from: item.previous.spot.days.from, to: item.previous.spot.days.to };
           const percent = unit === 'PERCENT';
           if (percent) v.changePoints = null;
@@ -760,7 +794,7 @@ export class FiguresService {
               from: s.days.from,
               to: s.days.to,
               value: t.value,
-              ...(t.value === null ? { reason: t.reason ?? 'NO_BASE' } : {}),
+              ...(t.value === null ? { reason: reasonOf(t) } : {}),
             };
           });
         if (shown.some((x) => x.people?.left)) v.hiddenPeople = true;
@@ -786,8 +820,12 @@ export class FiguresService {
   }
 
   /**
-   * Keys (rows, or TOTAL for the subject) that are nodes made after the closure of a closed week of the answer: a
-   * back-dated restructure can put a new node into a closed week, but no stored path holds it (§2.7).
+   * Keys (rows, or TOTAL for the subject) with the closed week (`lateKey`) whose closure did not count them, so they have
+   * no closed value there; each closed week of the answer (main, previous, trend, the days of one week) by itself (§2.7, P11-B111): a node made after the closure (a back-dated restructure can put it into the week, but
+   * no stored path holds it), and a person without any frozen fact with a place in that week (created later, placed
+   * later, back-dated). Whoever was counted keeps the closed value, also a real 0. The node's `created_at` (written by
+   * the application's clock: Prisma fills the default) is compared with the moment the CLOSED rows were written (the
+   * database clock); only a node made within the difference of the two clocks around a closure can fall on the wrong side.
    */
   private async madeAfterClosure(
     tx: Tx,
@@ -796,19 +834,52 @@ export class FiguresService {
     keys: readonly string[],
     opts: ValueOptions,
   ): Promise<Set<string>> {
-    const closedAt = items
+    const spots = items
       .flatMap((i) => [i.main, ...(i.previous ? [i.previous.spot] : []), ...i.trend])
-      .flatMap((s) => (s.closed?.copied && s.closed.closedAt ? [s.closed.closedAt] : []));
-    if (!closedAt.length) return new Set();
+      .filter((s) => s.closed?.copied);
+    if (!spots.length) return new Set();
+    // each closed week of the answer by itself: who was counted in one week may be missing in the next (P11-B111)
+    const ids = [...new Set(spots.map((s) => s.closed!.periodId))];
+    const weeks = Prisma.sql`(SELECT w.id, w.start_date, w.end_date FROM planning_periods w WHERE w.id = ANY(${ids}::uuid[])) w`;
     const subject = p.subject.subject;
     const nodes = new Map<string, string>();
+    const people = new Map<string, string[]>();
+    const person = (id: string, key: string) => people.set(id, [...(people.get(id) ?? []), key]);
     if (subject.kind === 'NODE') nodes.set(subject.id, TOTAL);
+    if (subject.kind === 'USER') person(subject.id, TOTAL);
     if (opts.targets?.kind === 'NODE') for (const k of keys) if (k !== TOTAL) nodes.set(k, k);
-    if (!nodes.size) return new Set();
-    const first = new Date(Math.min(...closedAt.map((d) => d.getTime())));
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id::text FROM hierarchy_nodes WHERE id = ANY(${[...nodes.keys()]}::uuid[]) AND created_at > ${first}`;
-    return new Set(rows.map((r) => nodes.get(r.id)!));
+    if (opts.person)
+      for (const k of keys)
+        if (k !== TOTAL) {
+          const id = opts.person(k);
+          if (id) person(id, k);
+        }
+    const out = new Set<string>();
+    type Late = { id: string; week: string };
+    if (nodes.size) {
+      // the moment of each week once, whatever the number of nodes (review of a24b0e4: once per node it read every
+      // closed row of the week again)
+      const rows = await tx.$queryRaw<Late[]>`
+        WITH c AS MATERIALIZED (
+          SELECT w.id, (SELECT min(f.computed_at) FROM kpi_daily_facts f
+                         WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.edition = 'CLOSED'
+                           AND f.date BETWEEN w.start_date AND w.end_date) AS at
+            FROM ${weeks})
+        SELECT n.id::text, c.id::text AS week FROM hierarchy_nodes n JOIN c ON n.created_at > c.at
+         WHERE n.id = ANY(${[...nodes.keys()]}::uuid[])`;
+      for (const r of rows) out.add(lateKey(nodes.get(r.id)!, r.week));
+    }
+    if (people.size) {
+      // one look-up per person and week on (tenant_id, user_id, date)
+      const rows = await tx.$queryRaw<Late[]>`
+        SELECT u::text AS id, w.id::text AS week FROM unnest(${[...people.keys()]}::uuid[]) u CROSS JOIN ${weeks}
+         WHERE NOT EXISTS (SELECT 1 FROM kpi_daily_facts f
+                            WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.user_id = u
+                              AND f.date BETWEEN w.start_date AND w.end_date AND f.edition = 'CLOSED'
+                              AND (f.org_node_id IS NOT NULL OR f.territory_node_id IS NOT NULL))`;
+      for (const r of rows) for (const k of people.get(r.id)!) out.add(lateKey(k, r.week));
+    }
+    return out;
   }
 
   /** The closed value of a closed week with today's value beside it, else the live value (§2.7). */
@@ -1015,3 +1086,9 @@ function sorted(f: KpiFormula | null): unknown {
   const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
   return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
 }
+
+/** Why a figure or a point of a trend has no value. WEB_ONLY is a reason of comparisons alone: these two always count. */
+const reasonOf = ({ reason }: Cell) => (reason === undefined || reason === 'WEB_ONLY' ? 'NO_BASE' : reason);
+
+/** A key of `madeAfterClosure`: the row (or TOTAL) in one closed week (also the days of its trend). */
+const lateKey = (key: string, periodId: string) => `${key}|${periodId}`;

@@ -2,14 +2,15 @@
  * The standard reports of the platform (PHASE11_CONTRACT §4): the single source of `report_definitions`. The migration
  * is made from it by scripts/gen-phase11-reports-sql.ts. Nothing here is read at run time.
  */
-import type {
-  CodedLabels,
-  ChartDef,
-  ColumnDef,
-  FilterDef,
-  Labels,
-  Preset,
-  ReportDef,
+import {
+  type ChartDef,
+  type CodedLabels,
+  type ColumnDef,
+  type FilterDef,
+  type Labels,
+  NO_CODE,
+  type Preset,
+  type ReportDef,
 } from '../src/insights/reports/report-types.js';
 
 /** In the order written here */
@@ -188,15 +189,22 @@ const COVERAGE_STATES = coded({
   NO_INTERVAL: L('No visit interval', 'विज़िट अंतराल नहीं', 'भेटीचा कालावधी नाही'),
 });
 const CUSTOMERS = { module: 'customers' };
+/** When and how often somebody was at a customer: only for whoever may see visits, as in the customer's own timeline */
+const VISITED = { requires: ['visit.record.view'], byDataView: true as const, module: 'visits' };
 const CUSTOMER = col('customer', 'CUSTOMER', L('Customer', 'ग्राहक', 'ग्राहक'), { term: 'customer', ...CUSTOMERS });
 const BEAT = col('beat', 'TEXT', L('Beat', 'बीट', 'बीट'), { term: 'beat' });
 const COUNTED = col('counted', 'BOOLEAN', L('Counted', 'गिना गया', 'मोजली'), {
   help: L('Counts in the KPI', 'KPI में गिना जाता है', 'KPI मध्ये मोजले जाते'),
 });
 const MISSED_REASON = { list: 'missed_reason', values: HANDED_OVER };
+/** The text of rows without a reason, for their point in the chart */
+const SHOWN_REASON = {
+  ...MISSED_REASON,
+  values: [...HANDED_OVER, ...coded({ [NO_CODE]: L('No reason', 'कोई कारण नहीं', 'कारण नाही') })],
+};
 const OUTCOME = {
   list: 'visit_outcome',
-  values: coded({ '-': L('No outcome', 'कोई परिणाम नहीं', 'निष्कर्ष नाही') }),
+  values: coded({ [NO_CODE]: L('No outcome', 'कोई परिणाम नहीं', 'निष्कर्ष नाही') }),
 };
 const CLASS = { list: 'customer_class' };
 const pick = (key: string, labels: Labels, of: Partial<FilterDef>): FilterDef => ({
@@ -575,14 +583,14 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       col('territory', 'TEXT', L('Territory', 'क्षेत्र', 'प्रदेश'), { term: 'territory' }),
       col('assigned', 'TEXT', L('Assigned to', 'किसे सौंपा', 'कोणाकडे')),
       col('interval', 'NUMBER', L('Interval (days)', 'अंतराल (दिन)', 'कालावधी (दिवस)')),
-      col('last_before', 'DATE', L('Last visit before', 'पहले की अंतिम विज़िट', 'आधीची शेवटची भेट')),
+      col('last_before', 'DATE', L('Last visit before', 'पहले की अंतिम विज़िट', 'आधीची शेवटची भेट'), VISITED),
       col('due', 'BOOLEAN', L('Due', 'देय', 'देय')),
-      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), SUM),
+      col('visits', 'COUNT', L('Visits', 'विज़िट', 'भेटी'), { ...SUM, ...VISITED }),
       col('covered', 'BOOLEAN', L('Covered', 'कवर हुआ', 'कव्हर झाले')),
       col('coverage', 'PERCENT', L('Coverage %', 'कवरेज %', 'कव्हरेज %'), { total: 'OWN', ...LATE }),
-      col('last_visit', 'DATE', L('Last visit', 'अंतिम विज़िट', 'शेवटची भेट')),
-      col('days_since', 'NUMBER', L('Days since', 'कितने दिन पहले', 'किती दिवस झाले')),
-      col('next_due', 'DATE', L('Next due', 'अगली देय तारीख', 'पुढील देय तारीख')),
+      col('last_visit', 'DATE', L('Last visit', 'अंतिम विज़िट', 'शेवटची भेट'), VISITED),
+      col('days_since', 'NUMBER', L('Days since', 'कितने दिन पहले', 'किती दिवस झाले'), VISITED),
+      col('next_due', 'DATE', L('Next due', 'अगली देय तारीख', 'पुढील देय तारीख'), VISITED),
       col('phone', 'TEXT', L('Phone', 'फ़ोन', 'फोन'), {
         ...CUSTOMERS,
         ...HIDDEN,
@@ -615,7 +623,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       PERSON,
       CUSTOMER,
       BEAT,
-      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), SHOWN_REASON),
       col('remark', 'TEXT', L('Remark', 'टिप्पणी', 'शेरा')),
       col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: MISSED_DECISIONS }),
       col('new_date', 'DATE', L('New date', 'नई तारीख', 'नवीन तारीख')),
@@ -725,7 +733,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       col('from_date', 'DATE', L('From date', 'पुरानी तारीख', 'मूळ तारीख')),
       { ...PERSON, labels: L('From person', 'पहले का व्यक्ति', 'मूळ व्यक्ती'), term: undefined },
       CUSTOMER,
-      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), SHOWN_REASON),
       col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: coded(MOVES) }),
       col('to_date', 'DATE', L('To date', 'नई तारीख', 'नवीन तारीख')),
       col('to_person', 'TEXT', L('To person', 'नया व्यक्ति', 'नवीन व्यक्ती')),

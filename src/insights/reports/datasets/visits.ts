@@ -11,7 +11,7 @@ import {
 import { isDynMeasure, type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
 import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
 import { byPart, type KpiPart, kpiParts } from '../report-kpi.js';
-import type { ReportDataset, ReportRun, SqlKpi } from '../report-types.js';
+import { NO_CODE, type ReportDataset, type ReportRun, type SqlKpi } from '../report-types.js';
 import { dayCopySql, shownReason, unplannedSql, visitOfItemSql } from './plans.js';
 
 /**
@@ -103,7 +103,6 @@ const unplanned: ReportDataset = {
 // ───────────────────────────── RPT-13 ─────────────────────────────
 
 /** Key of the group of visits without an outcome */
-const NO_OUTCOME = '-';
 const VISIT_MEASURES: Readonly<Record<string, Prisma.Sql>> = visitMeasures;
 /** A definition whose value is a sum over visits: nothing else can be given to a single visit */
 const ofVisits = (f: KpiFormula): boolean =>
@@ -162,11 +161,11 @@ const outcomeVisits: ReportDataset = {
       WITH ${countedVisitsCte(
         Prisma.sql`visits v`,
         Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}
-          ${run.group === null ? Prisma.empty : Prisma.sql`AND COALESCE(v.outcome, ${NO_OUTCOME}) = ${run.group}`}`,
+          ${run.group === null ? Prisma.empty : Prisma.sql`AND COALESCE(v.outcome, ${NO_CODE}) = ${run.group}`}`,
       )}
       ${fields.length ? Prisma.sql`, ${visitFieldsCte(fields)}` : Prisma.empty}
       SELECT y.* FROM (
-        SELECT x.id::text AS key, x.user_id, x.date AS day, v.customer_id AS customer, COALESCE(x.outcome, ${NO_OUTCOME}) AS outcome,
+        SELECT x.id::text AS key, x.user_id, x.date AS day, v.customer_id AS customer, COALESCE(x.outcome, ${NO_CODE}) AS outcome,
                x.productive, v.duration_min AS minutes, ${Prisma.join(money, ', ')}, fu.on_day AS follow_up_on,
                fu.found IS NOT NULL AS "__followed"
           FROM vv x JOIN visits v ON v.id = x.id

@@ -9,7 +9,16 @@ import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
 import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
 import { CUSTOMERS_MODULE, ReportAccess } from './report-access.js';
-import type { ChartDef, ColumnDef, ColumnType, FactPlace, RawRow, ReportDataset, ReportRun } from './report-types.js';
+import {
+  type ChartDef,
+  type ColumnDef,
+  type ColumnType,
+  type FactPlace,
+  NO_CODE,
+  type RawRow,
+  type ReportDataset,
+  type ReportRun,
+} from './report-types.js';
 
 export type Sort = { key: string; dir: 'ASC' | 'DESC' };
 export type HiddenWhy = (typeof HIDDEN_WHY)[number];
@@ -143,7 +152,7 @@ export class ReportReader {
     ];
     const only = byCustomer ? null : await this.few(tx, run, ds, who, []);
     const s = await this.source(tx, { ...run, only, inside: (f) => this.placed(run, null, f) }, ds);
-    const opens = (gate: Visible) => (byCustomer ? this.access.customer([gate], 'cu') : this.gate(run, gate));
+    const opens = (gate: readonly Visible[]) => (byCustomer ? this.access.customer(gate, 'cu') : this.gate(run, gate));
     /** what belongs to a column is closed together with it */
     const closable = (key: string, x: Prisma.Sql) => {
       const gate = run.columnOpen.get(key);
@@ -243,6 +252,11 @@ export class ReportReader {
     return run.edition === 'CLOSED' || ds.closedRows?.(run) === true;
   }
 
+  /** Does another value of today beside the frozen one mean that something changed after the closure? */
+  private compared(ds: ReportDataset, key: string): boolean {
+    return ds.frozen?.includes(key) === true && !ds.settled?.includes(key);
+  }
+
   /** The rows of the report itself, without the days that only make a total unknown. */
   shown(rows: Prisma.Sql): Prisma.Sql {
     return Prisma.sql`SELECT w.* FROM (${rows}) w WHERE w."__row"`;
@@ -301,8 +315,8 @@ export class ReportReader {
   }
 
   /** The row `s` is of the caller, or of a person open to them with the keys of the column. */
-  private gate(run: ReportRun, gate: Visible): Prisma.Sql {
-    return Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person([gate], Prisma.sql`s.user_id`, run.c.today)})`;
+  private gate(run: ReportRun, gate: readonly Visible[]): Prisma.Sql {
+    return Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person(gate, Prisma.sql`s.user_id`, run.c.today)})`;
   }
 
   /** "Something that the caller may see makes this row": work of others that is closed to them must not show as a row. */
@@ -384,19 +398,30 @@ export class ReportReader {
   /**
    * Does the node of the run hold other work of its closed week than when the week was closed (P11-C86)? Asked for
    * rows with frozen and live values together: a row lies where the corrected structure has it, with all its values.
+   * Only work within the depth that the caller sees counts: a correction further down must not show (P11-C91, P11-K70).
    */
   async structureChanged(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<boolean> {
     if (run.edition !== 'CLOSED' || ds.keptPaths || !(run.filters.nodeId || run.filters.territoryNodeId)) return false;
     if (!run.columns.some((c) => ds.frozen?.includes(c.key))) return false;
+    // an opening for the caller alone has no node whose people could have changed (as `hiddenPeople`)
+    const open = run.open.filter((v) => v.grants.every((g) => g.scope === 'ORG' || isSubtree(g.scope)));
+    if (!open.length) return false;
+    const mine = (at: FactPlace) =>
+      Prisma.sql`(${Prisma.join(
+        open.map((v) =>
+          andAll(v.grants.map((g) => this.placed(run, g.scope === 'ORG' ? null : this.limit(run, g), at))),
+        ),
+        ' OR ',
+      )})`;
     const f = { user: Prisma.sql`f.user_id`, day: Prisma.sql`f.day` };
-    const kept = this.placed(run, null, {
+    const kept = mine({
       ...f,
       org: Prisma.sql`f.org_node_id`,
       territory: Prisma.sql`f.territory_node_id`,
       paths: { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` },
     });
     // the place of a row, as `within` asks it
-    const now = this.placed(run, null, {
+    const now = mine({
       ...f,
       org: placeOn('f', REPORTING_TREE),
       territory: placeOn('f', TERRITORY_TREE),
@@ -522,7 +547,7 @@ export class ReportReader {
           Prisma.sql`CASE WHEN bool_or(${r} = 'RETENTION') THEN 'RETENTION' WHEN bool_or(${r} = 'BUILDING') THEN 'BUILDING' END AS ${as('r')}`,
         );
       }
-      if (run.edition === 'CLOSED' && ds.frozen?.includes(c.key))
+      if (run.edition === 'CLOSED' && this.compared(ds, c.key))
         parts.push(
           Prisma.sql`COALESCE(sum(${x}), 0) <> COALESCE(sum(${inRow(at('r', `${c.key}__l`))}), 0) AS ${as('c')}`,
         );
@@ -684,8 +709,7 @@ export class ReportReader {
     }
     const text = (key: string) => String(r[key]);
     const differs = (key: string) => r[key] !== null && text(key) !== text(`${key}__l`);
-    const changed =
-      this.hasToday(run, ds) && run.columns.some((c) => ds.frozen?.includes(c.key) === true && differs(c.key));
+    const changed = this.hasToday(run, ds) && run.columns.some((c) => this.compared(ds, c.key) && differs(c.key));
     const id = r.__customer_id as string | null | undefined;
     const name = r[ds.customer ?? ''] as string;
     const place = r.__at instanceof Date ? { placeDay: r.__at.toISOString().slice(0, 10) } : {};
@@ -714,7 +738,12 @@ export class ReportReader {
           ' OR ',
         )})))[1:2]`
       : Prisma.sql`NULL::text[]`;
-    const by = chart.by === 'DAY' ? Prisma.sql`r.day::text` : Prisma.sql`${col(chart.by)}::text`;
+    // rows without a code are a point of their own when the column has a text for them, so the points add up to the list
+    const none = run.lists.get(chart.by)?.has(NO_CODE) ? NO_CODE : null;
+    const by =
+      chart.by === 'DAY'
+        ? Prisma.sql`r.day::text`
+        : Prisma.sql`COALESCE(${col(chart.by)}::text, CASE WHEN r."__row" THEN ${none}::text END)`;
     const sums = chart.series.map((k) => {
       if (k === 'count') return Prisma.sql`(count(*) FILTER (WHERE r."__row"))::text`;
       const x = Prisma.sql`sum(${col(k)})::text`;
@@ -757,9 +786,13 @@ export class ReportReader {
         // customers of my part whose person or territory is not open to me today; nobody "left" here
         if (this.access.all(run.open)) continue;
         const s = await this.source(tx, run, ds);
-        const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+        const [x] = await this.hashed(
+          tx,
+          isOnce(ds, run),
+          () => tx.$queryRaw<{ some: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN customers cu ON cu.id = ${at('s', this.customerColumn(run, ds)!)}
-                          WHERE ${andAll(parts)} AND NOT ${this.access.customer(run.open, 'cu')}) AS some`;
+                          WHERE ${andAll(parts)} AND NOT ${this.access.customer(run.open, 'cu')}) AS some`,
+        );
         if (x?.some) why.add('NOT_VISIBLE');
         continue;
       }

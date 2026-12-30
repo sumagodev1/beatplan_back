@@ -542,6 +542,16 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       400,
       [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
     ]);
+    // the same answer beyond the longest period of any figure; what else is wrong with a period has its field of the request
+    const wrong = async (code: string, from: string, to: string) =>
+      (await post(code, { filters: { period: { from, to } } })).body.error.details as unknown;
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04'])
+      expect(await wrong(code, '2025-12-30', '2026-12-31'), code).toEqual([
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 366, fileMaxDays: 366 } },
+      ]);
+    expect(await wrong('RPT-01', '2026-12-02', '2026-12-01')).toEqual([
+      { path: 'filters.period.to', code: 'WRONG_ORDER' },
+    ]);
     const days = async (code: string) => {
       const { data } = (await get('admin', `/reports/${code}`)).body as { data: Record<string, number> };
       return [data.maxDays, data.fileMaxDays];
@@ -875,6 +885,38 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
         const people = rows.flatMap((r) => (r.cells.person as { id: string } | undefined)?.id ?? []);
         expect([...totals.people].sort(), name).toEqual([...new Set(people)].sort());
       }
+  });
+
+  it('a file of RPT-05 may hold a year, the page 92 days: the same rows and sums as its quarters on the page', async () => {
+    const body = (from: string, to: string) => ({
+      columns: ['day', 'person', 'done', 'distance'],
+      sort: { key: 'day', dir: 'ASC' },
+      filters: { period: { from, to }, nodeId: org.n.RX },
+    });
+    const year = await file('admin', 'RPT-05', body('2026-01-01', '2026-12-31'), 50);
+    const quarters: Run[] = [];
+    for (const [from, to] of [
+      ['01-01', '03-31'],
+      ['04-01', '06-30'],
+      ['07-01', '09-30'],
+      ['10-01', '12-31'],
+    ])
+      // how many days have a record depends on the day the test runs: every page of the quarter
+      for (let page = 1, more = true; more; page++) {
+        const x = await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100, page });
+        if (page === 1) quarters.push(x);
+        else quarters.at(-1)!.rows.push(...x.rows);
+        more = page * 100 < x.pagination.total;
+      }
+    expect(year.rows.length).toBeGreaterThan(5);
+    expect(year.rows).toEqual(quarters.flatMap((x) => x.rows));
+    expect(year.totals.count).toBe(year.rows.length);
+    const done = quarters.map((x) => Number(x.totals.cells.done ?? 0)).reduce((x, y) => x + y, 0);
+    expect(year.totals.cells.done).toBe(String(done));
+    await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    });
   });
 
   it('the rights of the file are those of the screen', async () => {

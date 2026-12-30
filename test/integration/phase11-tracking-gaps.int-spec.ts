@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { FIX } from '../fixtures/kpi-fix.js';
 import { D } from '../fixtures/figure-org.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
@@ -172,6 +173,33 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await stored('P2', day)).toEqual(kept);
   });
 
+  it('days written in slices have their gaps too, in every slice', async () => {
+    const service = h.app.get(FactsService);
+    const was = service.sliceSize;
+    const past = { expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } };
+    const gaps = async () =>
+      (await facts(past)).map((f) => [f.userId, f.date.toISOString(), JSON.stringify(f.trackingGaps)].join(' ')).sort();
+    const before = await gaps();
+    expect(before.length).toBeGreaterThan(5);
+    await forget();
+    await h.owner.kpiDirtyMark.createMany({
+      data: (await facts(past)).map((f) => ({
+        tenantId: org.tenantId,
+        userId: f.userId,
+        date: f.date,
+        reason: 'test',
+      })),
+      skipDuplicates: true,
+    });
+    try {
+      service.sliceSize = 1;
+      await night(['marks']);
+    } finally {
+      service.sliceSize = was;
+    }
+    expect(await gaps()).toEqual(before);
+  });
+
   it('today is calculated when it is asked for, up to now', async () => {
     await attend('P3', FIX.today, ist(FIX.today, '08:00'), null);
     await same('an open day');
@@ -179,6 +207,58 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(FIX.today)).toEqual([`${FIX.today.slice(5)} P3 1 120 NO_DATA`]);
     expect(await lines(FIX.today, ['NO_DATA'])).toHaveLength(1);
     expect(await lines(FIX.today, ['OFFLINE'])).toEqual([]);
+    // also when more people than the limit worked today: nothing prepares today before it is over
+    const { limits } = h.app.get(TrackingReports);
+    const max = limits.liveGaps;
+    try {
+      limits.liveGaps = 0;
+      const r = await run({ period: { from: FIX.today, to: FIX.today }, reason: ['NO_DATA'] }, COLUMNS);
+      expect([r.rows.length, r.incomplete, r.totals.reasons]).toEqual([1, undefined, undefined]);
+    } finally {
+      limits.liveGaps = max;
+    }
+  });
+
+  it('an alert that ends before it begins, or begins after now, is no time without location and breaks nothing', async () => {
+    const day = '2026-12-10';
+    await attend('P3', day, ist(day, '09:00'), ist(day, '12:00'));
+    const alert = (startedAt: Date, endedAt: Date | null) =>
+      h.owner.trackingAlert.create({
+        data: { tenantId: org.tenantId, userId: org.p.P3!, kind: 'GPS_OFF', startedAt, endedAt },
+      });
+    const made = [await alert(ist(day, '10:40'), ist(day, '10:20')), await alert(ist(day, '10:50'), ist(day, '10:50'))];
+    const period = { from: day, to: day };
+    const columns = ['day', 'person', 'gaps', 'gps_off'];
+    const off = async (d = period) => {
+      const r = await run({ period: d, userId: org.p.P3 }, columns);
+      const file = await reportFile(
+        h,
+        {
+          tenantId: org.tenantId,
+          userId: (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id,
+        },
+        'RPT-07',
+        { columns, filters: { nodeId: org.n.RX, period: d, userId: org.p.P3 } } as object,
+        5,
+      );
+      expect(file.rows).toEqual(r.rows);
+      return r.rows.map((x) => x.cells.gps_off);
+    };
+    await night(['marks']);
+    expect(await off()).toEqual(['0']);
+    // a proper one beside them still counts
+    made.push(await alert(ist(day, '11:00'), ist(day, '11:30')));
+    expect(await off()).toEqual(['30']);
+    // the clock of a phone runs ahead: checked out and without location later than now
+    const { id } = await h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: org.tenantId, userId: org.p.P3!, date: D(FIX.today) },
+    });
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: ist(FIX.today, '20:00') } });
+    made.push(await alert(ist(FIX.today, '19:00'), null));
+    expect(await off({ from: FIX.today, to: FIX.today })).toEqual(['0']);
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: null } });
+    await h.owner.trackingAlert.deleteMany({ where: { id: { in: made.map((x) => x.id) } } });
+    await night(['marks']);
   });
 
   it('a closed week shows the gaps of the living row: the closed one has none', async () => {
@@ -286,12 +366,46 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       Object.assign(fill.limits, { budgetMs: 0, chunk: 2 });
       expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 2 });
       expect(await waiting()).toEqual(all.slice(0, -2));
+      // the people of a transaction are locked: after `holdMs` it begins no further statement and leaves the rest
+      Object.assign(fill.limits, { chunk: 100, slice: 1, holdMs: 0 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+      expect(await waiting()).toEqual(all.slice(0, -3));
       Object.assign(fill.limits, was, { chunk: 2 });
-      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 2 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 3 });
       expect(await waiting()).toEqual([]);
       expect(await night(['gaps'])).not.toHaveProperty('gapDaysFilled');
     } finally {
       Object.assign(fill.limits, was);
+    }
+  });
+
+  it('a day that can never be calculated does not stop the days before it, and says so in every run', async () => {
+    const fill = h.app.get(GapsFill);
+    const was = { ...fill.limits };
+    const due = await facts({ expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } });
+    const bad = due.reduce((x, y) => (y.date > x.date ? y : x));
+    const key = { tenantId: org.tenantId, userId: bad.userId, date: bad.date, edition: 'LIVE' };
+    const rule = (trackingRule: object) =>
+      h.owner.kpiDailyFact.updateMany({ where: key, data: { trackingRule: trackingRule as never } });
+    await forget();
+    try {
+      await rule({ ...(bad.trackingRule as object), intervalSec: 'often' });
+      // in one statement with the others, in statements of its own, and again after each transaction
+      for (const limits of [{}, { slice: 1 }, { chunk: 2, slice: 2, holdMs: 0 }]) {
+        await forget();
+        Object.assign(fill.limits, was, limits);
+        expect(await night(['gaps']), JSON.stringify(limits)).toMatchObject({
+          gapDaysFilled: due.length - 1,
+          gapDaysFailed: 1,
+        });
+        expect((await facts(key)).map((f) => f.trackingGaps)).toEqual([null]);
+      }
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFailed: 1 });
+      await rule(bad.trackingRule as object);
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+    } finally {
+      Object.assign(fill.limits, was);
+      await rule(bad.trackingRule as object);
     }
   });
 
@@ -323,14 +437,14 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
   it('every column of the daily facts is either emptied with the GPS figures or known not to come from positions', async () => {
     const other = [
       ...['tenant_id', 'user_id', 'date', 'edition', 'org_node_id', 'territory_node_id', 'dyn', 'computed_at'],
-      // the place in the structure that a closed week keeps, no position
-      ...['org_path', 'territory_path'],
       ...['working_day', 'attended_days', 'half_days', 'absent_days', 'leave_days', 'late_days', 'early_exit_days'],
       ...['late_minutes', 'worked_minutes', 'worked_off_days', 'planned_visits', 'planned_to_date', 'completed_visits'],
       ...['completed_planned_visits', 'unplanned_visits', 'productive_visits', 'missed_visits', 'pending_visits'],
       ...['carry_forward_count', 'rescheduled_visits', 'reassigned_visits', 'planned_activities', 'activities_done'],
       ...['new_customers', 'tasks_due', 'tasks_closed', 'tasks_on_time', 'approvals_decided', 'approval_minutes'],
       'expense_approved',
+      // the place in the structure that a closed week keeps, no position
+      ...['org_path', 'territory_path'],
     ];
     const cols = await h.owner.$queryRaw<{ c: string }[]>`
       SELECT attname AS c FROM pg_attribute WHERE attrelid = 'kpi_daily_facts'::regclass AND attnum > 0 AND NOT attisdropped`;

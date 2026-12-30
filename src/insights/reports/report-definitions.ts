@@ -80,7 +80,9 @@ export class ReportDefinitions {
       viewKeys: r.viewKeys,
       exportKeys: r.exportKeys,
       dataset: r.dataset,
-      columns: r.columns as ColumnDef[],
+      columns: (r.columns as ColumnDef[]).map(({ byDataView, ...c }) =>
+        byDataView && r.openWithDataView ? { ...c, byDataView } : c,
+      ),
       defaultColumns: r.defaultColumns,
       defaultSort: r.defaultSort as ReportDef['defaultSort'],
       filters: r.filters as FilterDef[],
