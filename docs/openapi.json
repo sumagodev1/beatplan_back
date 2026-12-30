@@ -72794,10 +72794,24 @@
                   "type": "string"
                 },
                 "downloadUrl": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "expiresAt": {
+                  "nullable": true,
                   "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "POSITION_NOT_REMOVABLE"
+                  ]
+                },
+                "positionRemoved": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -74647,6 +74661,23 @@
           "hasMore"
         ]
       },
+      "ReportMetersCell": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "over": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
       "ReportCell": {
         "anyOf": [
           {
@@ -74745,6 +74776,9 @@
               "code",
               "name"
             ]
+          },
+          {
+            "$ref": "#/components/schemas/ReportMetersCell"
           }
         ]
       },
@@ -74883,7 +74917,8 @@
                     "LABEL",
                     "LABELS",
                     "PERSON",
-                    "CUSTOMER"
+                    "CUSTOMER",
+                    "METERS"
                   ]
                 },
                 "sortable": {
@@ -75081,7 +75116,8 @@
                         "LABEL",
                         "LABELS",
                         "PERSON",
-                        "CUSTOMER"
+                        "CUSTOMER",
+                        "METERS"
                       ]
                     },
                     "sortable": {
@@ -75381,7 +75417,8 @@
                     "LABEL",
                     "LABELS",
                     "PERSON",
-                    "CUSTOMER"
+                    "CUSTOMER",
+                    "METERS"
                   ]
                 },
                 "sortable": {
@@ -75528,7 +75565,8 @@
                         "LABEL",
                         "LABELS",
                         "PERSON",
-                        "CUSTOMER"
+                        "CUSTOMER",
+                        "METERS"
                       ]
                     }
                   },
@@ -87870,6 +87908,12 @@
           },
           "expiresAt": {
             "type": "string"
+          },
+          "positionRemoved": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -88205,6 +88249,24 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "checkInAccuracyM": {
             "nullable": true,
             "type": "number"
@@ -88494,6 +88556,12 @@
           "leaveTypeCode": {
             "nullable": true,
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -90005,6 +90073,12 @@
               {
                 "$ref": "#/components/schemas/FileMeta"
               }
+            ]
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
             ]
           },
           "visits": {
@@ -96091,6 +96165,18 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "flags": {
             "type": "array",
             "items": {
@@ -96616,6 +96702,18 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "flags": {
             "type": "array",
             "items": {
@@ -96648,6 +96746,12 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "notes": {
             "nullable": true,

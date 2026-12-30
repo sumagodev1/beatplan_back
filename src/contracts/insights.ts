@@ -480,9 +480,21 @@ export const REPORT_COLUMN_TYPES = [
   'LABELS',
   'PERSON',
   'CUSTOMER',
+  /**
+   * §4.2d (B6d): a distance in metres that follows the viewer's right to exact places: exact, or rounded up to 100 m and
+   * at most the organization's limit (then `over`). Cell `ReportMetersCell` or null.
+   */
+  'METERS',
 ] as const;
 const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
 const CodedValue = z.object({ code: z.string(), label: z.string() });
+/**
+ * §4.2d (B6d): a cell of a METERS column. `value`: metres as text, as every number of a report. `over`: the real distance
+ * is more than `value` (the organization's limit); sent only when true, for viewers without the right to exact places.
+ */
+export const ReportMetersCell = z
+  .object({ value: z.string(), over: z.literal(true).optional() })
+  .meta({ id: 'ReportMetersCell' });
 export const ReportCell = z
   .union([
     z.string(),
@@ -500,6 +512,8 @@ export const ReportCell = z
     }),
     /** CUSTOMER */
     z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
+    /** METERS */
+    ReportMetersCell,
   ])
   .meta({ id: 'ReportCell' });
 const ReportColumn = z.object({

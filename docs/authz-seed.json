@@ -6430,6 +6430,25 @@
         "hi": "दैनिक KPI आँकड़े इतने समय तक रखें",
         "mr": "दैनिक KPI आकडे इतका काळ ठेवा"
       }
+    },
+    {
+      "path": "gps.checkInDistanceLimitM",
+      "section": "gps",
+      "type": "number",
+      "options": [],
+      "min": 100,
+      "max": 10000,
+      "integer": true,
+      "unit": "m",
+      "default": 1000,
+      "legacyKey": null,
+      "orgOnly": true,
+      "future": false,
+      "labels": {
+        "en": "Distance to the customer shown to people without location access, at most",
+        "hi": "लोकेशन की अनुमति के बिना लोगों को दिखने वाली ग्राहक से दूरी, अधिकतम",
+        "mr": "लोकेशनची परवानगी नसलेल्यांना दिसणारे ग्राहकापासूनचे अंतर, जास्तीत जास्त"
+      }
     }
   ],
   "roleTemplates": [
