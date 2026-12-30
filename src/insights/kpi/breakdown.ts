@@ -51,6 +51,20 @@ const refuse = (path: string, code = 'NOT_ALLOWED', params?: Record<string, unkn
   throw invalid('This cannot be combined', [issue]);
 };
 
+/** What a card of a dashboard needs on top of the request of the API. */
+export type BreakdownOptions = FigureOptions & {
+  /** The rules of a card: figures that need the caller as subject are not in it, a figure without days shows no trend */
+  card?: true;
+  /** View keys on top of those of the figures */
+  also?: readonly string[];
+  /** The tree of the first nodes when the answer is about the organization; ignored for any other subject */
+  topTree?: 'ORG_REPORTING' | 'TERRITORY';
+  /** Rows with a smaller base (denominator of the sorted percentage) are left out; their number is `belowBase` */
+  minBase?: number;
+  /** As for the values: coverage of many people is not calculated */
+  storedOnly?: boolean;
+};
+
 /** POST /kpis/breakdown (PHASE11_CONTRACT §2.8a, §8.2a): the figures of the parts of one subject. */
 @Injectable()
 export class KpiBreakdownService {
@@ -64,56 +78,60 @@ export class KpiBreakdownService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     input: Input,
-    opts: FigureOptions = {},
-  ): Promise<Answer> {
+    o: BreakdownOptions = {},
+  ): Promise<Answer & { belowBase: number }> {
     const f = this.figures;
     this.combination(input);
     const make = async (tx: Tx, c: FigureContext) => {
-      const p = await f.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
+      c.storedOnly = o.storedOnly;
+      const p = await f.plan(tx, c, input, {
+        ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
+        ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
+      });
       const { kind } = p.subject.subject;
       if (kind === 'USER' && input.by !== 'DAY') refuse('by');
       if (kind !== 'ORG' && input.tree) refuse('tree');
       return p;
     };
-    return f.answer(
-      auth,
-      authz,
-      modules,
-      make,
-      async (tx, plan) => {
-        const rows = await this.rows(tx, plan, input);
-        const e = await f.evaluate(tx, plan, rows.of, rows.first);
-        const ids = rows.list.map((r) => r.id);
-        const order = await this.order(plan, input, rows, (only) =>
-          f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
-        );
-        const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
-        const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
-        const totals = values.get(TOTAL)!;
-        await f.logLocation(tx, plan, e);
-        const hidden =
-          [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
-          (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
-        return {
-          ...(await f.head(tx, plan, e, totals)),
-          omitted: plan.omitted,
-          columns: plan.items.map((i, n) => ({
-            code: i.kpi.code,
-            label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
-            unit: totals[n]!.unit,
-            direction: i.version.direction,
-          })),
-          rows: page.map((r) => ({
-            key: r.key,
-            values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
-          })),
-          totals,
-          pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
-          ...(hidden ? { hiddenPeople: true as const } : {}),
-        };
-      },
-      opts,
-    );
+    const work = async (tx: Tx, plan: FigurePlan) => {
+      const top = plan.subject.subject.kind === 'ORG' ? (input.tree ?? o.topTree) : undefined;
+      const rows = await this.rows(tx, plan, { ...input, tree: top });
+      const e = await f.evaluate(tx, plan, rows.of, rows.first);
+      const ids = rows.list.map((r) => r.id);
+      const { list: order, belowBase } = await this.order(
+        plan,
+        input,
+        rows,
+        (only) => f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
+        o.minBase ?? 0,
+      );
+      const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
+      const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
+      const totals = values.get(TOTAL)!;
+      await f.logLocation(tx, plan, e);
+      const hidden =
+        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
+        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
+      return {
+        ...(await f.head(tx, plan, e, totals)),
+        omitted: plan.omitted,
+        columns: plan.items.map((i, n) => ({
+          code: i.kpi.code,
+          label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
+          unit: totals[n]!.unit,
+          direction: i.version.direction,
+        })),
+        rows: page.map((r) => ({
+          key: r.key,
+          values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
+        })),
+        totals,
+        pagination: { page: input.page, pageSize: input.pageSize, total: order.length },
+        belowBase,
+        ...(hidden ? { hiddenPeople: true as const } : {}),
+      };
+    };
+    return f.answer(auth, authz, modules, make, work, o);
   }
 
   /**
@@ -391,24 +409,29 @@ export class KpiBreakdownService {
     input: Input,
     rows: Rows,
     valuesOf: (code: string) => Promise<Map<string, KpiValueView[]>>,
-  ): Promise<Rows['list']> {
+    minBase: number,
+  ): Promise<{ list: Rows['list']; belowBase: number }> {
     const { sort } = input;
     const down = sort?.dir === 'DESC';
-    if (!sort || sort.by !== 'VALUE') return down ? [...rows.list].reverse() : rows.list;
+    if (!sort || sort.by !== 'VALUE') return { list: down ? [...rows.list].reverse() : rows.list, belowBase: 0 };
     const item = p.items.find((i) => i.kpi.code === sort.code);
-    if (!item) return rows.list; // not shown to this person: its order would tell something about it
+    if (!item) return { list: rows.list, belowBase: 0 }; // not shown to this person: its order would tell something about it
     const values = await valuesOf(item.kpi.code);
     const of = (id: string) => {
       const v = values.get(id)![0]!;
       return this.after(p, rows, id) && !this.looksAhead(item) ? null : v.value;
     };
-    const known = rows.list.map((r, n) => ({ r, n, v: of(r.id) }));
-    return known
+    // only a percentage has a base; a sum is what it is
+    const base = (id: string) => values.get(id)![0]!.denominator;
+    const small = (id: string) => minBase > 0 && base(id) !== undefined && compareDec(base(id)!, String(minBase)) < 0;
+    const known = rows.list.filter((r) => !small(r.id)).map((r, n) => ({ r, n, v: of(r.id) }));
+    const list = known
       .sort((a, b) => {
         if (a.v === null || b.v === null) return a.v === b.v ? a.n - b.n : a.v === null ? 1 : -1;
         return (down ? -1 : 1) * compareDec(a.v, b.v) || a.n - b.n;
       })
       .map((x) => x.r);
+    return { list, belowBase: rows.list.length - list.length };
   }
 
   private after(p: FigurePlan, rows: Rows, id: string): boolean {

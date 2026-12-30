@@ -4962,6 +4962,72 @@ model RoadUsageDaily {
   @@map("road_usage_daily")
 }
 
+// ───────────────────────────── Phase 11 B5: dashboards (PHASE11_CONTRACT §3, §8.1) ─────────────────────────────
+
+/// A dashboard of the organization: who gets it (`match`) and in which order templates are tried (`priority`).
+model DashboardTemplate {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String
+  labels    Json     @default("{}")
+  /// WEB | MOBILE | BOTH
+  surface   String   @default("BOTH")
+  match     Json     @default("{}")
+  priority  Int
+  active    Boolean  @default(true)
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  widgets DashboardWidget[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, key])
+  @@map("dashboard_templates")
+}
+
+/// A card of a dashboard. Keys, module and scope come from src/insights/widgets/catalogue.ts, not from this row.
+model DashboardWidget {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  templateId       String   @map("template_id") @db.Uuid
+  widgetKey        String   @map("widget_key")
+  /// Own name; NULL = the name of the catalogue
+  labels           Json?
+  config           Json     @default("{}")
+  enabled          Boolean  @default(true)
+  sortOrder        Int      @map("sort_order")
+  /// S | M | L | FULL
+  size             String   @default("M")
+  /// WEB | MOBILE | BOTH
+  surface          String   @default("BOTH")
+  /// On top of the keys of the catalogue: they only make the card stricter
+  extraPermissions String[] @default([]) @map("extra_permissions")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  template DashboardTemplate @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, templateId, sortOrder])
+  @@map("dashboard_widgets")
+}
+
+/// What one person chose for a dashboard: cards switched off, order, period.
+model UserDashboard {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (user_dashboards_user_fk)
+  userId       String   @map("user_id") @db.Uuid
+  templateKey  String   @map("template_key")
+  hidden       String[] @default([]) @db.Uuid
+  order        String[] @default([]) @map("widget_order") @db.Uuid
+  periodPreset String?  @map("period_preset")
+  updatedAt    DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, userId, templateKey])
+  @@map("user_dashboards")
+}
+
 /// Phase 11 (§4): the platform's standard reports; read-only for the API role, no RLS
 model ReportDefinition {
   code             String   @id

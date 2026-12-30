@@ -26,9 +26,14 @@ export const MAX_TREND_DAYS: Record<BucketKind, number> = { DAY: 92, WEEK: MAX_D
  * 15 s (P11-K71). A calendar quarter by month needs four: its three months and the whole.
  */
 export const MAX_CALCULATED = 4;
-/** The longest period whose steps always fit: a period can begin and end within a step. */
-export const calculatedDays = (bucket: 'WEEK' | 'MONTH', others: number): number =>
-  Math.max(1, MAX_CALCULATED - others - 1) * (bucket === 'WEEK' ? 7 : 28);
+/**
+ * The longest period whose steps always fit: a period can begin and end within a step. Null = none: the whole periods
+ * (`others`) leave room for no more than one step.
+ */
+export const calculatedDays = (bucket: 'WEEK' | 'MONTH', others: number): number | null => {
+  const steps = MAX_CALCULATED - others - 1;
+  return steps > 0 ? steps * (bucket === 'WEEK' ? 7 : 28) : null;
+};
 
 export const daysIn = (d: Days): number => daysBetween(d.from, d.to) + 1;
 
