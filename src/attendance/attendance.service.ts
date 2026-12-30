@@ -1,6 +1,6 @@
 import { officeGeofences } from './office-geofences.js';
 import { applyFlagChange, flagChange, flagMergeSql, repairPendingFlag } from '../common/flag-set.js';
-import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
+import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
@@ -1229,21 +1229,8 @@ export class AttendanceService implements OnModuleInit {
       const row = await tx.attendanceDay.findFirst({
         where: { userId: auth.userId, date: dayToDate(day), deletedAt: null },
       });
-      const wf = await loadPublishedWorkflow(tx, 'visit');
-      const cat = new Map(wf?.definition.states.map((s) => [s.code, s.category]) ?? []);
-      const visits = await tx.visit.findMany({
-        where: { userId: auth.userId, plannedDate: dayToDate(day), deletedAt: null },
-        select: { id: true, status: true, outcome: true, sequence: true },
-      });
-      const doneIds = visits.filter((v) => cat.get(v.status) === 'DONE').map((v) => v.id);
-      const linkedDone = await plannedVisitIds(tx, doneIds);
-      const productive = new Set(
-        (
-          await tx.$queryRaw<{ code: string }[]>`
-            SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
-             WHERE l.key = 'visit_outcome' AND v.deleted_at IS NULL AND (v.metadata->>'productive')::boolean IS TRUE`
-        ).map((r) => r.code),
-      );
+      // the day as the figures and the monitoring of visits count it (P11-C78)
+      const x = sumOf((await visitsOfPeople(tx, [auth.userId], day, todayIn(tz))).values());
       const exc = await tx.exceptionEvent.count({ where: { userId: auth.userId, status: 'OPEN' } });
       // Phase 9 modules 5 / 7 / 8: tasks of the day, GPS distance (stored summary), open draft expenses of the day
       const from = startOfDayIn(day, tz);
@@ -1275,13 +1262,14 @@ export class AttendanceService implements OnModuleInit {
         checkInAt: row?.checkInAt?.toISOString() ?? null,
         workedMinutes: worked,
         visits: {
-          planned: visits.filter((v) => v.sequence !== null).length,
-          completed: doneIds.length,
-          ...doneSplit(doneIds.length, linkedDone.size),
-          missed: visits.filter((v) => cat.get(v.status) === 'CANCELLED').length,
-          pending: visits.filter((v) => cat.get(v.status) === 'OPEN' || cat.get(v.status) === 'IN_PROGRESS').length,
-          unplanned: visits.filter((v) => v.sequence === null).length,
-          productive: visits.filter((v) => v.outcome && productive.has(v.outcome)).length,
+          planned: x.planned,
+          completed: x.done,
+          plannedDone: x.plannedDone,
+          unplannedDone: x.unplannedDone,
+          missed: x.missed,
+          pending: x.open + x.inProgress,
+          unplanned: x.unplanned,
+          productive: x.productive,
         },
         tasks: t ? { due: t.due, done: t.done, overdue: t.overdue } : null,
         distanceKm: dist ? Number(dist.distanceKm) : null,

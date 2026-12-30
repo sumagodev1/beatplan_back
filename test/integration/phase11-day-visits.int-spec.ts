@@ -310,4 +310,14 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
     const d = await get<{ visits: object }>(manager, `/admin/attendance/days/${day.id}`);
     expect(d.visits).toEqual({ planned: 5, completed: 2, plannedDone: 1, unplannedDone: 1 });
   });
+
+  it('the summary of the day on the phone counts as the figures; missed is not every cancelled visit', async () => {
+    await h.owner.visit.update({ where: { id: v.old! }, data: { productive: true } });
+    const phone = await login(h, o.f.T.code, '9000008800');
+    const d = await get<{ visits: object }>(phone, '/mobile/attendance/day-summary');
+    expect(d.visits).toEqual({
+      ...{ planned: 5, completed: 2, plannedDone: 1, unplannedDone: 1, missed: 1 },
+      ...{ pending: 3, unplanned: 1, productive: 1 },
+    });
+  });
 });
