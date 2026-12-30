@@ -11,12 +11,11 @@ import type {
   KpiBreakdown,
 } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import type { SubjectInput } from '../kpi/figure-access.js';
 import { andAll } from '../kpi/figure-math.js';
-import { FigureReader } from '../kpi/figure-reader.js';
+import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
 import { KpiBreakdownService } from '../kpi/breakdown.js';
 import { type FigureContext, FiguresService } from '../kpi/figures.service.js';
 import { CalendarItems, type Cell } from './calendar-items.js';
@@ -364,8 +363,11 @@ export class CalendarService {
     run: (
       tx: Tx,
       c: FigureContext,
-      where: (user: Prisma.Sql) => Prisma.Sql,
+      /** the subject as a condition on a person, its sets read once per statement (`FigureReader.personWithin`) */
+      who: (user: Prisma.Sql) => Prisma.Sql,
       open: (user: Prisma.Sql) => Prisma.Sql,
+      /** subject, filters and depth of the figures (the speed spec builds the former condition from them) */
+      scoped: Scoped,
     ) => Promise<void>,
   ): Promise<void> {
     const f = this.figures;
@@ -380,36 +382,28 @@ export class CalendarService {
       const item = p.items[0];
       if (!item) return;
       const scoped = f.scopedOf(p, item);
-      const placed = (tree: string, user: Prisma.Sql) => Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
-         WHERE a.user_id = ${user} AND a.tree_key = ${tree} AND a.is_primary AND a.effective_from <= ${c.today}::date
-           AND (a.effective_to IS NULL OR a.effective_to >= ${c.today}::date)
-         ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1)`;
-      const where = (user: Prisma.Sql) =>
-        this.reader.within(scoped, c.today, {
-          user,
-          org: placed(REPORTING_TREE, user),
-          territory: placed(TERRITORY_TREE, user),
-          day: Prisma.sql`${c.today}::date`,
-        });
       const open = (user: Prisma.Sql) =>
         p.subject.own
           ? Prisma.sql`TRUE`
           : andAll([this.figures.access.scope.figureUserSql(item.opening.visible, user, c.today)]);
-      await run(tx, c, where, open);
+      // review of the speed (B9 times): the subject's condition depends on the person only (its day is today); it is
+      // read once per statement as sets of people, never with the place looked up for every task
+      const who = (user: Prisma.Sql) => this.reader.personWithin(scoped, c.today, user);
+      await run(tx, c, who, open, scoped);
     });
   }
 
-  private static tasksSql(c: FigureContext, from: IsoDay, to: IsoDay, who: Prisma.Sql): Prisma.Sql {
+  /** `st` = the cancelled states of tasks, `w` = the tasks of the subject's people in these due days, not cancelled. */
+  private static tasksWith(c: FigureContext, from: IsoDay, to: IsoDay, who: (user: Prisma.Sql) => Prisma.Sql) {
     return Prisma.sql`
       WITH st AS MATERIALIZED (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-         WHERE wd.key = 'task' AND s ->> 'category' = 'CANCELLED')
-      SELECT t.assignee_user_id::text AS user_id, (t.due_at AT TIME ZONE ${c.timezone})::date::text AS date, count(*)::int AS n
-        FROM tasks t
-       WHERE t.deleted_at IS NULL AND ${who}
-         AND ${dueWithinSql(Prisma.sql`t.due_at`, from, to, c.timezone)}
-         AND NOT EXISTS (SELECT 1 FROM st WHERE st.version = t.workflow_version AND st.code = t.status)
-       GROUP BY 1, 2`;
+         WHERE wd.key = 'task' AND s ->> 'category' = 'CANCELLED'),
+      w AS (
+        SELECT t.assignee_user_id AS user_id, t.due_at FROM tasks t
+         WHERE t.deleted_at IS NULL AND ${who(Prisma.sql`t.assignee_user_id`)}
+           AND ${dueWithinSql(Prisma.sql`t.due_at`, from, to, c.timezone)}
+           AND NOT EXISTS (SELECT 1 FROM st WHERE st.version = t.workflow_version AND st.code = t.status))`;
   }
 
   /** Per day from today on: the tasks of the subject's people with that due day that are not cancelled. */
@@ -425,10 +419,13 @@ export class CalendarService {
     const out = { days: new Map<IsoDay, number>(), hidden: false };
     const start = from > today ? from : today;
     if (start > to) return out;
-    await this.taskPlan(auth, authz, modules, subject, from, to, async (tx, c, where, open) => {
+    await this.taskPlan(auth, authz, modules, subject, from, to, async (tx, c, who, open) => {
+      // no join between people and tasks (see FigureReader.personWithin): open is asked of each task's person
       const rows = await tx.$queryRaw<{ date: IsoDay; n: number; open: boolean }[]>`
-        SELECT x.date, x.n, ${open(Prisma.sql`x.user_id::uuid`)} AS open
-          FROM (${CalendarService.tasksSql(c, start, to, where(Prisma.sql`t.assignee_user_id`))}) x`;
+        ${CalendarService.tasksWith(c, start, to, who)}
+        SELECT (w.due_at AT TIME ZONE ${c.timezone})::date::text AS date, count(*)::int AS n,
+               ${open(Prisma.sql`w.user_id`)} AS open
+          FROM w GROUP BY 1, 3`;
       for (const r of rows) {
         out.days.set(r.date, (out.days.get(r.date) ?? 0) + r.n);
         if (!r.open) out.hidden = true;
@@ -446,17 +443,22 @@ export class CalendarService {
     subject: SubjectInput,
   ): Promise<DayAnswer> {
     let answer: DayAnswer | null = null;
-    await this.taskPlan(auth, authz, modules, subject, q.date, q.date, async (tx, c, where, open) => {
-      // review B9: listed as on past days (§2.8a) — everybody of the cell, an active person also with 0
+    await this.taskPlan(auth, authz, modules, subject, q.date, q.date, async (tx, c, who, open) => {
+      // review B9: listed as on past days (§2.8a) — everybody of the cell, an active person also with 0. Counted by
+      // grouping, not by joining the people to their tasks (see FigureReader.personWithin).
       const rows = await tx.$queryRaw<
         { user_id: string; n: number; open: boolean; code: string | null; name: string; inactive: boolean }[]
       >`
-        SELECT u.id::text AS user_id, COALESCE(x.n, 0)::int AS n, ${open(Prisma.sql`u.id`)} AS open,
+        ${CalendarService.tasksWith(c, q.date, q.date, who)},
+        g AS (
+          SELECT x.id, sum(x.n)::int AS n FROM (
+            SELECT w.user_id AS id, 1 AS n FROM w
+            UNION ALL
+            SELECT u.id, 0 FROM users u WHERE u.status = 'ACTIVE' AND ${who(Prisma.sql`u.id`)}) x
+           GROUP BY x.id)
+        SELECT u.id::text AS user_id, g.n, ${open(Prisma.sql`u.id`)} AS open,
                u.employee_code AS code, u.full_name AS name, u.status <> 'ACTIVE' AS inactive
-          FROM users u
-          LEFT JOIN (${CalendarService.tasksSql(c, q.date, q.date, where(Prisma.sql`t.assignee_user_id`))}) x
-            ON x.user_id::uuid = u.id
-         WHERE (x.n IS NOT NULL OR (u.status = 'ACTIVE' AND ${where(Prisma.sql`u.id`)}))
+          FROM g JOIN users u ON u.id = g.id
          ORDER BY u.full_name, u.id`;
       const node = await this.figures.access.node(tx, q.nodeId);
       const seen = rows.filter((r) => r.open);

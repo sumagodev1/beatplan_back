@@ -80,18 +80,33 @@ export class CalendarDaysOff {
       nodeId: null,
     }));
     // review B9 #2 (P11-C63): a person counts only on the days they stand in the node, by the structure of that day
+    const standing = Prisma.sql`SELECT a.user_id, d.day FROM d
+          JOIN node_user_assignments a ON a.tree_key = ${node.treeKey} AND a.is_primary
+           AND a.effective_from <= d.day AND (a.effective_to IS NULL OR a.effective_to >= d.day)
+          JOIN hierarchy_closure_history h ON h.tree_key = ${node.treeKey} AND h.ancestor_id = ${node.id}::uuid
+           AND h.descendant_id = a.node_id AND h.valid_from <= d.day AND (h.valid_to IS NULL OR h.valid_to > d.day)`;
     const [m] = await tx.$queryRaw<{ mixed: boolean }[]>`
       WITH d AS (SELECT gs::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') gs),
       -- the default calendar once per day, not again for every person of the day (review of a9228f67)
       dc AS MATERIALIZED (SELECT d.day, ${defaultCalendarSql(Prisma.sql`d.day`)}::text AS id FROM d),
-      inn AS (
-        SELECT DISTINCT a.user_id, d.day FROM d
-          JOIN node_user_assignments a ON a.tree_key = ${node.treeKey} AND a.is_primary
-           AND a.effective_from <= d.day AND (a.effective_to IS NULL OR a.effective_to >= d.day)
-          JOIN hierarchy_closure_history h ON h.tree_key = ${node.treeKey} AND h.ancestor_id = ${node.id}::uuid
-           AND h.descendant_id = a.node_id AND h.valid_from <= d.day AND (h.valid_to IS NULL OR h.valid_to > d.day))
+      -- review of the speed (B9 times, a24b0e4d's variant): the days a person stands in the node are built only for
+      -- the people whose own calendar differs from the default on some day of the period, and only for the days with a
+      -- holiday of an area; never for every person and day of the node (210 000 lookups, 3.6 to 7.6 s when everybody
+      -- has an own calendar). Both sets are wider than the answer needs; the checks below decide as before.
+      -- IS TRUE keeps each set a hashed subplan (see FigureReader.personWithin).
+      diff AS MATERIALIZED (
+        SELECT DISTINCT e.user_id FROM dc JOIN employee_calendars e ON e.effective_from <= dc.day
+           AND (e.effective_to IS NULL OR e.effective_to >= dc.day)
+         WHERE e.calendar_id::text IS DISTINCT FROM dc.id),
+      own_days AS MATERIALIZED (
+        ${standing}
+         WHERE (a.user_id IN (SELECT diff.user_id FROM diff)) IS TRUE),
+      holiday_days AS MATERIALIZED (
+        ${standing}
+         WHERE (d.day IN (SELECT hd.date FROM holidays hd
+                           WHERE hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL)) IS TRUE)
       SELECT EXISTS (
-               SELECT 1 FROM inn
+               SELECT 1 FROM own_days inn
                  JOIN LATERAL (SELECT ec.calendar_id::text AS id FROM employee_calendars ec
                                  JOIN calendars c ON c.id = ec.calendar_id AND c.deleted_at IS NULL
                                 WHERE ec.user_id = inn.user_id AND ec.effective_from <= inn.day
@@ -100,7 +115,7 @@ export class CalendarDaysOff {
                  JOIN dc ON dc.day = inn.day
                 WHERE own.id IS DISTINCT FROM dc.id)
           OR EXISTS (
-               SELECT 1 FROM inn
+               SELECT 1 FROM holiday_days inn
                  JOIN holidays hd ON hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL AND hd.date = inn.day
                  JOIN node_user_assignments t ON t.user_id = inn.user_id AND t.tree_key = ${TERRITORY_TREE} AND t.is_primary
                   AND t.effective_from <= inn.day AND (t.effective_to IS NULL OR t.effective_to >= inn.day)
