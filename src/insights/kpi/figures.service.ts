@@ -667,7 +667,17 @@ export class FiguresService {
       const list: KpiValueView[] = [];
       for (const item of items) {
         const pick = (name: string, s: Spot) =>
-          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old, late.has(key));
+          this.pick(
+            p,
+            item,
+            name,
+            s,
+            key,
+            cells,
+            loadedOf.get(item.kpi.code)!,
+            old,
+            !!s.closed && late.has(lateKey(key, s.closed.periodId)),
+          );
         const m = pick('main', item.main);
         const cell = m.cell;
         const shown = [cell];
@@ -740,8 +750,11 @@ export class FiguresService {
   }
 
   /**
-   * Keys (rows, or TOTAL for the subject) that are nodes made after the closure of a closed week of the answer: a
-   * back-dated restructure can put a new node into a closed week, but no stored path holds it (§2.7).
+   * Keys (rows, or TOTAL for the subject) with the closed week (`lateKey`) whose closure did not count them, so they have
+   * no closed value there; each closed week of the answer (main, previous, trend, the days of one week) by itself (§2.7, P11-B111): a node made after the closure (a back-dated restructure can put it into the week, but
+   * no stored path holds it), and a person without any frozen fact with a place in that week (created later, placed
+   * later, back-dated). Whoever was counted keeps the closed value, also a real 0. Both times are of the database clock:
+   * the node's `created_at` against the moment the CLOSED rows were written.
    */
   private async madeAfterClosure(
     tx: Tx,
@@ -750,19 +763,45 @@ export class FiguresService {
     keys: readonly string[],
     opts: ValueOptions,
   ): Promise<Set<string>> {
-    const closedAt = items
+    const spots = items
       .flatMap((i) => [i.main, ...(i.previous ? [i.previous.spot] : []), ...i.trend])
-      .flatMap((s) => (s.closed?.copied && s.closed.closedAt ? [s.closed.closedAt] : []));
-    if (!closedAt.length) return new Set();
+      .filter((s) => s.closed?.copied);
+    if (!spots.length) return new Set();
+    // each closed week of the answer by itself: who was counted in one week may be missing in the next (P11-B111)
+    const ids = [...new Set(spots.map((s) => s.closed!.periodId))];
+    const weeks = Prisma.sql`(SELECT w.id, w.start_date, w.end_date FROM planning_periods w WHERE w.id = ANY(${ids}::uuid[])) w`;
     const subject = p.subject.subject;
     const nodes = new Map<string, string>();
+    const people = new Map<string, string[]>();
+    const person = (id: string, key: string) => people.set(id, [...(people.get(id) ?? []), key]);
     if (subject.kind === 'NODE') nodes.set(subject.id, TOTAL);
+    if (subject.kind === 'USER') person(subject.id, TOTAL);
     if (opts.targets?.kind === 'NODE') for (const k of keys) if (k !== TOTAL) nodes.set(k, k);
-    if (!nodes.size) return new Set();
-    const first = new Date(Math.min(...closedAt.map((d) => d.getTime())));
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id::text FROM hierarchy_nodes WHERE id = ANY(${[...nodes.keys()]}::uuid[]) AND created_at > ${first}`;
-    return new Set(rows.map((r) => nodes.get(r.id)!));
+    if (opts.person)
+      for (const k of keys)
+        if (k !== TOTAL) {
+          const id = opts.person(k);
+          if (id) person(id, k);
+        }
+    const out = new Set<string>();
+    type Late = { id: string; week: string };
+    if (nodes.size) {
+      const rows = await tx.$queryRaw<Late[]>`
+        SELECT n.id::text, w.id::text AS week FROM hierarchy_nodes n CROSS JOIN ${weeks}
+         WHERE n.id = ANY(${[...nodes.keys()]}::uuid[])
+           AND n.created_at > (SELECT min(f.computed_at) FROM kpi_daily_facts f
+                                WHERE f.edition = 'CLOSED' AND f.date BETWEEN w.start_date AND w.end_date)`;
+      for (const r of rows) out.add(lateKey(nodes.get(r.id)!, r.week));
+    }
+    if (people.size) {
+      const rows = await tx.$queryRaw<Late[]>`
+        SELECT u::text AS id, w.id::text AS week FROM unnest(${[...people.keys()]}::uuid[]) u CROSS JOIN ${weeks}
+         WHERE NOT EXISTS (SELECT 1 FROM kpi_daily_facts f
+                            WHERE f.edition = 'CLOSED' AND f.user_id = u AND f.date BETWEEN w.start_date AND w.end_date
+                              AND (f.org_node_id IS NOT NULL OR f.territory_node_id IS NOT NULL))`;
+      for (const r of rows) for (const k of people.get(r.id)!) out.add(lateKey(k, r.week));
+    }
+    return out;
   }
 
   /** The closed value of a closed week with today's value beside it, else the live value (§2.7). */
@@ -969,3 +1008,6 @@ function sorted(f: KpiFormula | null): unknown {
   const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
   return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
 }
+
+/** A key of `madeAfterClosure`: the row (or TOTAL) in one closed week (also the days of its trend). */
+const lateKey = (key: string, periodId: string) => `${key}|${periodId}`;
