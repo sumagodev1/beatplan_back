@@ -5,7 +5,7 @@ import { versionAtClosure } from '../kpi/closed-weeks.js';
 import { formulasOn, type LoadedKpi, versionOn } from '../kpi/definitions.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import { formulaSql } from '../kpi/formula-sql.js';
-import type { ColumnDef, ReportDataset, ReportDef } from './report-types.js';
+import type { AskedKpis, ColumnDef, ReportDataset, ReportDef, SqlKpi } from './report-types.js';
 
 type Days = { from: IsoDay; to: IsoDay };
 /** A definition of a KPI with the first day of the period on which it holds; null = none holds yet */
@@ -23,6 +23,26 @@ export function kpiParts(k: LoadedKpi, days: Days, today: IsoDay): KpiPart[] {
   }
   return out;
 }
+
+/** The columns that the dataset calculates itself. */
+const sqlKpis = (ds: ReportDataset | undefined, asked: AskedKpis): Readonly<Record<string, SqlKpi>> =>
+  (typeof ds?.kpis === 'function' ? ds.kpis(asked) : ds?.kpis) ?? {};
+
+/** SQL that differs by the version of a definition in force on `day`: the newest part first. */
+export const byPart = (
+  parts: readonly KpiPart[],
+  day: Prisma.Sql,
+  of: (f: KpiFormula) => Prisma.Sql,
+  none: Prisma.Sql,
+): Prisma.Sql =>
+  parts.length
+    ? Prisma.sql`CASE ${Prisma.join(
+        [...parts]
+          .reverse()
+          .map((p) => Prisma.sql`WHEN ${day} >= ${p.from}::date THEN ${p.formula ? of(p.formula) : none}`),
+        ' ',
+      )} END`
+    : none;
 
 /** The definition of the total: that of the last day, or the one a closed week was closed with (§2.7). */
 export function kpiTotal(k: LoadedKpi, days: Days, today: IsoDay, closed: ClosedWeek | null): KpiFormula | null {
@@ -43,7 +63,9 @@ export function withKpis(
   c: Pick<FigureContext, 'kpis' | 'today' | 'viewer'>,
   days: Days,
   closed: ClosedWeek | null,
+  asked: Partial<AskedKpis> = {},
 ): ReportDef {
+  const inSource = sqlKpis(ds, { beatId: null, own: {}, closed: closed?.copied === true, ...asked });
   const byCode = new Map(c.kpis.map((k) => [k.code, k]));
   const last = days.to < c.today ? days.to : c.today;
   /** Keys and modules of one version; a score goes without a component whose module is off, as in the figures */
@@ -56,8 +78,8 @@ export function withKpis(
   const union = (lists: string[][], but: readonly string[]) =>
     [...new Set(lists.flat())].filter((x) => !but.includes(x));
   const columns = def.columns.map((col): ColumnDef => {
-    const inSql = ds?.kpis?.[col.key];
-    const code = col.kpi ?? inSql;
+    const inSql = inSource[col.key];
+    const code = inSql?.code ?? col.kpi;
     if (!code) return col;
     const k = byCode.get(code);
     const parts = k?.active
@@ -65,13 +87,15 @@ export function withKpis(
       : [];
     const used = parts.flatMap((u) => (u.formula ? [{ from: u.from, formula: u.formula }] : []));
     const needs = used.map((u) => needsOf(u.formula, u.from));
-    const plain = (f: KpiFormula) => formulaSql(f, () => Prisma.sql`NULL`) !== null;
+    const plain = (f: KpiFormula) => formulaSql(f, () => Prisma.sql`NULL`) !== null && (inSql?.plain?.(f) ?? true);
     if (!used.length || needs.some((n) => !n.measures.length) || (inSql && !used.every((u) => plain(u.formula))))
       return { ...col, off: true };
+    // calculated by the source: the figures service is not asked for it
+    const { kpi: _kpi, ...own } = col;
     // the keys of the report itself are met by whatever opened it (§4.1)
     const requires = union([col.requires ?? [], ...needs.map((n) => n.requires)], def.viewKeys);
     const modules = union([col.module ? [col.module] : [], ...needs.map((n) => n.modules)], [def.module]);
-    return { ...col, ...(requires.length ? { requires } : {}), ...(modules.length ? { modules } : {}) };
+    return { ...(inSql ? own : col), ...(requires.length ? { requires } : {}), ...(modules.length ? { modules } : {}) };
   });
   return { ...def, columns };
 }

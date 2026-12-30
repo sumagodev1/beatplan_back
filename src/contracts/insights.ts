@@ -413,7 +413,7 @@ export const KpiPreviewRequest = z
 // ───────────────────────────── Filter options (§8.2b, B4a) ─────────────────────────────
 
 export const FILTER_FOR = ['KPI', 'DASHBOARD', 'REPORT', 'DATASET', 'CALENDAR', 'MAP'] as const;
-export const FILTER_KINDS = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER'] as const;
+export const FILTER_KINDS = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER', 'BEAT'] as const;
 export type FilterKind = (typeof FILTER_KINDS)[number];
 export const FilterOptionsQuery = z.object({
   /** The screen; one that is not built yet answers 400 */
@@ -461,7 +461,7 @@ export const FilterOptions = z
 export const ReportCode = z.string().regex(/^RPT-[0-9]{2}$/, 'a report code, e.g. "RPT-01"');
 /**
  * How to read a cell: TEXT string; NUMBER, MONEY, PERCENT, DISTANCE (km) a decimal string with two places; COUNT and
- * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON
+ * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON; CUSTOMER
  */
 export const REPORT_COLUMN_TYPES = [
   'TEXT',
@@ -477,6 +477,7 @@ export const REPORT_COLUMN_TYPES = [
   'LABEL',
   'LABELS',
   'PERSON',
+  'CUSTOMER',
 ] as const;
 const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
 const CodedValue = z.object({ code: z.string(), label: z.string() });
@@ -495,6 +496,8 @@ export const ReportCell = z
       node: z.string().nullable(),
       inactive: z.literal(true).optional(),
     }),
+    /** CUSTOMER */
+    z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
   ])
   .meta({ id: 'ReportCell' });
 const ReportColumn = z.object({
@@ -515,6 +518,8 @@ const ReportFilterField = z.object({
   /** SELECT: some of `options` (an array); NUMBER: a whole number from `min` to `max`; BOOLEAN: true or false */
   kind: z.enum(['SELECT', 'NUMBER', 'BOOLEAN']),
   options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
+  /** SELECT: only one of `options` at a time */
+  single: z.literal(true).optional(),
   min: z.number().int().optional(),
   max: z.number().int().optional(),
 });
@@ -533,9 +538,12 @@ export const ReportList = z
     views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
   })
   .meta({ id: 'ReportList' });
+/** What a row is: work of a person, a customer, or a group of either */
+export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP'] as const;
 export const ReportDefinition = z
   .object({
     ...ReportHead,
+    subject: z.enum(REPORT_SUBJECTS),
     /** Only columns I may see; the others are in `hiddenFields` */
     columns: z.array(ReportColumn),
     defaultColumns: z.array(z.string()),
@@ -552,6 +560,15 @@ export const ReportDefinition = z
     includeInactive: z.boolean(),
     filters: z.array(ReportFilterField),
     pageSizes: z.array(z.number().int()),
+    /** The rows behind a row of this report: a run with `groupKey` = `key` of the row has these columns; null: none */
+    detail: z
+      .object({
+        columns: z.array(ReportColumn),
+        defaultColumns: z.array(z.string()),
+        defaultSort: z.object({ key: z.string(), dir: z.enum(['ASC', 'DESC']) }),
+        hiddenFields: z.array(z.string()),
+      })
+      .nullable(),
   })
   .meta({ id: 'ReportDefinition' });
 
@@ -566,6 +583,9 @@ export const ReportRunFilters = z
     /** Left out: the default period of the report */
     period: FigurePeriod.optional(),
     ...FigureFilters.shape,
+    /** Only where `pickers` has CUSTOMER / BEAT */
+    customerId: z.uuid().optional(),
+    beatId: z.uuid().optional(),
     includeInactive: z.boolean().optional(),
   })
   /** The own filters of the report, by their `key`; an unknown one answers 400 */
@@ -587,6 +607,8 @@ export const ReportRunRequest = z
       .optional(),
     /** Only names and codes are searched */
     q: z.string().trim().min(1).max(80).optional(),
+    /** `key` of a row: the answer has the rows behind it, with the columns of `detail` */
+    groupKey: z.string().min(1).max(80).optional(),
     page: z.number().int().min(1).max(100_000).default(1),
     pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
   })
@@ -596,19 +618,29 @@ export const HIDDEN_WHY = ['LEFT', 'NOT_VISIBLE'] as const;
 /** Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing */
 const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE']);
 const ReportCells = z.record(z.string(), ReportCell);
+const ReportLine = {
+  cells: ReportCells,
+  reasons: z.record(z.string(), NoCell).optional(),
+  /** Of a closed week: a figure shown here was changed after the week was closed */
+  changedSinceClosure: z.literal(true).optional(),
+};
 export const ReportResult = z
   .object({
     code: z.string(),
     title: z.string(),
+    /** With `groupKey` that of the rows behind the row */
+    subject: z.enum(REPORT_SUBJECTS),
     period: Days,
     currency: z.string(),
     /** The columns of this answer, in the order asked for */
     columns: z.array(ReportColumn),
-    rows: z.array(z.object({ key: z.string(), cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() })),
+    rows: z.array(z.object({ key: z.string(), ...ReportLine })),
     /** Of all rows that match, not only of this page; only columns with `total` */
-    totals: z.object({ cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() }),
-    /** Figures of the same people, period and filters, as POST /kpis/values gives them */
+    totals: z.object(ReportLine),
+    /** Figures of the same people and period, as POST /kpis/values gives them; none for the rows behind a row */
     tiles: z.array(KpiValue),
+    /** Filters of this run that the figures above do not use: say so beside them */
+    tilesIgnore: z.array(z.string()).min(1).optional(),
     chart: z
       .object({
         kind: z.enum(['BAR', 'LINE', 'SHARE']),

@@ -168,12 +168,13 @@ export class BeatsService implements OnModuleInit {
    * SQL predicate "beat `b` is visible": ORG = all; otherwise created by the actor, or an employee of a current / future
    * assignment (direct or through a team member) is visible; TERRITORY_SUBTREE also by the beat's territory node.
    */
-  private beatSql(c: Ctx, alias = 'b'): Prisma.Sql {
+  // public for the map of B9 (src/insights/map): one rule for "beat visible", never a copy
+  beatSql(c: Pick<Ctx, 'actorId' | 'today' | 'visible'>, alias = 'b'): Prisma.Sql {
     if (seesAll(c.visible)) return Prisma.sql`TRUE`;
     return this.scope.perGrant(c.visible, (v, scope) => this.beatGrantSql(c, v, scope, Prisma.raw(alias)));
   }
 
-  private beatGrantSql(c: Ctx, v: Visible, scope: DataScope, b: Prisma.Sql): Prisma.Sql {
+  private beatGrantSql(c: Pick<Ctx, 'actorId' | 'today'>, v: Visible, scope: DataScope, b: Prisma.Sql): Prisma.Sql {
     const byAssignee = Prisma.sql`EXISTS (SELECT 1 FROM beat_assignments ba
         WHERE ba.beat_id = ${b}.id AND (ba.effective_to IS NULL OR ba.effective_to >= ${c.today}::date)
           AND (${this.scope.sql(v, Prisma.sql`ba.user_id`)}

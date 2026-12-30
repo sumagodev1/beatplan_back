@@ -21,13 +21,21 @@ import type { Viewer } from '../kpi/catalogue.js';
 import { type Days, daysIn } from '../kpi/figure-period.js';
 import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
-import { columnOpen, refuseReport, ReportAccess, reportSets } from './report-access.js';
+import { columnOpen, PICKER_OF, pickersOf, refuseReport, ReportAccess, reportSets } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
 import { ReportGate } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
 import { type ReportCursor, ReportReader, type Sort } from './report-reader.js';
-import type { ColumnDef, FilterValues, RawRow, ReportDataset, ReportDef, ReportRun } from './report-types.js';
+import type {
+  ColumnDef,
+  DetailDef,
+  FilterValues,
+  RawRow,
+  ReportDataset,
+  ReportDef,
+  ReportRun,
+} from './report-types.js';
 
 export type RunInput = z.output<typeof ReportRunRequest>;
 type Answer = z.output<typeof ReportResult>;
@@ -37,7 +45,7 @@ export type PreparedRun = { run: ReportRun; ds: ReportDataset; texts: ReportText
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
 const PAGE_SIZES = [25, 50, 100];
-const COMMON = ['period', 'nodeId', 'territoryNodeId', 'teamId', 'userId', 'includeInactive'];
+const COMMON = ['period', 'includeInactive', ...Object.keys(PICKER_OF)];
 const notFound = () => new AppError('NOT_FOUND', 'Report not found');
 
 /** Standard reports (PHASE11_CONTRACT §4, §8.2, module B6a): the catalogue and the run. */
@@ -83,18 +91,29 @@ export class ReportsService {
       const ds = this.datasets.get(report.def.dataset);
       const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
       const texts = await this.texts(tx, auth, [report]);
-      const columns = def.columns.filter((c) => columnOpen(c, v));
-      const has = new Set(columns.map((c) => c.key));
+      const shape = (d: ReportDef, defaults: readonly string[]) => {
+        const columns = d.columns.filter((c) => columnOpen(c, v));
+        const has = new Set(columns.map((c) => c.key));
+        return {
+          columns: columns.map((c) => this.column(c, texts)),
+          defaultColumns: defaults.filter((k) => has.has(k)),
+          hiddenFields: d.columns.filter((c) => !has.has(c.key)).map((c) => texts.text(c.labels, c.term)),
+          defaultSort: d.defaultSort,
+        };
+      };
+      const behind = report.def.detail && detailOf(report.def, report.def.detail);
+      const today = { from: c.today, to: c.today };
+      const has = new Set(def.columns.filter((c) => columnOpen(c, v)).map((c) => c.key));
       return {
         ...this.head(def, texts),
-        columns: columns.map((c) => this.column(c, texts)),
-        defaultColumns: report.defaultColumns.filter((k) => has.has(k)),
-        hiddenFields: def.columns.filter((c) => !has.has(c.key)).map((c) => texts.text(c.labels, c.term)),
-        defaultSort: def.defaultSort,
+        subject: subjectOf(ds),
+        ...shape(def, report.defaultColumns),
+        detail:
+          behind && shape(withKpis(behind, this.datasets.get(behind.dataset), c, today, null), behind.defaultColumns),
         defaultPeriod: report.defaultPeriod,
         maxDays: def.maxDays,
-        pickers: def.pickers,
-        includeInactive: this.access.all(open),
+        pickers: pickersOf(def, v),
+        includeInactive: this.access.all(open) && ds?.subject !== 'CUSTOMER',
         // a filter by the value of a column only for whoever may see it
         filters: def.filters
           .filter((f) => !ds?.filterColumns?.[f.key] || has.has(ds.filterColumns[f.key]!))
@@ -103,7 +122,10 @@ export class ReportsService {
             label: texts.text(f.labels, f.term),
             kind: f.kind,
             ...(f.kind === 'SELECT'
-              ? { options: [...texts.values(f)].map(([value, label]) => ({ value, label })) }
+              ? {
+                  options: [...texts.values(f)].map(([value, label]) => ({ value, label })),
+                  ...(f.single ? { single: true as const } : {}),
+                }
               : {}),
             ...(f.min === undefined ? {} : { min: f.min }),
             ...(f.max === undefined ? {} : { max: f.max }),
@@ -184,24 +206,34 @@ export class ReportsService {
     input: Omit<RunInput, 'page' | 'pageSize'>,
   ): Promise<PreparedRun> {
     const { report, open } = await this.opened(tx, c.auth, c.viewer, code);
-    const ds = this.datasets.get(report.def.dataset)!;
-    const texts = await ReportTexts.load(tx, c.language, [report.def]);
     const { period, includeInactive, ...rest } = input.filters;
-    const ids = Object.fromEntries(
-      COMMON.filter((k) => k.endsWith('Id') && rest[k] !== undefined).map((k) => [k, rest[k]]),
-    ) as ReportRun['filters'];
-    await this.access.assertFilters(tx, c.auth, open, ids, c.today);
+    const issues: FieldIssue[] = [];
+    // the rows behind a row: the same report with other columns
+    const group = input.groupKey ?? null;
+    if (group !== null && !report.def.detail)
+      throw invalid('This report has no rows behind its rows', [{ path: 'groupKey', code: 'NOT_ALLOWED' }]);
+    const asked = group === null ? report.def : detailOf(report.def, report.def.detail!);
+    const ds = this.datasets.get(asked.dataset)!;
+    const texts = await ReportTexts.load(tx, c.language, [asked]);
+    const pickers = pickersOf(asked, c.viewer);
+    const chosen = Object.entries(PICKER_OF).filter(([k]) => rest[k] !== undefined);
+    for (const [k, kind] of chosen)
+      if (!pickers.includes(kind)) issues.push({ path: `filters.${k}`, code: 'NOT_ALLOWED' });
+    const { customerId, beatId, ...ids } = Object.fromEntries(
+      chosen.filter(([, kind]) => pickers.includes(kind)).map(([k]) => [k, rest[k] as string]),
+    ) as ReportRun['filters'] & { customerId?: string; beatId?: string };
+    const narrow = { ...(customerId ? { customerId } : {}), ...(beatId ? { beatId } : {}) };
+    await this.access.assertFilters(tx, c.auth, open, { ...ids, ...narrow }, c.today);
 
     const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
-    if (daysIn(days) > report.def.maxDays)
+    if (daysIn(days) > asked.maxDays)
       throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: report.def.maxDays } },
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: asked.maxDays } },
       ]);
     const closed = await this.figures.closedWeek(tx, days);
-    const def = withKpis(report.def, ds, c, days, closed);
+    const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
 
-    const issues: FieldIssue[] = [];
-    const wanted = input.columns ?? report.defaultColumns;
+    const wanted = input.columns ?? (group === null ? report.defaultColumns : asked.defaultColumns);
     const byKey = new Map(def.columns.map((x) => [x.key, x]));
     wanted.forEach((k, i) => {
       if (!byKey.has(k)) issues.push({ path: `columns.${i}`, code: 'NOT_IN_LIST', params: { list: 'columns' } });
@@ -210,7 +242,7 @@ export class ReportsService {
     const sorted = byKey.get(sort.key);
     if (!sorted?.sortable) issues.push({ path: 'sort.key', code: 'NOT_IN_LIST', params: { list: 'columns' } });
     const own = this.own(def, texts, rest, issues);
-    if (includeInactive && !this.access.all(open))
+    if (includeInactive && (!this.access.all(open) || ds.subject === 'CUSTOMER'))
       issues.push({ path: 'filters.includeInactive', code: 'NOT_ALLOWED' });
     if (issues.length) throw invalid('This report cannot be run like this', issues);
 
@@ -238,6 +270,9 @@ export class ReportsService {
         closed,
         edition: closed?.copied ? 'CLOSED' : 'LIVE',
         filters: ids,
+        customerId: customerId ?? null,
+        beatId: beatId ?? null,
+        group,
         own,
         includeInactive: includeInactive ?? false,
         open,
@@ -270,8 +305,9 @@ export class ReportsService {
       } else {
         const codes = texts.values(f);
         const list = Array.isArray(v) ? v : [v];
-        if (list.every((x): x is string => typeof x === 'string' && codes.has(x))) out[key] = list;
-        else issues.push({ path, code: 'NOT_IN_LIST', params: { list: f.list ?? key } });
+        if (f.single && list.length > 1) issues.push({ path, code: 'OUT_OF_RANGE', params: { max: 1 } });
+        else if (list.every((x): x is string => typeof x === 'string' && codes.has(x))) out[key] = list;
+        else issues.push({ path, code: 'NOT_IN_LIST', params: { list: f.list ?? f.workflow ?? key } });
       }
     }
     return out;
@@ -340,13 +376,26 @@ export class ReportsService {
         action: 'report.viewed',
         entity: 'report',
         entityId: run.def.code,
-        metadata: { code: run.def.code, filters: { ...input.filters, period: run.days }, rowCount: totals.count },
+        metadata: {
+          code: run.def.code,
+          filters: { ...input.filters, period: run.days },
+          ...(run.group === null ? {} : { groupKey: run.group }),
+          rowCount: totals.count,
+        },
       });
+    // the figures of the whole period know nothing of the filters that only this report has; one with a single choice
+    // says how the rows are cut and leaves nobody out
+    const ignored = [
+      ...Object.keys(run.own).filter((k) => !run.def.filters.find((f) => f.key === k)?.single),
+      ...(run.customerId ? ['customerId'] : []),
+      ...(run.beatId ? ['beatId'] : []),
+    ];
     const why = await this.reader.hiddenPeople(tx, run, ds);
     const hidden = why.length > 0 || totals.hidden || kpis.hidden || tiles.some((t) => t.hiddenPeople);
     return {
       code: run.def.code,
       title: texts.text(run.def.labels, run.def.term),
+      subject: subjectOf(ds),
       period: run.days,
       currency: run.c.currency,
       columns: run.columns.map((c) => this.column(c, texts)),
@@ -362,8 +411,10 @@ export class ReportsService {
           ...kpis.values,
         },
         ...reasonsOf({ ...totals.reasons, ...kpis.reasons }),
+        ...(totals.changed || kpis.changed ? { changedSinceClosure: true as const } : {}),
       },
       tiles,
+      ...(tiles.length && ignored.length ? { tilesIgnore: ignored } : {}),
       chart: chart && chart.shown,
       pagination: { page: input.page, pageSize: input.pageSize, total: totals.count },
       generatedAt: head.generatedAt,
@@ -412,6 +463,7 @@ export class ReportsService {
       key: r.key,
       cells: Object.fromEntries(run.columns.map((c) => [c.key, this.cell(run, c, r, nodes)])),
       ...reasonsOf(Object.fromEntries(Object.entries(r.reasons).filter(([k]) => run.columns.some((c) => c.key === k)))),
+      ...(r.changed ? { changedSinceClosure: true as const } : {}),
     }));
   }
 
@@ -425,6 +477,7 @@ export class ReportsService {
         node: nodes.get(`${r.userId}|${r.placeDay ?? r.day}`) ?? null,
         ...(r.values.__inactive === true ? { inactive: true as const } : {}),
       };
+    if (c.type === 'CUSTOMER') return r.customer;
     const v = c.key === 'day' ? r.day : r.values[c.key];
     if (c.type === 'LABELS') return ((v as string[] | null | undefined) ?? []).map(coded);
     if (v === null || v === undefined) return null;
@@ -464,6 +517,7 @@ export class ReportsService {
           const v = values.get(r.userId!)?.find((x) => x.code === c.kpi);
           r.values[c.key] = v?.value ?? null;
           if (v?.reason) r.reasons[c.key] = v.reason;
+          r.changed ||= v?.changedSinceClosure === true;
         }
     }
   }
@@ -474,6 +528,7 @@ export class ReportsService {
       values: {} as Record<string, string | null>,
       reasons: {} as Record<string, string>,
       hidden: false,
+      changed: false,
       behind: [] as string[],
     };
     if (!columns.length) return out;
@@ -491,6 +546,7 @@ export class ReportsService {
         : undefined;
       out.values[c.key] = v?.value ?? null;
       out.hidden ||= open.length < ids.length;
+      out.changed ||= v?.changedSinceClosure === true;
       if (!v || v.reason) out.reasons[c.key] = v?.reason ?? (ids.length && !open.length ? 'SCOPE' : 'NO_BASE');
       const others = open.filter((id) => id !== run.c.auth.userId);
       if (v?.value && others.length === 1 && this.reader.isLocation(run, c)) out.behind.push(others[0]!);
@@ -549,6 +605,11 @@ export class ReportsService {
     return { shown, behind: points.flatMap((x) => (x.behind?.length === 1 ? x.behind : [])) };
   }
 }
+
+const subjectOf = (ds: ReportDataset | undefined) => (ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON'));
+
+/** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */
+const detailOf = (def: ReportDef, d: DetailDef): ReportDef => ({ ...def, ...d, tiles: [], chart: null });
 
 type Num = string | number | bigint | Prisma.Decimal;
 /** Counts and minutes are whole, everything else has two decimals like the figures (§2.5), ties away from zero. */

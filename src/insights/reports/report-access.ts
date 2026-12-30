@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
+import { BeatsService } from '../../beats/beats.service.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import type { IsoDay } from '../../common/dates.js';
 import { AppError } from '../../common/errors/app-error.js';
+import type { FilterKind } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -41,10 +43,28 @@ export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
   (c.modules ?? []).every((m) => v.modules.has(m)) &&
   (c.requires ?? []).every((k) => v.permissions.has(k));
 
+/** Common filters → what is chosen. */
+export const PICKER_OF = {
+  nodeId: 'NODE',
+  territoryNodeId: 'TERRITORY_NODE',
+  teamId: 'TEAM',
+  userId: 'EMPLOYEE',
+  customerId: 'CUSTOMER',
+  beatId: 'BEAT',
+} as const satisfies Record<string, FilterKind>;
+export const CUSTOMERS_MODULE = 'customers';
+const PICKER_MODULE: Partial<Record<FilterKind, string>> = { CUSTOMER: CUSTOMERS_MODULE, BEAT: 'beat_planning' };
+/** The common filters of a report for this organization: none of a module that is off. */
+export const pickersOf = (def: Pick<ReportDef, 'pickers'>, v: Viewer): FilterKind[] =>
+  def.pickers.filter((k) => !PICKER_MODULE[k] || v.modules.has(PICKER_MODULE[k]));
+
 /** Who may read which rows of a report. The scope of every key counts, and one of several openings is enough. */
 @Injectable()
 export class ReportAccess {
-  constructor(readonly figures: FigureAccess) {}
+  constructor(
+    readonly figures: FigureAccess,
+    private readonly beats: BeatsService,
+  ) {}
 
   visible(auth: AuthContext, sets: readonly string[][]): Visible[] {
     const all = sets.map((keys) => this.figures.scope.visible(auth, keys, 'all'));
@@ -59,6 +79,14 @@ export class ReportAccess {
     )})`;
   }
 
+  /** "This customer is open to the caller": in the customer list of every key of one opening (§4.2b, RPT-10). */
+  customer(open: readonly Visible[], alias: string): Prisma.Sql {
+    return Prisma.sql`(${Prisma.join(
+      open.map((v) => this.figures.scope.customerSql(v, alias)),
+      ' OR ',
+    )})`;
+  }
+
   node(open: readonly Visible[], tree: string, node: Prisma.Sql, today: IsoDay): Prisma.Sql {
     return Prisma.sql`(${Prisma.join(
       open.map((v) => this.figures.scope.figureNodeSql(v, tree, node, today)),
@@ -66,15 +94,42 @@ export class ReportAccess {
     )})`;
   }
 
+  /** Beat `alias` can be chosen by this opening: the beat list with the keys of the report (§4.2a). */
+  beat(v: Visible, alias: string, today: IsoDay): Prisma.Sql {
+    const b = Prisma.raw(alias);
+    return Prisma.sql`(${b}.deleted_at IS NULL AND ${this.beats.beatSql({ visible: v, actorId: v.actorId, today }, alias)})`;
+  }
+
+  /** Customer `alias` can be chosen by this opening. */
+  choice(v: Visible, alias: string): Prisma.Sql {
+    return Prisma.sql`(${Prisma.raw(alias)}.deleted_at IS NULL AND ${this.figures.scope.customerSql(v, alias)})`;
+  }
+
+  private async offers(tx: Tx, v: Visible, key: string, id: string, today: IsoDay): Promise<boolean> {
+    if (key !== 'customerId' && key !== 'beatId') return this.figures.offers(tx, v, { [key]: id }, today);
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>(
+      key === 'beatId'
+        ? Prisma.sql`SELECT EXISTS (SELECT 1 FROM beats b WHERE b.id = ${id}::uuid AND ${this.beat(v, 'b', today)}) AS ok`
+        : Prisma.sql`SELECT EXISTS (SELECT 1 FROM customers c WHERE c.id = ${id}::uuid AND ${this.choice(v, 'c')}) AS ok`,
+    );
+    return r?.ok === true;
+  }
+
   /** An id that the filter options of this report do not offer answers 404 (§4.1, §8.2b). */
-  async assertFilters(tx: Tx, auth: AuthContext, open: readonly Visible[], f: Filters, today: IsoDay): Promise<void> {
+  async assertFilters(
+    tx: Tx,
+    auth: AuthContext,
+    open: readonly Visible[],
+    f: Filters & { customerId?: string; beatId?: string },
+    today: IsoDay,
+  ): Promise<void> {
     const ids = Object.entries(f).filter(([, id]) => id !== undefined);
     if (!ids.length) return;
     const able: Visible[] = [];
     for (const v of open) if (await this.figures.takesFilters(tx, auth, v, today)) able.push(v);
     for (const [key, id] of ids) {
       let ok = false;
-      for (const v of able) ok ||= await this.figures.offers(tx, v, { [key]: id }, today);
+      for (const v of able) ok ||= await this.offers(tx, v, key, id, today);
       if (!ok) throw new AppError('NOT_FOUND', 'Not found');
     }
   }

@@ -330,10 +330,13 @@ export class PeriodFactsService {
       -- one pass over the DONE visits per customer (the perf run: a sub-select per customer read them all again)
       dg AS (
         SELECT customer_id, max(planned_date) FILTER (WHERE planned_date < ${p.start}::date) AS last_before,
+               count(*) FILTER (WHERE planned_date >= ${p.start}::date) AS visits,
+               max(planned_date) FILTER (WHERE planned_date <= ${last}::date) AS last_visit,
                bool_or(planned_date >= ${p.start}::date) AS visited
           FROM dv GROUP BY customer_id),
       m AS (
-        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited,
+        SELECT cc.*, dg.last_before, COALESCE(dg.visited, false) AS visited, COALESCE(dg.visits, 0) AS visits,
+               dg.last_visit,
                EXISTS (SELECT 1 FROM plan_items i JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL
                          AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
                          AND (pl.workflow_version || ':' || pl.status) = ANY(${live}::text[])
@@ -364,6 +367,26 @@ export class PeriodFactsService {
              ${COVERAGE_COUNTS}
         FROM d LEFT JOIN po ON po.user_id = d.user_id
        GROUP BY d.user_id, d.territory_node_id, po.node_id)`;
+  }
+
+  /**
+   * The customers behind the coverage of these days, one row each (RPT-10): the same rule and the same inputs as the
+   * figure, also those that were kept when a week or month ended. `day` is the last counted day: person and territory are
+   * those of that day.
+   */
+  async customersSql(tx: Tx, tenantId: string, d: { from: IsoDay; to: IsoDay }, today: IsoDay): Promise<Prisma.Sql> {
+    const last = d.to < today ? d.to : today;
+    const [kept] = await tx.$queryRaw<PeriodRow[]>`
+      SELECT pp.id::text, pp.kind, pp.start_date::text AS start, pp.end_date::text AS "end"
+        FROM planning_periods pp JOIN kpi_period_kept k ON k.period_id = pp.id
+       WHERE pp.kind IN ('WEEK', 'MONTH') AND pp.start_date = ${d.from}::date AND pp.end_date = ${d.to}::date
+       ORDER BY pp.kind LIMIT 1`;
+    const p = kept ?? { id: '', kind: 'RANGE', start: d.from, end: d.to };
+    const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', kept ? true : last < d.to ? false : 'HISTORY');
+    return Prisma.sql`(${cte}
+      SELECT d.id AS customer_id, d.user_id, d.territory_node_id, ${last}::date AS day, d.every, d.last_before,
+             d.visits, d.last_visit, d.visited, d.due
+        FROM d WHERE d.exists_in_period)`;
   }
 
   /** Rows of one block (people, or `null` = customers without a person) for one period: replaced in one statement pair. */

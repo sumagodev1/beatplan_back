@@ -12,6 +12,7 @@ const FACTS = {
   tasks: 'tasks_closed',
   distance: 'distance_km',
 } as const;
+const FROZEN: readonly string[] = ['planned', 'done', 'unplanned'];
 
 /**
  * RPT-05: one row per person and day with work, planned work or a record of the day. What a KPI counts comes from the
@@ -35,7 +36,7 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
     'no_visits',
   ],
   reasons: [...Object.keys(FACTS), 'stops'],
-  frozen: ['planned', 'done', 'unplanned'],
+  frozen: FROZEN,
   presence: {
     always: '__shown',
     also: { tasks: '__tasks', expenses: '__expenses', distance: '__located', stops: '__located' },
@@ -51,7 +52,8 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
     const inside = (t: Prisma.Sql) => Prisma.sql`${t} >= (${from}::date::timestamp AT TIME ZONE ${tz})
       AND ${t} < ((${to}::date + 1)::timestamp AT TIME ZONE ${tz})`;
     const facts = Object.entries(FACTS).map(([k, m]) => {
-      return Prisma.raw(`f."${m}" AS "${k}", f."${m}__r" AS "${k}__r"`);
+      const now = run.edition === 'CLOSED' && FROZEN.includes(k) ? `, f."${m}__l" AS "${k}__l"` : '';
+      return Prisma.raw(`f."${m}" AS "${k}", f."${m}__r" AS "${k}__r"${now}`);
     });
     const row = Prisma.sql`
       SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day, ${Prisma.join(facts, ', ')},

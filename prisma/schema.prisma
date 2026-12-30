@@ -4240,19 +4240,19 @@ model TrackingBatchReceipt {
 }
 
 model LocationAccessAudit {
-  id            String    @id @default(uuid()) @db.Uuid
-  tenantId      String    @map("tenant_id") @db.Uuid
-  actorUserId   String    @map("actor_user_id") @db.Uuid
-  subjectUserId String?   @map("subject_user_id") @db.Uuid
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  actorUserId    String    @map("actor_user_id") @db.Uuid
+  subjectUserId  String?   @map("subject_user_id") @db.Uuid
   /// Phase 11 (§2.8b): the people shown by a list, or the one person a node figure comes from
-  subjectUserIds String[] @default([]) @map("subject_user_ids") @db.Uuid
-  kind          String
-  rangeFrom     DateTime? @map("range_from") @db.Date
-  rangeTo       DateTime? @map("range_to") @db.Date
-  subjects      Int       @default(1)
-  ip            String?
-  channel       String?
-  at            DateTime  @default(now()) @db.Timestamptz(3)
+  subjectUserIds String[]  @default([]) @map("subject_user_ids") @db.Uuid
+  kind           String
+  rangeFrom      DateTime? @map("range_from") @db.Date
+  rangeTo        DateTime? @map("range_to") @db.Date
+  subjects       Int       @default(1)
+  ip             String?
+  channel        String?
+  at             DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
@@ -4943,6 +4943,7 @@ model ReportDefinition {
   pickers          String[] @default([])
   tiles            String[] @default([])
   chart            Json?
+  detail           Json?
   defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
   maxDays          Int      @default(366) @map("max_days")
   settings         Json     @default("{}")

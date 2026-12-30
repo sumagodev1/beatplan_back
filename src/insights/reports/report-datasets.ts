@@ -1,10 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
-import type { ReportDataset, ReportDef, ReportRun } from './report-types.js';
+import type { ColumnDef, ReportDataset, ReportDef, ReportRun } from './report-types.js';
 
 /** `AND user in the few people of this run`; nothing when it is about many (`ReportRun.only`). */
 export const among = (run: ReportRun, user: Prisma.Sql): Prisma.Sql =>
   run.only ? Prisma.sql`AND ${user} = ANY(${run.only}::uuid[])` : Prisma.empty;
+
+/** The day lies in the period of the run. */
+export const inDays = (run: ReportRun, day: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`${day} BETWEEN ${run.days.from}::date AND ${run.days.to}::date`;
+
+/** The choices of an own filter; null when it is not set. */
+export const codesOf = (run: ReportRun, key: string): string[] | null => (run.own[key] as string[] | undefined) ?? null;
 
 /** Datasets of the standard reports, registered by their modules when the server starts (B6a to B6c, industry packs). */
 @Injectable()
@@ -22,12 +29,16 @@ export class ReportDatasets {
 
   /** Does the dataset deliver what the definition promises? A definition is data, so this is checked when it is used. */
   complete(def: ReportDef): boolean {
-    const d = this.all.get(def.dataset);
+    return this.delivers(def, def.columns, def.dataset) && this.delivers(def, def.detail?.columns, def.detail?.dataset);
+  }
+
+  private delivers(def: ReportDef, columns: readonly ColumnDef[] = [], dataset: string | undefined): boolean {
+    if (dataset === undefined) return true;
+    const d = this.all.get(dataset);
     if (!d) return false;
-    const has = new Set([...d.columns, ...(d.lateColumns ?? []), 'person', 'day']);
+    const has = new Set([...d.columns, ...(d.lateColumns ?? []), ...(d.groups ? [] : ['person', 'day'])]);
     return (
-      def.columns.every((c) => c.kpi !== undefined || has.has(c.key)) &&
-      def.filters.every((f) => d.filters.includes(f.key))
+      columns.every((c) => c.kpi !== undefined || has.has(c.key)) && def.filters.every((f) => d.filters.includes(f.key))
     );
   }
 }
