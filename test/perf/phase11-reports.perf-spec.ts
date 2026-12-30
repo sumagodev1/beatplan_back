@@ -121,9 +121,13 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       `INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, working_day, attended_days,
          planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
          missed_visits, pending_visits, distance_km, half_days, absent_days, leave_days, late_days, early_exit_days,
-         late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, dyn)
+         late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, tracking_gaps, dyn)
        SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, 2, 2, 0, 1, 0, 0, g / 10.0, 0, 0, 0,
-              (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2, '{}'::jsonb FROM rp_days`,
+              (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2,
+              CASE WHEN g % 2 = 0 THEN jsonb_build_array(jsonb_build_array(
+                (extract(epoch FROM start + interval '3 hours') * 1000)::bigint,
+                (extract(epoch FROM start + interval '4 hours') * 1000)::bigint)) ELSE '[]'::jsonb END,
+              '{}'::jsonb FROM rp_days`,
     );
     await sql(
       `INSERT INTO attendance_days (id, tenant_id, user_id, date, check_in_at, check_out_at, status_code, status_codes,
@@ -148,6 +152,11 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       `INSERT INTO leave_requests (id, tenant_id, user_id, type_code, from_date, to_date, days, status, reason, updated_at)
        SELECT gen_random_uuid(), ${id}, user_id, 'CL', date, date, 1, 'APPROVED', 'x', now() FROM rp_days WHERE g % 20 = 0`,
     );
+    // every second person-day has one stored gap; one in ten of these was offline, the others have no known reason
+    await sql(
+      `INSERT INTO tracking_alerts (tenant_id, user_id, kind, started_at, ended_at)
+       SELECT ${id}, user_id, 'OFFLINE', start + interval '3 hours', start + interval '4 hours' FROM rp_days WHERE g % 20 = 0`,
+    );
     for (const x of ['attendance_days', 'visits', 'location_daily_summaries', 'leave_requests'])
       await sql(`ALTER TABLE ${x} ENABLE TRIGGER USER`);
     for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
@@ -159,6 +168,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       'visits',
       'location_daily_summaries',
       'leave_requests',
+      'tracking_alerts',
       'hierarchy_closure',
       'hierarchy_closure_history',
       'node_user_assignments',
@@ -267,7 +277,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   );
 
   it.skipIf(STAGE === 'build')(
-    'RPT-07: a month by the reason of the gaps, read from the positions',
+    'RPT-07: a month by the reason of the gaps, stored or read from the positions',
     async () => {
       slow.length = 0;
       const days = Number(process.env.PERF_REASON_DAYS ?? 0);
@@ -287,7 +297,8 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       );
       const area = () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
       await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
-      if (x!.n) expect(first?.pagination.total).toBeGreaterThan(0);
+      // without any row the time says nothing
+      expect(first?.pagination.total).toBeGreaterThan(0);
       expect(slow).toEqual([]);
     },
     1_800_000,
