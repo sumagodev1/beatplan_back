@@ -219,6 +219,17 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     return r.body.data as Parts;
   };
+  /** B4b: the item of one target type in the targets API (GET /admin/targets/achievement, a node, the week). */
+  const achievement = async (s: WebSession, nodeId: string, typeCode: string) => {
+    const r = await h
+      .http()
+      .get(`/api/v1/admin/targets/achievement?periodId=${f.periods.week}&periodKind=WEEK&nodeId=${nodeId}`)
+      .set(s.headers);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const items = (r.body.data as { items: ({ typeCode: string } & Record<string, unknown>)[] }).items;
+    const { type: _t, typeCode: _c, planned: _p, ...rest } = items.find((i) => i.typeCode === typeCode)!;
+    return rest;
+  };
   /** "30.00", with a star when people are left out, or the reason. */
   const show = (v: Value | undefined) => (v ? `${v.value ?? v.reason}${v.hiddenPeople ? '*' : ''}` : 'none');
   const cells = (v: Value[]): Record<string, string> => Object.fromEntries(v.map((i) => [i.code, show(i)]));
@@ -437,6 +448,16 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       expect(mine.items[0]).toMatchObject({ numerator: '30.00', denominator: '100.00', hiddenPeople: true });
       expect(mine.items[0]).not.toHaveProperty('level');
       expect(mine.hiddenPeople).toBe(true);
+      // B4b: the targets API says the same (§2.8b): actual and target, no percentage and no gap for the manager
+      expect(await achievement(admin, x, 'KM')).toEqual({ target: 100, actual: 46, gap: 54, achievementPct: 46 });
+      expect(await achievement(lead, x, 'KM')).toEqual({
+        target: 100,
+        actual: 30,
+        gap: null,
+        achievementPct: null,
+        reason: 'PARTIAL',
+        hiddenPeople: true,
+      });
     });
 
     it('child rows: a number where nobody is left out, and no total from a part', async () => {
@@ -473,6 +494,17 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       });
       const one = await values(lead, { ...ask(), subject: { kind: 'NODE', id: x1 } });
       expect(one.items[0]).toMatchObject({ value: '50.00', closedValueAvailable: false });
+      // B4b: the targets API — the frozen actual of the node only for the whole organization
+      expect(await achievement(admin, x, 'KM')).toEqual({ target: 120, actual: 48, gap: 72, achievementPct: 40 });
+      expect(await achievement(lead, x, 'KM')).toEqual({
+        target: 120,
+        actual: 30,
+        gap: null,
+        achievementPct: null,
+        reason: 'PARTIAL',
+        closedValueAvailable: false,
+        hiddenPeople: true,
+      });
       // retention deleted the location part of the closed row and of the facts
       await h.owner.kpiSnapshot.updateMany({ where: { subjectId: x1, kpiCode: KM }, data: { actualValue: null } });
       const kept = await h.owner.kpiDailyFact.findMany({ where: { orgNodeId: x1, date: { gte: D(MON) } } });
@@ -580,6 +612,21 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           const total = (a: typeof rows) => Number(a.totals[0]!.numerator);
           expect([total(rows), total(all)]).toEqual([17, 27]);
           expect(rows.totals[0]!.denominator).toBe('120.00');
+          // B4b: the targets API with the depth (P11-K70): the whole node's target, the actual within the depth
+          expect(await achievement(admin, root(), 'DEEP')).toEqual({
+            target: 120,
+            actual: 27,
+            gap: 93,
+            achievementPct: 22.5,
+          });
+          expect(await achievement(lead, root(), 'DEEP')).toEqual({
+            target: 120,
+            actual: 17,
+            gap: null,
+            achievementPct: null,
+            reason: 'PARTIAL',
+            ...(frozen ? { closedValueAvailable: false } : {}),
+          });
         };
         await check(false);
         const live = async (id: string) => Number((await values(admin, ask(id))).items[0]!.numerator);
@@ -758,6 +805,12 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
       await run();
       return (await rows()).filter((r) => !before.has(r.id));
     };
+
+    it('the targets API: one row per answer, with the people behind the node actual (B4b)', async () => {
+      const [row, ...more] = await during(() => achievement(lead, x, 'KM'));
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({ actorUserId: leadId, subjectUserId: null, subjectUserIds: [p.A], subjects: 1 });
+    });
 
     it('one person: a row with the person', async () => {
       const [row, ...more] = await during(() => values(lead, { codes, subject: { kind: 'USER', id: p.A } }));

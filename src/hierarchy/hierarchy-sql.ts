@@ -13,6 +13,15 @@ export type Db = Pick<Tx, '$executeRaw' | '$queryRaw'>;
 export const REPORTING_TREE = 'ORG_REPORTING';
 export const TERRITORY_TREE = 'TERRITORY';
 
+/**
+ * The path of `node` on `day` in the structure of that day, the top node first and `node` itself last (NULL without a
+ * node). A closed week keeps it in its CLOSED facts (§2.7), so a structure corrected backwards later cannot change it.
+ */
+export const pathOn = (tree: string, node: Prisma.Sql, day: Prisma.Sql): Prisma.Sql => Prisma.sql`(
+  SELECT array_agg(h.ancestor_id ORDER BY h.depth DESC) FROM hierarchy_closure_history h
+   WHERE h.tree_key = ${tree} AND h.descendant_id = ${node}
+     AND h.valid_from <= ${day} AND (h.valid_to IS NULL OR h.valid_to > ${day}))`;
+
 /** SQL date expression: the given day, or today in the organization's timezone. */
 export function dayExpr(day?: IsoDay | null): Prisma.Sql {
   return day ? Prisma.sql`${day}::date` : Prisma.sql`hierarchy_today()`;

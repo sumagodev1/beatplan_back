@@ -78,6 +78,8 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
         name: `H1 Review ${n}`,
         mobile,
         status: 'ACTIVE',
+        // Phase 11 B4b: a person of long standing — a day before the first day is no working day (§2.4, §2.9)
+        createdAt: new Date(Date.now() - 90 * 86_400_000),
         reportsToUserId: A.managerId,
         locationDisclosureAcceptedAt: new Date(),
         locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
@@ -480,7 +482,20 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   it('#2 register totals over a month of every kind: each day with a status counted once; worked off days apart', async () => {
     const p = await person();
     const from = addDays(A.today, -17);
-    const day = (i: number) => addDays(from, i);
+    // Phase 11 B4b (§2.9): an ABSENT row on a day that is no working day of the person is in no total, so the two
+    // ABSENT rows (5 and 6) go on working days of the person's calendar; the rows there take their places
+    const ctx = h.app.get(AttendanceContext);
+    const off = async (d: string) =>
+      !!(await h.app.get(PrismaService).withTenant(A.tenantId, (tx) => ctx.classify(tx, d, [p.id]))).get(p.id)
+        ?.nonWorking;
+    const pos = [...Array(16).keys()];
+    for (const i of [5, 6])
+      if (await off(addDays(from, pos[i]!))) {
+        let j = 0;
+        while (j === 5 || j === 6 || (await off(addDays(from, pos[j]!)))) j++;
+        [pos[i], pos[j]] = [pos[j]!, pos[i]!];
+      }
+    const day = (i: number) => addDays(from, pos[i] ?? i);
     const at = (i: number, hhmm: string) => localTimeIn(day(i), hhmm, TZ);
     const rows: [string[], { in?: boolean; source?: string; status?: boolean }][] = [
       [['PRESENT'], { in: true }], // 0
@@ -529,7 +544,8 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     expect(t).toEqual({
       present: 5,
       absent: 2,
-      late: 3,
+      // Phase 11 B4b (§2.9): the worked day closed ABSENT (5) is absent only, never late (was 3 with it)
+      late: 2,
       earlyExit: 1,
       halfDay: 1,
       leave: 1,
@@ -543,6 +559,8 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
       // Phase 11 (additive): the one unworked leave day is a full-day leave
       leaveDays: 1,
       halfDayLeaveNotWorked: 0,
+      // Phase 11 B4b (additive): the two absent days, in days
+      absentDays: 2,
     });
     const withStatus = rows.filter(([codes]) => codes.length).length;
     expect(t.attended! + t.absent! + t.leave! + t.weeklyOff! + t.holiday!).toBe(withStatus);
@@ -584,6 +602,8 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     const t = reg.body.data[0].totals as Record<string, number>;
     // before the fix: leave 3 and nothing else — each half-day leave counted as a full leave day
     expect(t).toMatchObject({ leave: 3, leaveDays: 2, halfDayLeaveNotWorked: 2, attended: 1, halfDayLeave: 1 });
+    // Phase 11 B4b (§2.9): the other half of each unworked half-day leave is absent
+    expect(t.absentDays).toBe(1);
     const ex = (await web('post', '/admin/attendance/exports', { from, to: day(6) }).expect(200)).body.data;
     const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
     const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
@@ -754,5 +774,68 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
       attended: 0,
       halfDayLeave: 0,
     });
+  });
+
+  it('Phase 11 B4b (§2.9): closed ABSENT is absent only, ABSENT on a day off is in no total, half-day leave is half absent; leavePart', async () => {
+    const p = await person();
+    // four working days and the last Sunday (seeded weekly off) before today
+    let sun = addDays(A.today, -1);
+    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    const ctx = h.app.get(AttendanceContext);
+    const work: string[] = [];
+    for (let d = addDays(sun, -1); work.length < 3; d = addDays(d, -1))
+      if (
+        !(await h.app.get(PrismaService).withTenant(A.tenantId, (tx) => ctx.classify(tx, d, [p.id]))).get(p.id)
+          ?.nonWorking
+      )
+        work.push(d);
+    const [lateAbsent, halfAbsent, halfNotWorked] = work as [string, string, string];
+    const row = (day: string, codes: string[], checkIn: boolean, note: string | null = null) =>
+      h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(day),
+          source: checkIn ? 'SYNC' : codes[0] === 'LEAVE' ? 'LEAVE' : 'JOB',
+          checkInAt: checkIn ? localTimeIn(day, '11:30', TZ) : null,
+          checkOutAt: checkIn ? localTimeIn(day, '12:30', TZ) : null,
+          statusCode: codes[0]!,
+          statusCodes: codes,
+          workedMinutes: checkIn ? 60 : null,
+          leaveTypeCode: codes.includes('LEAVE') ? 'CASUAL' : null,
+          note,
+        },
+      });
+    // late, then closed ABSENT (too few hours): absent only — never late
+    await row(lateAbsent, ['ABSENT', 'LATE'], true);
+    // checked in on a day with an approved half-day leave, closed ABSENT: 0.5 absent and 0.5 leave
+    await row(halfAbsent, ['ABSENT', 'LEAVE'], true);
+    await approvedRow(p.id, halfAbsent, 'HALF');
+    // a half-day leave without a check-in: 0.5 leave and 0.5 absent
+    await row(halfNotWorked, ['LEAVE'], false, 'HALF_DAY');
+    await approvedRow(p.id, halfNotWorked, 'HALF');
+    // an ABSENT row on the weekly off: in no total
+    await row(sun, ['ABSENT'], false);
+    const from = addDays(sun, -14);
+    const reg = await web('get', `/admin/attendance/register?from=${from}&to=${sun}&userId=${p.id}`);
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const r = reg.body.data[0] as {
+      totals: Record<string, number>;
+      days: { date: string; leavePart?: string | null }[];
+    };
+    expect(r.totals).toMatchObject({
+      absent: 2,
+      absentDays: 2, // 1 + 0.5 + 0.5
+      leave: 1,
+      leaveDays: 1, // 0.5 + 0.5
+      halfDayLeaveNotWorked: 1,
+      late: 0,
+      attended: 0,
+      weeklyOff: 0,
+      halfDayLeave: 1, // the worked half-day leave closed ABSENT, in `absent`
+    });
+    const part = Object.fromEntries(r.days.map((d) => [d.date, d.leavePart]));
+    expect(part).toEqual({ [lateAbsent]: null, [halfAbsent]: 'MORNING', [halfNotWorked]: 'MORNING', [sun]: null });
   });
 });
