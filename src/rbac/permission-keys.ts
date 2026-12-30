@@ -35,6 +35,7 @@ export const PERM = {
   kpiDefinitionManage: 'kpi.definition.manage',
   dashboardTemplateManage: 'dashboard.template.manage',
   reportViewShare: 'report.view.share',
+  reportBuilderUse: 'report.builder.use',
   reportDataView: 'report.data.view',
   auditView: 'audit.log.view',
   auditExport: 'audit.log.export',
