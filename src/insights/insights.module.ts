@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AttendanceModule } from '../attendance/attendance.module.js';
 import { BeatsModule } from '../beats/beats.module.js';
+import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
 import { CalendarItems } from './calendar/calendar-items.js';
@@ -12,6 +13,7 @@ import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
 import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { GapsFill } from './facts/gaps-fill.js';
 import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
@@ -28,15 +30,30 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 import { MapController, MobileMapController } from './map/map.controller.js';
 import { MapService } from './map/map.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B7a: export frame; B9: calendar and map. */
+import { ActivityReports } from './reports/datasets/activity.js';
+import { AttendanceReports } from './reports/datasets/attendance.js';
+import { LeaveReports } from './reports/datasets/leave.js';
+import { TrackingReports } from './reports/datasets/tracking.js';
+import { ReportAccess } from './reports/report-access.js';
+import { ReportDatasets } from './reports/report-datasets.js';
+import { ReportDefinitions } from './reports/report-definitions.js';
+import { ReportGate } from './reports/report-gate.js';
+import { ReportReader } from './reports/report-reader.js';
+import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
+import { ReportSettingsService } from './reports/report-settings.service.js';
+import { ReportsService } from './reports/reports.service.js';
+
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
-  imports: [ExportsModule, AttendanceModule, TrackingModule, BeatsModule],
+  imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule, BeatsModule],
   controllers: [
     KpiDefinitionsController,
     KpisController,
     MobileKpisController,
     FilterOptionsController,
     MobileFilterOptionsController,
+    ReportsController,
+    ReportSettingsController,
     CalendarController,
     MobileCalendarController,
     MapController,
@@ -57,12 +74,24 @@ import { MapService } from './map/map.service.js';
     KpiValuesService,
     KpiBreakdownService,
     FilterOptionsService,
+    ReportDatasets,
+    ReportDefinitions,
+    ReportAccess,
+    ReportReader,
+    ReportGate,
+    ReportsService,
+    ReportSettingsService,
+    AttendanceReports,
+    LeaveReports,
+    ActivityReports,
+    TrackingReports,
     CalendarItems,
     CalendarDaysOff,
     CalendarService,
     MapService,
     FactsBackfill,
     FactsRetention,
+    GapsFill,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

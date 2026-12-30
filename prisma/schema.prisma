@@ -4189,6 +4189,7 @@ model LocationDailySummary {
   rawDeletedAt  DateTime? @map("raw_deleted_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, date])
+  @@index([tenantId, date])
   @@map("location_daily_summaries")
 }
 
@@ -4728,6 +4729,8 @@ model KpiDailyFact {
   trackedMinutes         Int?     @map("tracked_minutes")
   expenseApproved        Decimal? @map("expense_approved") @db.Decimal(18, 2)
   trackingRule           Json?    @map("tracking_rule")
+  /// times without a position, [[from, to], …] in ms, no coordinates; [] = none, JSON null = lost, NULL = not calculated (P11-C89)
+  trackingGaps           Json?    @map("tracking_gaps")
   dyn                    Json     @default("{}")
   computedAt             DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
 
@@ -4957,4 +4960,81 @@ model RoadUsageDaily {
 
   @@id([tenantId, date])
   @@map("road_usage_daily")
+}
+
+/// Phase 11 (§4): the platform's standard reports; read-only for the API role, no RLS
+model ReportDefinition {
+  code             String   @id
+  labels           Json
+  descriptions     Json     @default("{}")
+  /// Terminology key of the organization that stands in place of the title
+  term             String?
+  groupKey         String   @map("group_key")
+  groupLabels      Json     @map("group_labels")
+  module           String
+  viewKeys         String[] @default([]) @map("view_keys")
+  dataset          String?
+  columns          Json     @default("[]")
+  defaultColumns   String[] @default([]) @map("default_columns")
+  defaultSort      Json?    @map("default_sort")
+  filters          Json     @default("[]")
+  pickers          String[] @default([])
+  tiles            String[] @default([])
+  chart            Json?
+  defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
+  maxDays          Int      @default(366) @map("max_days")
+  /// longest period of a file; NULL = as on the page
+  fileMaxDays      Int?     @map("file_max_days")
+  settings         Json     @default("{}")
+  available        Boolean  @default(false)
+  openWithDataView Boolean  @default(false) @map("open_with_data_view")
+  sortOrder        Int      @default(0) @map("sort_order")
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("report_definitions")
+}
+
+/// What an organization changed about a standard report; no row = as the platform delivers it
+model ReportSetting {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  code           String
+  hidden         Boolean  @default(false)
+  /// NULL = the platform's
+  defaultColumns Json?    @map("default_columns")
+  defaultPeriod  String?  @map("default_period")
+  version        Int      @default(1)
+  updatedBy      String?  @map("updated_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@map("report_settings")
+}
+
+/// Saved views of standard reports and of the builder (§5.4); used from module B8
+model SavedReportView {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  /// NULL = the organization (system views, views of people who left)
+  ownerUserId   String?   @map("owner_user_id") @db.Uuid
+  name          String
+  /// STANDARD | BUILDER
+  source        String
+  reportCode    String?   @map("report_code")
+  query         Json
+  /// PRIVATE | SHARED
+  visibility    String    @default("PRIVATE")
+  sharedRoleIds String[]  @default([]) @map("shared_role_ids") @db.Uuid
+  isSystem      Boolean   @default(false) @map("is_system")
+  version       Int       @default(1)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// one live name per owner: partial unique index saved_report_views_live_name
+  @@unique([tenantId, id])
+  @@index([sharedRoleIds], type: Gin)
+  @@map("saved_report_views")
 }

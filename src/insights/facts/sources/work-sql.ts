@@ -93,7 +93,7 @@ export function zeroFutureSql(c: FactContext, userIds: string[], days: IsoDay[])
        SET working_day = 0, attended_days = 0, half_days = 0, absent_days = 0, leave_days = 0, late_days = 0,
            early_exit_days = 0, late_minutes = 0, worked_minutes = 0, worked_off_days = 0, tasks_due = 0,
            tasks_closed = 0, tasks_on_time = 0, approvals_decided = 0, approval_minutes = 0, expense_approved = 0,
-           distance_km = 0, expected_minutes = 0, tracked_minutes = 0, tracking_rule = NULL
+           distance_km = 0, expected_minutes = 0, tracked_minutes = 0, tracking_rule = NULL, tracking_gaps = NULL
       FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)
      WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'
        AND x.date > ${c.today}::date`;

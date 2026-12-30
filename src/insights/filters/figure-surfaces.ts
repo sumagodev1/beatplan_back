@@ -6,6 +6,8 @@ import { layerAccess } from '../calendar/calendar-layers.js';
 import { derive, kpiAccess, type Viewer } from '../kpi/catalogue.js';
 import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
+import { refuseReport, reportSets } from '../reports/report-access.js';
+import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 
 export type FilterFor = (typeof FILTER_FOR)[number];
@@ -16,6 +18,7 @@ export type SurfaceContext = {
   /** Surface keys of the figures that the caller holds */
   surfaces: readonly string[];
   definitions: KpiDefinitionsService;
+  reports: ReportDefinitions;
 };
 /**
  * A screen with filters (PHASE11_CONTRACT §8.2b): which keys open its options. Every set holds only keys the caller has,
@@ -23,7 +26,7 @@ export type SurfaceContext = {
  * `sets` throws the same error.
  */
 export type FigureSurface = {
-  kinds: readonly FilterKind[];
+  kinds: (c: SurfaceContext, key: string | undefined) => Promise<readonly FilterKind[]>;
   sets: (c: SurfaceContext, key: string | undefined) => Promise<string[][]>;
   /**
    * The choice names the screen's subject (a calendar or map of this person or node), not a filter of figures: it is
@@ -69,6 +72,19 @@ async function kpiSets(c: SurfaceContext, key: string | undefined): Promise<stri
   throw new AppError('FORBIDDEN', 'You do not have access to this function');
 }
 
+/** The report whose filters these are; hidden or unknown is 404, as for its run. */
+async function reportOf(c: SurfaceContext, key: string | undefined) {
+  if (!key) throw invalid('Name the report', [{ path: 'key', code: 'REQUIRED' }]);
+  const [r] = await c.reports.load(c.tx, key);
+  if (!r || r.hidden) throw new AppError('NOT_FOUND', 'Report not found');
+  return r;
+}
+async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  if (refusal) throw refuseReport(refusal);
+  return sets;
+}
+
 /**
  * B9 (§7.1, §7.2): one set per layer whose module is on and whose key the caller holds — the layer's own key, so a
  * person or node is offered when one layer of the screen opens it. No layer at all: the screen refuses the caller (one's
@@ -87,9 +103,10 @@ function layerSets(layers: readonly { key: string; module: string | null }[]) {
 /** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
 const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
 
-/** B5 adds DASHBOARD, B6a REPORT, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
+/** B5 adds DASHBOARD, B8 DATASET: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
-  KPI: { kinds: FIGURE_KINDS, sets: kpiSets },
-  CALENDAR: { kinds: PLACE_KINDS, sets: layerSets(CALENDAR_LAYERS.map(layerAccess)), subject: true },
-  MAP: { kinds: PLACE_KINDS, sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])), subject: true },
+  KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
+  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
+  CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)), subject: true },
+  MAP: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])), subject: true },
 };
