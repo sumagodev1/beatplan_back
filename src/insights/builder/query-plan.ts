@@ -50,7 +50,13 @@ export type Output = {
 };
 /** A filter that names people, nodes or customers: their scope is checked before the answer (§5.4). */
 export type IdFilter = { field: FieldDef; ids: string[]; path: string };
-export type Page = { offset: number; limit: number };
+/**
+ * `keyset`: rows after this `__key` in the order of `__key` (a large file, §6.2), not by offset; `owners`: each row also
+ * names its owners (`__o<i>`, in the order of `Plan.ownerColumns`) so that a file can note whose records it holds.
+ */
+export type Page = { offset: number; limit: number; keyset?: { after: string | null }; owners?: boolean };
+/** The owner columns of a dataset's rows: a person, a node of a tree, a customer (§6.6: whose records are in a file). */
+export type OwnerColumn = { kind: 'user' } | { kind: 'node'; tree: string } | { kind: 'customer' };
 export type Plan = {
   ds: DatasetDef;
   /** Every field the answer reads: their keys join the openings of the dataset (§5.1) */
@@ -69,6 +75,10 @@ export type Plan = {
   rollups: RollupPlan[];
   /** The people whose rows the answer reads (of the dataset's person columns): the location log names them */
   people: (scope: Prisma.Sql) => Prisma.Sql;
+  /** The owners a row can have, in the order of the `__o<i>` columns of `sql` with `owners` */
+  ownerColumns: OwnerColumn[];
+  /** Every owner (`k` = place in `ownerColumns`, `id`) of the rows in scope that pass the filters (a grouped file) */
+  owners: (scope: Prisma.Sql, related?: readonly Prisma.Sql[]) => Prisma.Sql;
   /** The distinct values of the first column (`v`) of the rows in scope that pass the filters */
   values: (scope: Prisma.Sql) => Prisma.Sql;
   chart: Query['chart'] | null;
@@ -431,11 +441,25 @@ export function plan(
       conds.push(Prisma.sql`${day} BETWEEN ${days.from}::date AND ${days.to}::date`);
     }
     const people = persons.map((c, i) => Prisma.sql`s.${Prisma.raw(`"${c}"`)} AS ${Prisma.raw(`__p${i}`)}`);
-    return Prisma.sql`SELECT ${Prisma.join([Prisma.sql`s.__key AS __key`, ...cols, ...rolled, ...people], ', ')}
+    const owned = owners.map((c, i) => Prisma.sql`s.${Prisma.raw(`"${c}"`)} AS ${Prisma.raw(`__o${i}`)}`);
+    return Prisma.sql`SELECT ${Prisma.join([Prisma.sql`s.__key AS __key`, ...cols, ...rolled, ...people, ...owned], ', ')}
         FROM (${ds.source(ctx)}) s ${joins.length ? Prisma.join(joins, ' ') : Prisma.empty} WHERE ${Prisma.join(conds, ' AND ')}`;
   };
   const persons = ds.owner.parts.flatMap((x) => ('person' in x ? [x.person] : []));
   for (const c of persons) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
+  // whose records a row is: its people, nodes and customers (a customer part names its own id column, if it has one)
+  const ownerParts = ds.owner.parts.flatMap((x): [string, OwnerColumn][] =>
+    'person' in x
+      ? [[x.person, { kind: 'user' }]]
+      : 'node' in x
+        ? [[x.node, { kind: 'node', tree: x.tree }]]
+        : x.customer.id
+          ? [[x.customer.id, { kind: 'customer' }]]
+          : [],
+  );
+  const owners = ownerParts.map(([c]) => c);
+  for (const c of owners) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
+  const ownerOut = owners.map((_, i) => Prisma.raw(`b.__o${i}`));
   const filtered = where.length ? Prisma.sql`WHERE ${Prisma.join(where, ' AND ')}` : Prisma.empty;
 
   const sql = grouped
@@ -450,12 +474,35 @@ export function plan(
             : []),
           Prisma.sql`b.__key`,
         ];
-        const shown = outputs.map((o) => Prisma.sql`b.${Prisma.raw(o.alias)}`);
+        const shown = [
+          ...outputs.map((o) => Prisma.sql`b.${Prisma.raw(o.alias)}`),
+          ...(page.owners ? [Prisma.sql`b.__key`, ...ownerOut] : []),
+        ];
+        if (page.keyset) {
+          // a large file (§6.2): by the key alone, from where the last batch ended; no count over all rows
+          const after = page.keyset.after;
+          const cond =
+            after === null
+              ? Prisma.empty
+              : Prisma.sql`${filtered.sql ? Prisma.sql`AND` : Prisma.sql`WHERE`} b.__key > ${after}`;
+          return Prisma.sql`SELECT ${Prisma.join(shown, ', ')}, NULL::int AS __level
+              FROM (${inner(scope, related)}) b ${filtered} ${cond}
+             ORDER BY b.__key
+             LIMIT ${page.limit}`;
+        }
         return Prisma.sql`SELECT ${Prisma.join(shown, ', ')}, count(*) OVER () AS __total, NULL::int AS __level
             FROM (${inner(scope, related)}) b ${filtered}
            ORDER BY ${Prisma.join(by, ', ')}
            LIMIT ${page.limit} OFFSET ${page.offset}`;
       };
+  const ownersOf = (scope: Prisma.Sql, related: readonly Prisma.Sql[] = []) =>
+    owners.length
+      ? Prisma.sql`SELECT DISTINCT o.k, o.id::text AS id FROM (${inner(scope, related)}) b
+          CROSS JOIN LATERAL (VALUES ${Prisma.join(
+            ownerOut.map((c, i) => Prisma.sql`(${i}::int, ${c}::uuid)`),
+            ', ',
+          )}) o(k, id) ${filtered.sql ? Prisma.sql`${filtered} AND o.id IS NOT NULL` : Prisma.sql`WHERE o.id IS NOT NULL`}`
+      : Prisma.sql`SELECT NULL::int AS k, NULL::text AS id WHERE FALSE`;
 
   const people = (scope: Prisma.Sql) =>
     persons.length
@@ -482,6 +529,8 @@ export function plan(
     sql,
     rollups: rollups.map(({ rel, ds: d, used: u, ids: x }) => ({ rel, ds: d, used: u, ids: x })),
     people,
+    ownerColumns: ownerParts.map(([, k]) => k),
+    owners: ownersOf,
     values,
     chart: q.chart ?? null,
   };

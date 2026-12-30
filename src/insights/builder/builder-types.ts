@@ -91,7 +91,13 @@ export type OwnerPart =
   /** a node of a tree, by the rule of the figures */
   | { node: string; tree: string }
   /** a customer: its assigned person and its territory node, by the rule of the customer list */
-  | { customer: { assigned: string; territory: string } };
+  | {
+      customer: {
+        assigned: string;
+        territory: string;
+        /** the customer's own id (whose records a file holds) */ id?: string;
+      };
+    };
 export type Owner = { parts: OwnerPart[]; join: 'ANY' | 'ALL' };
 export const personOwner = (column = '__user'): Owner => ({ parts: [{ person: column }], join: 'ANY' });
 
@@ -132,6 +138,11 @@ export type DatasetDef = {
   relations?: RelationDef[];
   /** Custom fields of this target (`custom_field_schemas`) are fields of the dataset; `__custom` of the source */
   customTarget?: string;
+  /**
+   * Keys a file of these rows needs besides `report.export.run` (§6.1: customers `customer.record.export`, expense claims
+   * `exp.claim.export`); their scope cuts the rows of the file as the view keys do (P11-C84)
+   */
+  exportKeys?: string[];
 };
 
 const NAME = /^[a-z_][a-z0-9_]*$/;

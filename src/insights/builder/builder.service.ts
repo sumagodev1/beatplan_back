@@ -44,8 +44,14 @@ import { overMark } from './datasets/distance.js';
 import { type Mode, type Output, plan, type Plan, type Query } from './query-plan.js';
 
 type Result = z.input<typeof ReportQueryResult>;
-type Cell = Result['rows'][number]['cells'][string];
-type Row = Record<string, unknown> & { __total?: bigint | number; __level?: number | null; __groups?: bigint | number };
+export type BuilderCell = Result['rows'][number]['cells'][string];
+type Cell = BuilderCell;
+export type BuilderRow = Record<string, unknown> & {
+  __total?: bigint | number;
+  __level?: number | null;
+  __groups?: bigint | number;
+};
+type Row = BuilderRow;
 
 /** What one request knows about the person and the organization. */
 export type BuilderContext = {
@@ -348,15 +354,61 @@ export class BuilderService {
   }
 
   /**
-   * §5.5: related records need the person's keys and scope of their own dataset. The scope of each rollup, and whether
-   * one of its filters names a person, node or customer outside it.
+   * The openings of a file of an answer (§6.1, P11-C84): those of the answer and the keys of the file — `report.export.run`
+   * and the dataset's export keys. One set: a row of the file must be in the scope of every one of them.
    */
-  async relatedScopes(tx: Tx, c: BuilderContext, p: Plan, opener: string) {
+  fileOpenings(c: BuilderContext, d: DatasetDef, p: Plan, opener: string) {
+    return this.access.visible(c.auth, [this.fileKeys(d, p, opener)]);
+  }
+
+  /** Every key a file of this answer needs (the rows, its fields and the file's own keys) */
+  fileKeys(d: DatasetDef, p: Plan, opener: string): string[] {
+    return [...new Set([opener, ...d.viewKeys, ...fieldKeys(p.used), PERM.reportExport, ...(d.exportKeys ?? [])])];
+  }
+
+  /** The rule of the exact places for this caller now (§4.2d); null while the GPS module is off */
+  positionsOf(tx: Tx, auth: AuthContext) {
+    return this.positions.sql(tx, auth);
+  }
+
+  /** Statements over lists without statistics, as the answer reads them (for the file's batches) */
+  readFor<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
+    return this.read(tx, ask);
+  }
+
+  /** The cells of rows of an answer, as the answer shows them (names, codes, limited distances) */
+  async cellsOf(
+    tx: Tx,
+    c: BuilderContext,
+    open: readonly Visible[],
+    outputs: readonly Output[],
+    texts: BuilderTexts,
+    rows: readonly Row[],
+  ): Promise<Record<string, Cell>[]> {
+    const names = await this.names(tx, c, open, outputs, rows);
+    return rows.map(
+      (r) =>
+        Object.fromEntries(outputs.map((x) => [x.key, this.cell(x, r[x.alias], texts, names, c.ctx)])) as Record<
+          string,
+          Cell
+        >,
+    );
+  }
+
+  /**
+   * §5.5: related records need the person's keys and scope of their own dataset. The scope of each rollup, and whether
+   * one of its filters names a person, node or customer outside it. `file`: the related records of a file also need the
+   * file's keys (P11-C84).
+   */
+  async relatedScopes(tx: Tx, c: BuilderContext, p: Plan, opener: string, file = false) {
     const scopeOf = this.access.figures.scope;
     const scopes: Prisma.Sql[] = [];
     let outside = false;
     for (const r of p.rollups) {
-      const open = this.access.visible(c.auth, [[...new Set([opener, ...r.ds.viewKeys, ...fieldKeys(r.used)])]]);
+      const extra = file ? [PERM.reportExport, ...(r.ds.exportKeys ?? [])] : [];
+      const open = this.access.visible(c.auth, [
+        [...new Set([opener, ...r.ds.viewKeys, ...fieldKeys(r.used), ...extra])],
+      ]);
       for (const f of r.ids) outside ||= (await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length > 0;
       scopes.push(ownerScope(scopeOf, r.ds.owner, open, c.ctx.today));
     }
@@ -606,7 +658,7 @@ const decimal = (v: unknown): string => new Prisma.Decimal((v as Num).toString()
 const whole = (v: unknown): string => new Prisma.Decimal((v as Num).toString()).toFixed(0);
 
 /** Where the name of an id of a field comes from (written here, never from a request). */
-function nameTable(f: Pick<FieldDef, 'type'>): { table: string; name: string } | null {
+export function nameTable(f: Pick<FieldDef, 'type'>): { table: string; name: string } | null {
   if (f.type === 'user') return { table: 'users', name: 'full_name' };
   if (f.type === 'customer') return { table: 'customers', name: 'name' };
   if (f.type === 'node') return { table: 'hierarchy_nodes', name: 'name' };

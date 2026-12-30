@@ -523,6 +523,38 @@ export class ViewsService {
     return `${base} (${n})`;
   }
 
+  // ───────────────────────────── a file of a view (§6.1) ─────────────────────────────
+
+  /**
+   * A view as the source of a file, for the person now: reachable (own, system, or shared with them) and open (its
+   * dataset or report), else 404, as its address answers. A builder view with its query and dataset; a view of a standard
+   * report with its stored request, `restricted` when a filter of it names something outside the person's access.
+   */
+  async forFile(
+    tx: Tx,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    id: string,
+  ): Promise<
+    | { source: 'BUILDER'; name: string; system: boolean; query: z.output<typeof ReportQuery>; d: DatasetDef }
+    | { source: 'STANDARD'; name: string; report: string; query: Standard; restricted: boolean }
+  > {
+    const m = await this.me(tx, auth, authz, modules);
+    const { row, d } = await this.find(tx, m, id);
+    const name = viewName(row, m.language);
+    if (row.source === 'BUILDER')
+      return { source: 'BUILDER', name, system: row.isSystem, query: ReportQuery.parse(row.query), d: d! };
+    const masked = await this.maskStandard(tx, m, row);
+    return {
+      source: 'STANDARD',
+      name,
+      report: row.reportCode!,
+      query: StandardViewQuery.parse(row.query),
+      restricted: masked.dropped.length > 0,
+    };
+  }
+
   // ───────────────────────────── the run ─────────────────────────────
 
   /** A run of a view with the viewer's own scope, rights, modules and language (§5.4). */

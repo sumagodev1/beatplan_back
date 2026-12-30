@@ -209,7 +209,8 @@ const customer: DatasetDef = {
   kind: 'CORE',
   module: 'customers',
   viewKeys: [PERM.customerView],
-  owner: { parts: [{ customer: { assigned: '__assigned', territory: '__territory' } }], join: 'ANY' },
+  owner: { parts: [{ customer: { assigned: '__assigned', territory: '__territory', id: '__id' } }], join: 'ANY' },
+  exportKeys: [PERM.customerExport],
   customTarget: 'customer',
   source: (ctx) => Prisma.sql`SELECT c.*, c.id::text AS __key, c.assigned_user_id AS __assigned,
         c.territory_node_id AS __territory, c.id AS __id, c.created_at AS __created, c.custom_data AS __custom
@@ -327,6 +328,7 @@ const task: DatasetDef = {
 
 const expenseClaim: DatasetDef = {
   key: 'expense_claim',
+  exportKeys: [PERM.expClaimExport],
   labels: L('Expense claims', 'खर्च के दावे', 'खर्चाचे दावे'),
   term: 'claims',
   kind: 'CORE',
@@ -370,6 +372,7 @@ const expenseClaim: DatasetDef = {
 
 const expenseItem: DatasetDef = {
   key: 'expense_item',
+  exportKeys: [PERM.expClaimExport],
   labels: L('Expense lines', 'खर्च की पंक्तियाँ', 'खर्चाच्या ओळी'),
   kind: 'CORE',
   module: 'expenses',
