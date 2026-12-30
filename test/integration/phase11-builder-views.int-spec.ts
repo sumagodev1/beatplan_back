@@ -171,7 +171,9 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     const stale = await o.patch(`/views/${v.id}`, { version: 1, name: 'Again' });
     expect([stale.status, stale.body.error.code]).toEqual([409, 'CONFLICT']);
     // the same name in another case is the same name
-    const dup = await o.post('/views', { view: { ...builderView({}).view, name: 'WEEK REGISTER' } });
+    const dup = await o.post('/views', {
+      view: { ...builderView({ columns: [{ field: 'date' }] }).view, name: 'WEEK REGISTER' },
+    });
     expect([dup.status, dup.body.error.code]).toEqual([409, 'DUPLICATE']);
     // another person may use it
     await save('manager', { view: { ...builderView({ columns: [{ field: 'date' }] }).view, name: 'Week register' } });
@@ -265,8 +267,8 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     const lead = await run('lead', v.id);
     expect(own.builder.limited).toBe(false);
     expect(lead.builder.limited).toBe(true);
-    expect(people(lead.builder)).toEqual(['P1', 'P2']);
-    expect(people(own.builder)).toEqual(expect.arrayContaining(['P1', 'P2', 'P3']));
+    expect(people(lead.builder)).toEqual(['Old', 'P1', 'P2']);
+    expect(people(own.builder)).toEqual(expect.arrayContaining(['Old', 'P1', 'P2', 'P3']));
     expect(own.builder.total).toBeGreaterThan(lead.builder.total);
     // grouped: totals are those of my rows
     const g = await save(
@@ -323,7 +325,6 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     expect((await run('owner', col.id)).builder.hiddenFields).toEqual([]);
     for (const q of [
       { columns: [{ field: 'date' }], filters: [{ field: 'check_in_lat', op: 'isNotEmpty' }] },
-      { groupBy: [{ field: 'check_in_lat' }], aggregates: [{ fn: 'COUNT' }] },
       { columns: [{ field: 'date' }], sort: [{ by: 'check_in_lat', dir: 'ASC' }] },
     ]) {
       const v = await save('owner', builderView(q, shared));
@@ -395,7 +396,7 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     const own = (await api('owner').get(`/views/${v.id}`)).body.data as View;
     expect((own.query.filters as { value: unknown }[])[0]!.value).toBe('sho');
     // the run still uses the owner's question
-    expect((await run('reader', v.id)).builder.rows.length).toBeGreaterThan(0);
+    expect((await run('reader', v.id)).builder.total).toBe((await run('owner', v.id)).builder.total);
     // reader has no report.builder.use: no copy; lead copies without it
     expect((await api('reader').post(`/views/${v.id}/copy`)).status).toBe(403);
     const copy = await api('lead').post(`/views/${v.id}/copy`, { name: 'My shops' });

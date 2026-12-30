@@ -395,7 +395,8 @@ describeDb('Phase 11 B8 — report builder', () => {
 
   // ───────────────────────────── rollups and ageing (§5.5) ─────────────────────────────
 
-  const YEAR = { from: '2026-01-01', to: '2026-12-31' };
+  // the plans of KPI-FIX are in January 2027
+  const YEAR = { from: '2026-07-01', to: '2027-06-30' };
   const plans = (x: object = {}) => ({ dataset: 'plan', dateField: 'period_start', period: YEAR, ...x });
 
   it('rollups: related records per row and per group, with their filters, as counted in the database', async () => {
@@ -483,25 +484,15 @@ describeDb('Phase 11 B8 — report builder', () => {
   });
 
   it('ageing: whole days in the state since its last change, else since the record was made, and the age group', async () => {
+    // core records change state in their own tables: their age counts from their making (the log holds entity records)
     const task = await h.owner.task.findFirstOrThrow({ where: { tenantId: org.tenantId, deletedAt: null } });
-    await h.owner.workflowTransitionLog.create({
-      data: {
-        tenantId: org.tenantId,
-        entityKey: 'task',
-        recordId: task.id,
-        workflowKey: 'task',
-        workflowVersion: task.workflowVersion ?? 1,
-        action: 'start',
-        fromState: null,
-        toState: task.status,
-        outcome: 'APPLIED',
-        createdAt: new Date(Date.now() - 2 * 86_400_000),
-      },
-    });
+    await h.owner.task.update({ where: { id: task.id }, data: { createdAt: new Date(Date.now() - 2 * 86_400_000) } });
     const meta = await get('admin', '/reports/datasets/task');
     expect(meta.body.data.ageing).toBe(true);
     const r = await ask('admin', {
       dataset: 'task',
+      dateField: 'created_at',
+      period: YEAR,
       columns: [{ field: 'title' }, { field: 'days_in_state' }, { field: 'ageing_bucket' }],
       filters: [{ field: 'title', op: 'eq', value: task.title }],
     });
@@ -509,7 +500,12 @@ describeDb('Phase 11 B8 — report builder', () => {
     // the others count from their making: whole days, and their group follows the master list
     const all = await ask(
       'admin',
-      { dataset: 'task', columns: [{ field: 'days_in_state' }, { field: 'ageing_bucket' }] },
+      {
+        dataset: 'task',
+        dateField: 'created_at',
+        period: YEAR,
+        columns: [{ field: 'days_in_state' }, { field: 'ageing_bucket' }],
+      },
       {
         pageSize: 100,
       },
@@ -522,6 +518,8 @@ describeDb('Phase 11 B8 — report builder', () => {
     // grouped by age group, with the average of the days
     const g = await ask('admin', {
       dataset: 'task',
+      dateField: 'created_at',
+      period: YEAR,
       groupBy: [{ field: 'ageing_bucket' }],
       aggregates: [{ fn: 'COUNT' }, { fn: 'AVG', field: 'days_in_state' }],
     });

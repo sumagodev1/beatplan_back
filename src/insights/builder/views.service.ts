@@ -162,8 +162,8 @@ export class ViewsService {
   private async owners(tx: Tx, rows: readonly Row[]): Promise<Map<string, string>> {
     const ids = [...new Set(rows.map((r) => r.ownerUserId).filter((x): x is string => !!x))];
     if (!ids.length) return new Map();
-    const users = await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } });
-    return new Map(users.map((u) => [u.id, u.fullName]));
+    const users = await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+    return new Map(users.map((u) => [u.id, u.name]));
   }
 
   private head(m: Me, row: Row, names: ReadonlyMap<string, string>): View {
@@ -238,7 +238,7 @@ export class ViewsService {
   }
 
   private async maskBuilder(tx: Tx, m: Me, row: Row, d: DatasetDef) {
-    const q = row.query as Query;
+    const q = ReportQuery.parse(row.query);
     const byKey = new Map(d.fields.map((f) => [f.key, f]));
     const owner = this.mine(m, row);
     const texts = await BuilderTexts.load(tx, m.language, [d]);
@@ -549,7 +549,7 @@ export class ViewsService {
     if (row.source === 'BUILDER') {
       const builder = await this.builder.guarded(auth, async (tx) => {
         const m = await this.me(tx, auth, authz, modules);
-        const q = row.query as Query;
+        const q = ReportQuery.parse(row.query);
         const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportStandardView, !row.isSystem);
         return this.builder.answer(tx, m, d, q, { mode: 'STORED', opener: PERM.reportStandardView, ...input });
       });
