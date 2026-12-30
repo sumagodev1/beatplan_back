@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { IsoDay } from '../../../common/dates.js';
+import { Prisma } from '../../../generated/prisma/client.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { type ComplianceRule, complianceMany, complianceRuleOf } from '../../../tracking/compliance.js';
+import { storeGaps } from '../../../tracking/gaps.js';
 import { TrackingAdminService } from '../../../tracking/tracking-admin.service.js';
 import { type RetentionCuts, retentionCuts, type TrackPolicy } from '../../../tracking/tracking-policy.js';
 import { TrackingService } from '../../../tracking/tracking.service.js';
@@ -14,9 +16,25 @@ const group = (pairs: Pair[]) => {
   return by;
 };
 
+/** The daily summary `l` and the raw positions `raw` of the person and day of the fact `f` … */
+const positionsOf = (c: Pick<FactContext, 'timezone'>) => Prisma.sql`
+        LEFT JOIN location_daily_summaries l ON l.tenant_id = f.tenant_id AND l.user_id = f.user_id AND l.date = f.date
+        -- the positions of the day's window in the organization's zone now, as the summary reads them (tracksOf;
+        -- recorded_on is the day in the zone of the upload: after a change of the zone it differs, B3c security L1)
+        CROSS JOIN LATERAL (SELECT count(*)::int AS n,
+                                   count(*) FILTER (WHERE s.received_at <= l.computed_at)::int AS known
+                             FROM location_samples s
+                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id
+                               AND s.recorded_on BETWEEN f.date - 1 AND f.date + 1
+                               AND s.recorded_at >= (f.date::timestamp AT TIME ZONE ${c.timezone})
+                               AND s.recorded_at < ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone})) raw`;
+/** … and whether some of them were deleted: the day can't be calculated again (see `write`). */
+const LOST = Prisma.sql`(l.raw_deleted_at IS NOT NULL OR raw.known < COALESCE(l.samples, 0)
+  OR (raw.n = 0 AND f.tracked_minutes > 0))`;
+
 /**
  * GPS figures of the daily facts (PHASE11 §2.4, §2.6 v2.3): `expected_minutes`, `tracked_minutes` with the stored
- * `tracking_rule`, today's `distance_km` from the raw positions, and late summaries made again before the fact.
+ * `tracking_rule`, the gaps of past days (`tracking_gaps`, P11-C89), today's `distance_km` from the raw positions, and late summaries made again before the fact.
  */
 @Injectable()
 export class TrackingFacts {
@@ -65,20 +83,10 @@ export class TrackingFacts {
   async write(tx: Tx, c: FactContext, userIds: string[], days: IsoDay[], rawCut: IsoDay): Promise<void> {
     const all = await tx.$queryRaw<(Pair & { rule: ComplianceRule | null; lost: boolean })[]>`
       SELECT f.user_id::text, f.date::text, f.tracking_rule AS rule,
-             f.date < ${c.today}::date AND (l.raw_deleted_at IS NOT NULL OR raw.known < COALESCE(l.samples, 0)
-                                      OR (raw.n = 0 AND f.tracked_minutes > 0)) AS lost
+             f.date < ${c.today}::date AND ${LOST} AS lost
         FROM kpi_daily_facts f
         JOIN unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date) ON x.user_id = f.user_id AND x.date = f.date
-        LEFT JOIN location_daily_summaries l ON l.tenant_id = f.tenant_id AND l.user_id = f.user_id AND l.date = f.date
-        -- the positions of the day's window in the organization's zone now, as the summary reads them (tracksOf;
-        -- recorded_on is the day in the zone of the upload: after a change of the zone it differs, B3c security L1)
-        CROSS JOIN LATERAL (SELECT count(*)::int AS n,
-                                   count(*) FILTER (WHERE s.received_at <= l.computed_at)::int AS known
-                             FROM location_samples s
-                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id
-                               AND s.recorded_on BETWEEN f.date - 1 AND f.date + 1
-                               AND s.recorded_at >= (f.date::timestamp AT TIME ZONE ${c.timezone})
-                               AND s.recorded_at < ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone})) raw
+        ${positionsOf(c)}
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE'
          AND f.date <= ${c.today}::date AND f.date >= ${rawCut}::date`;
     const rows = all.filter((r) => !r.lost);
@@ -119,5 +127,60 @@ export class TrackingFacts {
         FROM unnest(${u}::uuid[], ${d}::date[], ${ex}::int[], ${tr}::int[], ${rule}::text[], ${dist}::numeric[])
              AS x(user_id, date, ex, tr, rule, km)
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'`;
+    await storeGaps(tx, c, u, d);
+  }
+
+  /**
+   * P11-C89: the gaps of up to `size` past days that have none yet although their positions are kept, newest day first:
+   * the days from before the column. A day that has lost positions gets JSON null, so it isn't asked for again. The index
+   * of these days is the progress: a stop goes on where it was. The people are locked until the transaction ends, and a
+   * check-in of theirs waits for it, so no further `slice` of days is begun after `holdMs`; the rest is of the next
+   * transaction. Returns how many days it filled, and whether any can be left.
+   */
+  async fillGaps(
+    tx: Tx,
+    c: FactContext,
+    o: { chunk: number; slice: number; holdMs: number },
+    lock: (users: string[]) => Promise<void>,
+  ): Promise<{ filled: number; more: boolean }> {
+    const { rawFrom } = await this.cuts(tx, c);
+    const due = await tx.$queryRaw<Pair[]>`
+      SELECT f.user_id::text, f.date::text FROM kpi_daily_facts f
+       WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE' AND f.tracking_gaps IS NULL
+         AND f.expected_minutes > 0 AND f.date >= ${rawFrom}::date AND f.date < ${c.today}::date
+       ORDER BY f.date DESC, f.user_id LIMIT ${o.chunk}`;
+    if (!due.length) return { filled: 0, more: false };
+    const since = performance.now();
+    await lock([...new Set(due.map((d) => d.user_id))]);
+    let filled = 0;
+    while (filled < due.length && (!filled || performance.now() - since < o.holdMs)) {
+      const part = due.slice(filled, filled + o.slice);
+      await this.fillDays(tx, c, part);
+      filled += part.length;
+    }
+    return { filled, more: filled < due.length || due.length === o.chunk };
+  }
+
+  /** The gaps of these person-days, whose people are locked. */
+  private async fillDays(tx: Tx, c: FactContext, due: Pair[]): Promise<void> {
+    const lost = await tx.$queryRaw<(Pair & { lost: boolean })[]>`
+      SELECT f.user_id::text, f.date::text, ${LOST} AS lost
+        FROM kpi_daily_facts f
+        JOIN unnest(${due.map((d) => d.user_id)}::uuid[], ${due.map((d) => d.date)}::date[]) AS x(user_id, date)
+          ON x.user_id = f.user_id AND x.date = f.date
+        ${positionsOf(c)}
+       WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE' AND f.tracking_gaps IS NULL`;
+    const of = (gone: boolean) => {
+      const list = lost.filter((x) => x.lost === gone);
+      return [list.map((x) => x.user_id), list.map((x) => x.date)] as const;
+    };
+    const [kept, days] = of(false);
+    if (kept.length) await storeGaps(tx, c, kept, days);
+    const [gone, on] = of(true);
+    if (gone.length)
+      await tx.$executeRaw`
+        UPDATE kpi_daily_facts f SET tracking_gaps = 'null'::jsonb
+          FROM unnest(${gone}::uuid[], ${on}::date[]) AS x(user_id, date)
+         WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'`;
   }
 }

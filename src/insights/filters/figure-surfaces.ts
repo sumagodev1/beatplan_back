@@ -28,6 +28,8 @@ import {
 import { derive, kpiAccess, type KpiFormula, type Viewer } from '../kpi/catalogue.js';
 import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
+import { refuseReport, reportSets } from '../reports/report-access.js';
+import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { ALERT_ACCESS, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 
@@ -39,6 +41,7 @@ export type SurfaceContext = {
   /** Surface keys of the figures that the caller holds */
   surfaces: readonly string[];
   definitions: KpiDefinitionsService;
+  reports: ReportDefinitions;
   grantOf: (key: string) => ScopeGrant;
   authz: EffectiveAuthz;
   /** The signed-in session: the phone has its own dashboards */
@@ -146,6 +149,19 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
   return sets;
 }
 
+/** The report whose filters these are; hidden or unknown is 404, as for its run. */
+async function reportOf(c: SurfaceContext, key: string | undefined) {
+  if (!key) throw invalid('Name the report', [{ path: 'key', code: 'REQUIRED' }]);
+  const [r] = await c.reports.load(c.tx, key);
+  if (!r || r.hidden) throw new AppError('NOT_FOUND', 'Report not found');
+  return r;
+}
+async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  if (refusal) throw refuseReport(refusal);
+  return sets;
+}
+
 /**
  * B9 (§7.1, §7.2): one set per layer whose module is on and whose key the caller holds — the layer's own key, so a
  * person or node is offered when one layer of the screen opens it. No layer at all: the screen refuses the caller (one's
@@ -168,10 +184,11 @@ function layerSets(layers: readonly { key: string; module: string | null }[]) {
 /** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
 const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
 
-/** B6a adds REPORT, B8 DATASET: one entry each. */
+/** B8 adds DATASET: one entry. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
   DASHBOARD: { kinds: () => Promise.resolve(FILTER_KINDS), sets: dashboardSets },
+  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
   CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
   MAP: {
     kinds: () => Promise.resolve(PLACE_KINDS),

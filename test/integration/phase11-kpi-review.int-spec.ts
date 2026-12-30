@@ -290,7 +290,13 @@ describeDb('Phase 11 B3b review — later changes reach every stored figure (§2
       where: { tenantId: f.tenantId, userId: f.users.A, edition: 'LIVE', date: { gte: D(FIX.from), lte: D(FIX.to) } },
     });
     await h.owner.kpiDailyFact.createMany({
-      data: live.map((x) => ({ ...x, edition: 'CLOSED', dyn: x.dyn as never, trackingRule: undefined })),
+      data: live.map((x) => ({
+        ...x,
+        edition: 'CLOSED',
+        dyn: x.dyn as never,
+        trackingRule: undefined,
+        trackingGaps: undefined,
+      })),
     });
     await h.owner.kpiPeriodFact.createMany({
       data: rows.map(({ id: _id, ...x }) => ({ ...x, edition: 'CLOSED' })),

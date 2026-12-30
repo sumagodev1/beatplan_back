@@ -83,11 +83,19 @@ function oneAfterAnother<T extends object>(transaction: T): T {
   });
 }
 
+/**
+ * A network that goes silent closes nothing: a query on such a connection would wait for its answer for ever, and the
+ * connection would be missing in the pool. After so long without a word the operating system asks the other side.
+ */
+const KEEPALIVE_AFTER_MS = 30_000;
+
 export function createPrismaClient(databaseUrl: string, pool: { max?: number; timeoutMs?: number } = {}): PrismaClient {
   return new PrismaClient({
     adapter: new MarkingPg({
       connectionString: databaseUrl,
       options: '-c TimeZone=UTC',
+      keepAlive: true,
+      keepAliveInitialDelayMillis: KEEPALIVE_AFTER_MS,
       ...(pool.max ? { max: pool.max } : {}),
       ...(pool.timeoutMs ? { connectionTimeoutMillis: pool.timeoutMs } : {}),
     }),

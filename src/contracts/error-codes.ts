@@ -55,6 +55,8 @@ export const ERROR_CODES = [
   'EXPORT_NOT_READY',
   'EXPORT_EXPIRED',
   'EXPORT_SCOPE_CHANGED',
+  /** Phase 11 reports: the query took too long; narrow the filters or export */
+  'REPORT_TIMEOUT',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -100,4 +102,5 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   EXPORT_NOT_READY: { status: 409, retryable: false },
   EXPORT_EXPIRED: { status: 410, retryable: false },
   EXPORT_SCOPE_CHANGED: { status: 403, retryable: false },
+  REPORT_TIMEOUT: { status: 503, retryable: false },
 };

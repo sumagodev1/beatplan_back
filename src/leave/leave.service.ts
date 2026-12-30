@@ -193,6 +193,16 @@ export class LeaveService implements OnModuleInit {
           (await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } }))
             .policyDefaults,
         );
+    return this.leavePart(effective);
+  }
+
+  /** The same for many people at once. */
+  async policiesOf(tx: Tx, tenantId: string, userIds: readonly string[]): Promise<Map<string, LeavePolicy>> {
+    const all = await this.policy.effectiveForMany(tx, tenantId, userIds);
+    return new Map([...all].map(([id, p]) => [id, this.leavePart(p.effective)]));
+  }
+
+  private leavePart(effective: object): LeavePolicy {
     const l = (effective as Record<string, Record<string, unknown>>).leave ?? {};
     const n = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
     return {

@@ -988,6 +988,8 @@ export class PlanGenerationService implements OnModuleInit {
       UPDATE visits v SET plan_item_id = l.id, purpose_code = COALESCE(v.purpose_code, l.purpose),
                           version = v.version + 1, updated_at = now()
         FROM linked l WHERE v.id = l.visit_id`;
+    // `ins` isn't joined: it inserts every row of `src` or fails. Joining the two lists compared each row with each row
+    // while a freshly generated day had no statistics yet (20,000 items: 38 s instead of 2.5 s)
     const n = await tx.$executeRaw`
       WITH src AS (
         SELECT i.id AS item_id, gen_random_uuid() AS vid, i.customer_id, i.user_id, i.date, i.sequence, i.purpose
@@ -999,10 +1001,9 @@ export class PlanGenerationService implements OnModuleInit {
         INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, sequence, status, workflow_version,
                             created_by, updated_by, plan_item_id, purpose_code)
         SELECT vid, ${tenantId}::uuid, customer_id, user_id, date, sequence, ${initial}, ${wf.version},
-               ${actorId}::uuid, ${actorId}::uuid, item_id, purpose FROM src
-        RETURNING id)
+               ${actorId}::uuid, ${actorId}::uuid, item_id, purpose FROM src)
       UPDATE plan_items i SET visit_id = src.vid, updated_at = now()
-        FROM src WHERE i.id = src.item_id AND src.vid IN (SELECT id FROM ins)`;
+        FROM src WHERE i.id = src.item_id`;
     return n;
   }
 
