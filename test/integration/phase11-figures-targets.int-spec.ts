@@ -256,7 +256,7 @@ describeDb('Phase 11 B4a — targets, form values and one state per answer', () 
         metadata: { kpiKey: 'completed_visits', unit: 'COUNT', aggregation: 'SUM' },
       },
     });
-    await target(o.f.nodes.north, 'VISITS2', 20, [{ userId: A, value: 20 }]);
+    const visits2 = await target(o.f.nodes.north, 'VISITS2', 20, [{ userId: A, value: 20 }]);
     const all = [types.sales, coverage, types.visits, 'VISITS2'];
     const now = async () => ({
       figures: Object.fromEntries(await Promise.all(all.map(async (t) => [t, await figure(t)] as const))),
@@ -284,5 +284,43 @@ describeDb('Phase 11 B4a — targets, form values and one state per answer', () 
     const live = await o.values(admin, { codes: ['sales_value'], subject: { kind: 'USER', id: A } });
     expect(live.items[0]!.current ?? live.items[0]!.value).toBe('2700.25');
     expect(await now()).toEqual(closed);
+
+    // B4b (P11-C61): the target in force of a closed period cannot change — value, publish, unpublish; notes can
+    const send = (m: 'patch' | 'post', path: string, body: object) =>
+      h
+        .http()
+        [m](`/api/v1/admin/targets/${visits2}${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const version = async () => (await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } })).version;
+    const value = await send('patch', '', { version: await version(), value: 25, reason: 'late' });
+    expect([value.status, value.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+    const unpublish = await send('post', '/transitions', { version: await version(), action: 'unpublish' });
+    expect([unpublish.status, unpublish.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+    const notes = await send('patch', '', { version: await version(), notes: 'closed with 20', reason: 'note' });
+    expect(notes.status, JSON.stringify(notes.body)).toBe(200);
+    expect(notes.body.data).toMatchObject({ value: 20, notes: 'closed with 20', status: 'PUBLISHED' });
+    await h.owner.target.update({ where: { id: visits2 }, data: { status: 'DRAFT', publishedAt: null } });
+    const publish = await send('post', '/transitions', { version: await version(), action: 'publish' });
+    expect([publish.status, publish.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+
+    // an approval decided after the closure does not publish the target; its history says why
+    const req = randomUUID();
+    await h.owner.target.update({
+      where: { id: visits2 },
+      data: { status: 'PENDING_APPROVAL', approvalRequestId: req },
+    });
+    const decided = Reflect.get(h.app.get(TargetsService), 'approvalDecided') as (...a: unknown[]) => Promise<void>;
+    await tx((t) =>
+      decided.call(h.app.get(TargetsService), t, { id: req, recordId: visits2 }, 'APPROVED', null, 'late yes'),
+    );
+    const after = await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } });
+    expect([after.status, after.approvalRequestId, after.publishedAt]).toEqual(['DRAFT', null, null]);
+    // (the request clock of this spec is fixed: rows are found by their action, not by time)
+    const last = await h.owner.targetHistory.findFirstOrThrow({
+      where: { targetId: visits2, action: { in: ['PUBLISH_REJECTED', 'PUBLISHED'] } },
+    });
+    expect(last).toMatchObject({ action: 'PUBLISH_REJECTED' });
+    expect(last.after).toMatchObject({ outcome: 'APPROVED', blocked: 'PERIOD_CLOSED' });
   });
 });
