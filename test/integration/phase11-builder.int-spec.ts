@@ -393,6 +393,143 @@ describeDb('Phase 11 B8 — report builder', () => {
     expect((await options('builder', { key: 'nothing', kind: 'EMPLOYEE' })).status).toBe(404);
   });
 
+  // ───────────────────────────── rollups and ageing (§5.5) ─────────────────────────────
+
+  const YEAR = { from: '2026-01-01', to: '2026-12-31' };
+  const plans = (x: object = {}) => ({ dataset: 'plan', dateField: 'period_start', period: YEAR, ...x });
+
+  it('rollups: related records per row and per group, with their filters, as counted in the database', async () => {
+    const meta = await get('admin', '/reports/datasets/plan');
+    const rel = (meta.body.data.relations as { key: string; dataset: string; fields: { key: string }[] }[])[0]!;
+    expect([rel.key, rel.dataset]).toEqual(['items', 'plan_item']);
+    expect(rel.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['state', 'value', 'date']));
+
+    const [db] = await h.owner.$queryRaw<{ plans: bigint; items: bigint; executed: bigint }[]>`
+      SELECT count(DISTINCT p.id) AS plans, count(i.id) AS items, count(i.id) FILTER (WHERE i.state = 'EXECUTED') AS executed
+        FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+        LEFT JOIN plan_items i ON i.plan_id = p.id AND i.deleted_at IS NULL
+       WHERE p.tenant_id = ${org.tenantId}::uuid AND p.deleted_at IS NULL
+         AND pp.start_date BETWEEN ${YEAR.from}::date AND ${YEAR.to}::date`;
+    expect(Number(db!.items)).toBeGreaterThan(0);
+    const one = await ask(
+      'admin',
+      plans({
+        aggregates: [{ fn: 'COUNT' }],
+        rollups: [
+          { relation: 'items', fn: 'COUNT' },
+          { relation: 'items', fn: 'COUNT', filters: [{ field: 'state', op: 'eq', value: 'EXECUTED' }] },
+        ],
+      }),
+    );
+    expect(one.rows[0]!.cells).toMatchObject({
+      'aggregate:0': String(db!.plans),
+      'rollup:0': String(db!.items),
+      'rollup:1': String(db!.executed),
+    });
+    expect(one.columns.map((c) => c.kind)).toEqual(['AGGREGATE', 'ROLLUP', 'ROLLUP']);
+    // per row: a plan without items has 0, and the rows add up to the same
+    const rows = await ask(
+      'admin',
+      plans({ columns: [{ field: 'kind' }], rollups: [{ relation: 'items', fn: 'COUNT' }] }),
+      {
+        pageSize: 100,
+      },
+    );
+    expect(rows.rows.reduce((n, r) => n + Number(r.cells['rollup:0']), 0)).toBe(Number(db!.items));
+    // per group, sorted by the rollup
+    const g = await ask(
+      'admin',
+      plans({
+        groupBy: [{ field: 'kind' }],
+        aggregates: [{ fn: 'COUNT' }],
+        rollups: [{ relation: 'items', fn: 'COUNT' }],
+        sort: [{ by: 'rollup:0', dir: 'DESC' }],
+      }),
+    );
+    expect(g.totals!['rollup:0']).toBe(String(db!.items));
+    const counts = g.rows.map((r) => Number(r.cells['rollup:0']));
+    expect(counts).toEqual([...counts].sort((a, b) => b - a));
+  });
+
+  it('rollups are refused for records one may not open, and checked like aggregates', async () => {
+    const bad = async (who: string, x: object, status = 400) => {
+      const r = await post(who, plans(x));
+      expect(r.status, JSON.stringify(r.body)).toBe(status);
+      return r.body.error as { details: { path: string; code: string }[] };
+    };
+    const issue = (e: { details: { path: string; code: string }[] }) => e.details.map((d) => `${d.path} ${d.code}`);
+    const cols = { columns: [{ field: 'kind' }] };
+    expect(issue(await bad('admin', { ...cols, rollups: [{ relation: 'nothing', fn: 'COUNT' }] }))).toEqual([
+      'rollups.0.relation UNKNOWN_FIELD',
+    ]);
+    expect(issue(await bad('admin', { ...cols, rollups: [{ relation: 'items', fn: 'SUM' }] }))).toEqual([
+      'rollups.0.field REQUIRED',
+    ]);
+    expect(
+      issue(await bad('admin', { ...cols, rollups: [{ relation: 'items', fn: 'COUNT_DISTINCT', field: 'state' }] })),
+    ).toEqual(['rollups.0.fn AGGREGATE_NOT_ALLOWED']);
+    expect(
+      issue(await bad('admin', { ...cols, rollups: [{ relation: 'items', fn: 'SUM', field: 'nothing' }] })),
+    ).toEqual(['rollups.0.field UNKNOWN_FIELD']);
+    // the injection of a field name is a field that does not exist
+    expect(
+      issue(
+        await bad('admin', {
+          ...cols,
+          rollups: [{ relation: 'items', fn: 'COUNT', filters: [{ field: 'state; DROP TABLE plans', op: 'isEmpty' }] }],
+        }),
+      ),
+    ).toEqual(['rollups.0.filters.0.field UNKNOWN_FIELD']);
+  });
+
+  it('ageing: whole days in the state since its last change, else since the record was made, and the age group', async () => {
+    const task = await h.owner.task.findFirstOrThrow({ where: { tenantId: org.tenantId, deletedAt: null } });
+    await h.owner.workflowTransitionLog.create({
+      data: {
+        tenantId: org.tenantId,
+        entityKey: 'task',
+        recordId: task.id,
+        workflowKey: 'task',
+        workflowVersion: task.workflowVersion ?? 1,
+        action: 'start',
+        fromState: null,
+        toState: task.status,
+        outcome: 'APPLIED',
+        createdAt: new Date(Date.now() - 2 * 86_400_000),
+      },
+    });
+    const meta = await get('admin', '/reports/datasets/task');
+    expect(meta.body.data.ageing).toBe(true);
+    const r = await ask('admin', {
+      dataset: 'task',
+      columns: [{ field: 'title' }, { field: 'days_in_state' }, { field: 'ageing_bucket' }],
+      filters: [{ field: 'title', op: 'eq', value: task.title }],
+    });
+    expect(r.rows.map((x) => [x.cells.days_in_state, code(x.cells.ageing_bucket)])).toEqual([['2', 'D0_7']]);
+    // the others count from their making: whole days, and their group follows the master list
+    const all = await ask(
+      'admin',
+      { dataset: 'task', columns: [{ field: 'days_in_state' }, { field: 'ageing_bucket' }] },
+      {
+        pageSize: 100,
+      },
+    );
+    for (const x of all.rows) {
+      const d = Number(x.cells.days_in_state);
+      expect(Number.isInteger(d) && d >= 0).toBe(true);
+      expect(code(x.cells.ageing_bucket)).toBe(d <= 7 ? 'D0_7' : d <= 30 ? 'D8_30' : 'D31_PLUS');
+    }
+    // grouped by age group, with the average of the days
+    const g = await ask('admin', {
+      dataset: 'task',
+      groupBy: [{ field: 'ageing_bucket' }],
+      aggregates: [{ fn: 'COUNT' }, { fn: 'AVG', field: 'days_in_state' }],
+    });
+    expect(Number(g.totals!['aggregate:0'])).toBe(all.total);
+    // a dataset without a workflow has no ageing
+    expect((await get('admin', '/reports/datasets/attendance_day')).body.data.ageing).toBe(false);
+  });
+
   it('limits: columns, period, groups and time', async () => {
     const many = Array.from({ length: 41 }, () => ({ field: 'date' }));
     expect((await post('builder', att({ columns: many }))).status).toBe(400);
