@@ -109,9 +109,10 @@ export function openingsOfColumns(report: PreparedRun): string[][] {
   }
   const out = [[], ...by.values()];
   // §4.2d: exact distances of other people are open by gps.timeline.view; the file must keep that right for them
-  // also when it only orders or chooses the rows: the order of exact distances tells them
-  if (run.positions && run.def.columns.some((c) => c.type === 'METERS' && used.has(c.key)))
-    out.push([POSITIONS_OPENING]);
+  // also when it only orders or chooses the rows: the order of exact distances tells them. Also when the GPS module is
+  // off at the time (then everything is exact): a file made then is refused once the module is on for whoever may not
+  // see them (review of B6d)
+  if (run.def.columns.some((c) => c.type === 'METERS' && used.has(c.key))) out.push([POSITIONS_OPENING]);
   // one bit each in an integer
   if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
   return out;

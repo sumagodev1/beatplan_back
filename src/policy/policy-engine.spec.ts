@@ -1,4 +1,5 @@
 import {
+  crossFieldIssues,
   legacyView,
   orgLayer,
   type PolicyFieldDef,
@@ -170,5 +171,26 @@ describe('policy engine', () => {
     });
     expect(none.sources['visit.radiusM']).toBe('DEFAULT');
     expect(none.effective.visit!.radiusM).toBe(200);
+  });
+});
+
+describe('crossFieldIssues (§4.2d): the limit is never below the radius', () => {
+  const doc = (limit: number, radius: number) => ({
+    gps: { checkInDistanceLimitM: limit },
+    visit: { radiusM: radius },
+  });
+  it('a save that changes neither of the two is not checked (an organization that was already so)', () => {
+    expect(crossFieldIssues(doc(1000, 1450), doc(1000, 1450))).toEqual([]);
+  });
+  it('a lower limit or a wider radius is refused, naming the field that changed', () => {
+    expect(crossFieldIssues(doc(1500, 1450), doc(1000, 1450))).toMatchObject([
+      { path: 'policy.gps.checkInDistanceLimitM', params: { min: 1450 } },
+    ]);
+    expect(crossFieldIssues(doc(1000, 900), doc(1000, 1450))).toMatchObject([
+      { path: 'policy.visit.radiusM', params: { max: 1000 } },
+    ]);
+    expect(crossFieldIssues(doc(1000, 900), doc(1400, 1450))).toMatchObject([
+      { path: 'policy.gps.checkInDistanceLimitM' },
+    ]);
   });
 });

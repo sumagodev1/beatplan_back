@@ -78,25 +78,62 @@ export const wordsOf = (name: string): string[] =>
     .filter(Boolean)
     .map((w) => w.toLowerCase());
 
-export type RedactOptions = { contact?: boolean };
+export type RedactOptions = {
+  contact?: boolean;
+  /**
+   * Paths of the policy settings (`policy_fields.path`, e.g. `gps.mode`, `attendance.geofenceRadiusM`): a value at such
+   * a path (also deeper in an entry, `policy.gps.mode`) is a rule, never a place, and is shown (review of B6d).
+   */
+  settings?: ReadonlySet<string>;
+};
+
+/** Sections of the policy whose name is a position word: they are walked into, their settings shown by `settings` */
+export const SETTING_SECTIONS: ReadonlySet<string> = new Set(['gps', 'geo']);
+/** The result of a radius or geofence check is no place (§4.2d): shown, also inside a hidden object */
+const RESULT_KEYS: ReadonlySet<string> = new Set(['result', 'radiusResult', 'geofenceResult']);
+const RESULT_VALUES: ReadonlySet<string> = new Set(['INSIDE', 'OUTSIDE']);
 
 /** Is a field of this name hidden? */
-export function hiddenField(name: string, o: RedactOptions = {}): boolean {
+export function hiddenField(name: string, o: Pick<RedactOptions, 'contact'> = {}): boolean {
   if (SHOWN_SETTINGS.has(name)) return false;
   return wordsOf(name).some((w) => POSITION_WORDS.has(w) || (o.contact === true && CONTACT_WORDS.has(w)));
 }
 
-/** A copy of `value` with every hidden field replaced by `AUDIT_HIDDEN` (null and absent values stay as they are). */
+const isPlain = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
+
+/**
+ * A copy of `value` with every hidden field replaced by `AUDIT_HIDDEN` (null and absent values stay as they are). An
+ * object under a hidden name is walked into and everything in it is hidden but the result of a check (INSIDE /
+ * OUTSIDE); the policy sections `gps` and `geo` are walked into as settings.
+ */
 export function redactAudit<T>(value: T, o: RedactOptions = {}): T {
-  const walk = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(walk);
-    if (v === null || typeof v !== 'object' || v instanceof Date) return v;
+  const settings = o.settings ?? new Set<string>();
+  const isSetting = (path: readonly string[]) => {
+    for (let n = 2; n <= Math.min(3, path.length); n++) if (settings.has(path.slice(-n).join('.'))) return true;
+    return false;
+  };
+  const walk = (v: unknown, path: readonly string[], inside: boolean): unknown => {
+    if (Array.isArray(v)) return v.map((x) => walk(x, path, inside));
+    if (!isPlain(v)) {
+      if (v === null || v === undefined) return v;
+      if (!inside) return v;
+      return typeof v === 'string' && RESULT_VALUES.has(v) ? v : AUDIT_HIDDEN;
+    }
     return Object.fromEntries(
-      Object.entries(v as Record<string, unknown>).map(([k, x]) => [
-        k,
-        x !== null && x !== undefined && hiddenField(k, o) ? AUDIT_HIDDEN : walk(x),
-      ]),
+      Object.entries(v).map(([k, x]) => {
+        const at = [...path, k];
+        if (x === null || x === undefined) return [k, x];
+        if (isSetting(at) || SHOWN_SETTINGS.has(k)) return [k, isPlain(x) || Array.isArray(x) ? walk(x, at, false) : x];
+        if (RESULT_KEYS.has(k) && typeof x === 'string') return [k, x];
+        if (!inside && SETTING_SECTIONS.has(k) && isPlain(x)) return [k, walk(x, at, false)];
+        if (inside || hiddenField(k, o)) {
+          if (isPlain(x) || Array.isArray(x)) return [k, walk(x, at, true)];
+          return [k, typeof x === 'string' && RESULT_VALUES.has(x) ? x : AUDIT_HIDDEN];
+        }
+        return [k, walk(x, at, false)];
+      }),
     );
   };
-  return walk(value) as T;
+  return walk(value, [], false) as T;
 }

@@ -13,6 +13,7 @@ import { encodeCursor } from '../../src/sync/cursor.js';
 import { STANDARD_REPORTS } from '../../prisma/seed-reports.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { RPT, rptFix } from '../fixtures/rpt-fix.js';
+import { FileStorageAdapter } from '../../src/files/storage.adapter.js';
 import { jpegWithExif, sha256 } from '../support/files.js';
 import { chunk, heic, png, riff, webp } from '../support/images.js';
 import {
@@ -329,7 +330,7 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
   };
   const shownOf = (r: Screen) =>
     r.rows.map((x) => `${(x.cells.customer as { name: string }).name} ${metres(x.cells.distance_m)}`);
-  const file = async (who: string, columns?: string[]) => {
+  const file = async (who: string, columns?: string[], userId: string = org.p.Pos!) => {
     const r = await h
       .http()
       .post(`${api}/reports/exports`)
@@ -337,6 +338,7 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       .send({
         source: { report: 'RPT-12' },
         ...body({ key: 'distance_m', dir: 'DESC' }),
+        filters: { ...report.filters, userId },
         ...(columns ? { columns } : {}),
         format: 'CSV',
         locale: 'en',
@@ -463,6 +465,51 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     }
   });
 
+  it('a file made while the GPS module was off keeps its exact distances only for who may see them once it is on', async () => {
+    // a visit of the lead's own, so that a file of own rows can be made
+    const c = await h.owner.customer.create({
+      data: { id: randomUUID(), tenantId: org.f.tenantId, code: 'RPS-OWN', name: 'Own', assignedUserId: ids.lead! },
+    });
+    await h.owner.visit.create({
+      data: {
+        id: randomUUID(),
+        tenantId: org.f.tenantId,
+        customerId: c.id,
+        userId: ids.lead!,
+        plannedDate: new Date(`${RPT.mon}T00:00:00Z`),
+        ...org.f.visitDone,
+        source: 'UNPLANNED',
+        checkInAt: ist(RPT.mon, '18:00'),
+        checkOutAt: ist(RPT.mon, '18:20'),
+        completedAt: ist(RPT.mon, '18:20'),
+        durationMin: 20,
+        checkInDistanceM: 7420,
+        radiusResult: 'OUTSIDE',
+      },
+    });
+    await module(false);
+    let others: Awaited<ReturnType<typeof file>>;
+    let own: Awaited<ReturnType<typeof file>>;
+    try {
+      others = await file('lead');
+      own = await file('lead', undefined, ids.lead);
+      expect([others.link.status, own.link.status]).toEqual([200, 200]);
+      // exact in the file while the module is off
+      expect(JSON.stringify(others.csv)).toContain('7420');
+    } finally {
+      await module(true);
+    }
+    const again = (id: string) =>
+      h
+        .http()
+        .post(`${api}/reports/exports/${id}/download`)
+        .set({ ...s.lead!.headers, 'Idempotency-Key': randomUUID() });
+    const refused = await again(others.id);
+    expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+    // own rows: exact for the person anyway
+    expect((await again(own.id)).status).toBe(200);
+  });
+
   it('upgrade: RPT-12 of phase 10 becomes METERS, twice the same; settings and saved views with it still open', async () => {
     const MIGRATION = 'prisma/migrations/20270302100000_phase11_b6d_positions/migration.sql';
     const sql = readFileSync(MIGRATION, 'utf8');
@@ -517,6 +564,43 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     // never added up, for nobody
     expect(shown.totals.cells.distance_m ?? null).toBeNull();
     await h.owner.reportSetting.delete({ where: { tenantId_code: { tenantId: org.f.tenantId, code: 'RPT-12' } } });
+  });
+
+  it('a radius under the old name visitRadiusMeters: the migration takes it for the limit; other settings still save', async () => {
+    const tenantId = org.f.tenantId;
+    const sql = readFileSync('prisma/migrations/20270302100000_phase11_b6d_positions/migration.sql', 'utf8');
+    const limits = sql.slice(sql.indexOf('UPDATE "tenants"')).split(';')[0]!;
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
+    const kept = t.policyDefaults as Record<string, Record<string, unknown>>;
+    const old = { ...kept, visitRadiusMeters: 1450, visit: { ...kept.visit }, gps: { ...kept.gps } };
+    delete old.visit.radiusM;
+    delete old.gps.checkInDistanceLimitM;
+    const stored = async () =>
+      (
+        (await h.owner.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } }))
+          .policyDefaults as { gps?: { checkInDistanceLimitM?: number } }
+      ).gps?.checkInDistanceLimitM;
+    const put = async (doc: object) => {
+      await h.owner.tenant.update({
+        where: { id: tenantId },
+        data: { policyDefaults: doc as never, policyVersion: { increment: 1 } },
+      });
+    };
+    try {
+      await put(old);
+      await h.owner.$executeRawUnsafe(limits);
+      await h.owner.$executeRawUnsafe(limits);
+      expect(await stored()).toBe(1500);
+      // an organization of before the migration (no limit of its own: 1,000 < 1,450) can still save another setting
+      await put(old);
+      const r = await patchModule('visits', { settings: { visit: { photoRequired: false } } });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      // a change of the limit itself is still checked
+      const low = await patchModule('gps_tracking', { settings: { gps: { checkInDistanceLimitM: 1100 } } });
+      expect(low.status).toBe(400);
+    } finally {
+      await put(kept);
+    }
   });
 
   // ───────────────────────────── photos ─────────────────────────────
@@ -777,6 +861,21 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       { action: 'visit.checked_out', entity: 'visit', after: { checkOutLat: LAT, checkOutLng: LNG } },
       { action: 'file.uploaded', entity: 'file', metadata: { exif: { lat: LAT, lng: LNG } } },
     ];
+    // a change of the policy: its settings are rules, never places, and stay readable
+    const policy = {
+      gps: { checkInDistanceLimitM: 1500, stopRadiusM: 50, mode: 'PERIODIC' },
+      attendance: { geofenceRadiusM: 150, geofenceAnchor: 'OFFICE' },
+      visit: { radiusM: 200 },
+    };
+    await h.owner.auditLog.create({
+      data: {
+        tenantId,
+        actorUserId: ids.auditor!,
+        entity: 'tenant',
+        action: 'rpp.policy.org_updated',
+        after: { policy },
+      },
+    });
     for (const k of kinds)
       await h.owner.auditLog.create({
         data: {
@@ -800,7 +899,14 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       checkInDistanceM: '[hidden]',
       place: { latitude: '[hidden]', longitude: '[hidden]' },
     });
-    expect(visit.metadata).toMatchObject({ radiusM: 200, events: [{ kind: 'CHECK_IN', location: '[hidden]' }] });
+    expect(visit.metadata).toMatchObject({
+      radiusM: 200,
+      events: [{ kind: 'CHECK_IN', location: { latitude: '[hidden]', longitude: '[hidden]' } }],
+    });
+    // the result of the radius stays (§4.2d)
+    expect(visit.after).toMatchObject({ radiusResult: 'OUTSIDE' });
+    const changed = await get(s.auditor!, '/admin/audit-logs?action=rpp.').expect(200);
+    expect((changed.body.data as { after: unknown }[])[0]!.after).toEqual({ policy });
     // the file follows the same rule as the screen
     const csv = await get(s.auditor!, '/admin/audit-logs/export.csv?action=rps.').expect(200);
     const text = String(csv.text);
@@ -832,11 +938,13 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     const pull = (who: Session, dataset: string, cursor?: string) =>
       ok<Pull>(who, `/mobile/sync/pull?dataset=${dataset}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     /** The cursor of the shape before B6d (an earlier server): the same, without the positions binding */
-    const older = (cursor: string) => {
+    const older = (cursor: string, shape = '3') => {
       const payload = JSON.parse(Buffer.from(cursor.split('.')[0]!, 'base64url').toString('utf8')) as { d: string };
       expect(payload.d).toMatch(/\|pos:[^|]+\|shape:4$/);
       return encodeCursor(
-        { ...payload, d: payload.d.replace(/\|pos:[^|]+\|shape:4$/, '|shape:3') } as Parameters<typeof encodeCursor>[0],
+        { ...payload, d: payload.d.replace(/\|pos:[^|]+\|shape:4$/, `|shape:${shape}`) } as Parameters<
+          typeof encodeCursor
+        >[0],
         config.SYNC_CURSOR_SECRET,
       );
     };
@@ -844,10 +952,13 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     expect(slot('Pos')).not.toBe(slot('Joint'));
     expect(slot('Pos')).toBe(reloadSlotMs(tenantId, org.p.Pos!, spread));
     const [early, late] = slot('Pos') < slot('Joint') ? ['Pos', 'Joint'] : ['Joint', 'Pos'];
-    const cursors = {
-      [early]: older((await pull(phone[early]!, 'visits')).nextCursor),
-      [late]: older((await pull(phone[late]!, 'visits')).nextCursor),
+    const fresh = {
+      [early]: (await pull(phone[early]!, 'visits')).nextCursor,
+      [late]: (await pull(phone[late]!, 'visits')).nextCursor,
     };
+    const cursors = { [early]: older(fresh[early]!), [late]: older(fresh[late]!) };
+    // a phone of phase 10 (visits shape 2): the same, it reloads at its slot only
+    const released = { [early]: older(fresh[early]!, '2'), [late]: older(fresh[late]!, '2') };
     const was = await h.owner.platformSetting.findUnique({ where: { key: RELOAD_SETTING } });
     // the reload began between the two slots: the earlier one is due, the later one not yet
     const since = new Date(Date.now() - Math.round((slot(early) + slot(late)) / 2));
@@ -860,7 +971,11 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       for (let i = 0; i < 2; i++) {
         expect((await pull(phone[early]!, 'visits', cursors[early])).resetRequired).toBe(true);
         expect((await pull(phone[late]!, 'visits', cursors[late])).resetRequired).toBe(false);
+        expect((await pull(phone[early]!, 'visits', released[early])).resetRequired).toBe(true);
+        expect((await pull(phone[late]!, 'visits', released[late])).resetRequired).toBe(false);
       }
+      // a shape the server never gave out is no cursor
+      expect((await pull(phone[late]!, 'visits', older(fresh[late]!, '1'))).resetRequired).toBe(true);
       // the reload: a first page and its cursor; an interrupted reload goes on from there and never starts again
       const first = await pull(phone[early]!, 'visits');
       expect(first.resetRequired).toBe(false);
@@ -901,5 +1016,311 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
         await h.owner.platformSetting.update({ where: { key: RELOAD_SETTING }, data: { value: was.value as never } });
       else await h.owner.platformSetting.delete({ where: { key: RELOAD_SETTING } });
     }
+  });
+  // ───────────────────────────── review of B6d (a24b) ─────────────────────────────
+
+  it('visit page: an event of a joint participant is decided by that person, not by the person of the visit', async () => {
+    const tenantId = org.f.tenantId;
+    const c = await h.owner.customer.create({
+      data: {
+        id: randomUUID(),
+        tenantId,
+        code: `RPS-J${Date.now() % 100000}`,
+        name: 'Joined',
+        assignedUserId: ids.lead!,
+      },
+    });
+    const v = await h.owner.visit.create({
+      data: {
+        id: randomUUID(),
+        tenantId,
+        customerId: c.id,
+        userId: ids.lead!,
+        plannedDate: new Date(`${RPT.tue}T00:00:00Z`),
+        ...org.f.visitDone,
+        source: 'UNPLANNED',
+        checkInAt: ist(RPT.tue, '10:00'),
+        checkInLat: 18.5,
+        checkInLng: 73.8,
+      },
+    });
+    await h.owner.visitEvent.create({
+      data: {
+        tenantId,
+        visitId: v.id,
+        kind: 'CHECK_IN',
+        at: ist(RPT.tue, '10:00'),
+        lat: 18.5,
+        lng: 73.8,
+        actorUserId: ids.lead!,
+      },
+    });
+    await h.owner.visitEvent.create({
+      data: {
+        tenantId,
+        visitId: v.id,
+        kind: 'JOINED',
+        at: ist(RPT.tue, '10:05'),
+        lat: LAT,
+        lng: LNG,
+        accuracyM: 7,
+        actorUserId: org.p.Pos!,
+      },
+    });
+    type Detail = { checkInLat: number | null; events: { kind: string; lat: number | null }[]; positionsHidden?: true };
+    const logs = () =>
+      h.owner.locationAccessAudit.findMany({
+        where: { tenantId, actorUserId: { in: [ids.lead!, ids.mgr!] }, kind: 'VISIT_DETAIL' },
+      });
+    const before = (await logs()).length;
+    // the lead's own visit: own places exact, the participant's not
+    const lead = await get(s.lead!, `/admin/visits/${v.id}`).expect(200);
+    noPlace(lead.body);
+    const d = lead.body.data as Detail;
+    expect(d.checkInLat).toBe(18.5);
+    expect(d.events.find((e) => e.kind === 'CHECK_IN')!.lat).toBe(18.5);
+    expect(d.events.find((e) => e.kind === 'JOINED')!.lat).toBeNull();
+    expect(d.positionsHidden).toBe(true);
+    // mgr follows both: both exact, and the location log names each person shown
+    const m = await ok<Detail>(s.mgr!, `/admin/visits/${v.id}`);
+    expect(m.events.find((e) => e.kind === 'JOINED')!.lat).toBe(LAT);
+    const after = (await logs()).slice(before);
+    const mgrRows = after.filter((x) => x.actorUserId === ids.mgr);
+    expect(mgrRows.map((x) => x.subjectUserId).sort()).toEqual([ids.lead!, org.p.Pos!].sort());
+    // the lead: a row for the lead's own places only, none for the participant
+    expect(after.filter((x) => x.actorUserId === ids.lead).map((x) => x.subjectUserId)).toEqual([ids.lead!]);
+  });
+
+  it('form answers of a visit: the place only for who may follow the person, on every route that gives them out', async () => {
+    const o = h.owner;
+    const { tenantId, f } = org;
+    const form = await o.formDefinition.create({
+      data: {
+        tenantId,
+        key: 'rps_visit',
+        labels: { en: 'Visit' },
+        purpose: 'visit',
+        status: 'ACTIVE' as never,
+        publishedVersion: 1,
+      },
+    });
+    const sub = await o.formSubmission.create({
+      data: {
+        tenantId,
+        formKey: form.key,
+        formVersion: 1,
+        entityKey: 'visit',
+        recordId: visits.D640!,
+        data: { place: { lat: LAT, lng: LNG, accuracy: 5 }, shelf: 'low' },
+        submittedBy: org.p.Pos!,
+        operationId: randomUUID(),
+      },
+    });
+    await o.visit.update({ where: { id: visits.D640! }, data: { formSubmissionId: sub.id } });
+    const who: Record<string, WebSession> = {};
+    for (const [k, mobile, extra] of [
+      ['lead', '9000008398', []],
+      ['mgr', '9000008399', ['gps.timeline.view']],
+    ] as const) {
+      await addFixViewer(h, f, {
+        name: `Forms ${k}`,
+        mobile,
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...KEYS, 'form.submission.view', ...extra] }],
+      });
+      who[k] = await webLogin(h, f.T.code, mobile, DEMO_PASSWORD);
+    }
+    type Sub = { id: string; data: Record<string, unknown>; positionsHidden?: true };
+    const one = await get(who.lead!, `/forms/submissions/${sub.id}`).expect(200);
+    noPlace(one.body);
+    expect(one.body.data).toMatchObject({ positionsHidden: true, data: { shelf: 'low' } });
+    const all = await get(who.lead!, `/forms/${form.key}/submissions`).expect(200);
+    noPlace(all.body);
+    expect((all.body.data as Sub[]).find((x) => x.id === sub.id)!.positionsHidden).toBe(true);
+    const page = await get(who.lead!, `/admin/visits/${visits.D640}`).expect(200);
+    noPlace(page.body);
+    // with the key: exact
+    const exact = await ok<Sub>(who.mgr!, `/forms/submissions/${sub.id}`);
+    expect(exact.data).toMatchObject({ place: { lat: LAT, lng: LNG } });
+    expect(exact.positionsHidden).toBeUndefined();
+    await o.visit.update({ where: { id: visits.D640! }, data: { formSubmissionId: null } });
+  });
+
+  it('photos: copies made outside the transaction, a few at a time; 50 in a list with a slow store; eight at once', async () => {
+    const st = h.app.get(FileStorageAdapter);
+    const tenantId = org.f.tenantId;
+    const add = async (body: Buffer, type: string, parent: string, purpose: string) => {
+      const id = randomUUID();
+      const key = `t/${tenantId}/2026/12/${id}`;
+      await st.put(key, body, 'image/jpeg');
+      await h.owner.fileMetadata.create({
+        data: {
+          id,
+          tenantId,
+          purpose,
+          ownerUserId: org.p.Pos!,
+          parentType: type,
+          parentId: parent,
+          storageKey: key,
+          mime: 'image/jpeg',
+          sizeBytes: BigInt(body.length),
+          sha256: sha256(body),
+          fileName: 'a.jpg',
+          status: 'READY',
+          scanStatus: 'CLEAN',
+          completedAt: new Date(),
+          exif: { takenAt: null, lat: LAT, lng: LNG },
+        },
+      });
+      return { id, key };
+    };
+    const bytes = async (url: string) =>
+      (
+        (
+          await h
+            .http()
+            .get(new URL(url).pathname)
+            .buffer(true)
+            .parse((res, done) => {
+              const p: Buffer[] = [];
+              res.on('data', (c: Buffer) => p.push(c));
+              res.on('end', () => done(null, Buffer.concat(p)));
+            })
+        ).body as Buffer
+      ).length;
+    // eight requests at once for a 9 MB photo: each gets the whole copy
+    const big = Buffer.concat([
+      jpegWithExif().subarray(0, -2),
+      Buffer.from([0xff, 0xda, 0, 2]),
+      Buffer.alloc(9 * 1048576, 0x55),
+      Buffer.from([0xff, 0xd9]),
+    ]);
+    const b = await add(big, 'visit', visits.D640!, 'VISIT_PHOTO');
+    const got = await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        const r = await h
+          .http()
+          .post(`${api}/files/${b.id}/presign-download`)
+          .set({ ...s.lead!.headers, 'Idempotency-Key': randomUUID() });
+        return r.status === 200 ? await bytes(r.body.data.url as string) : r.status;
+      }),
+    );
+    expect(got).toEqual(Array.from({ length: 8 }, () => big.length));
+    expect((await st.read(b.key))!.equals(big)).toBe(true);
+    // fifty photos of a customer, a store that needs 0.2 s to read and 0.3 s to write
+    const small = jpegWithExif();
+    const cust = ids.D640!;
+    for (let i = 0; i < 50; i++) await add(small, 'customer', cust, 'CUSTOMER_PHOTO');
+    const read = st.read.bind(st);
+    const put = st.put.bind(st);
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    st.read = async (k: string) => {
+      await wait(200);
+      return read(k);
+    };
+    st.put = async (k: string, x: Buffer, m: string) => {
+      await wait(300);
+      return put(k, x, m);
+    };
+    // the customer is the joint participant's for this request (no key for places)
+    await h.owner.customer.update({ where: { id: cust }, data: { assignedUserId: org.p.Joint! } });
+    try {
+      const r = await get(phone.Joint!, `/mobile/customers/${cust}/photos`);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const items = r.body.data.items as { positionRemoved?: true; downloadUrl: string | null }[];
+      expect(items.length).toBe(50);
+      expect(items.every((x) => x.positionRemoved && x.downloadUrl)).toBe(true);
+    } finally {
+      st.read = read;
+      st.put = put;
+      await h.owner.customer.update({ where: { id: cust }, data: { assignedUserId: org.p.Pos! } });
+    }
+  }, 120_000);
+  it('the answers of the push to a joint participant never carry the place of the person of the visit', async () => {
+    const o = h.owner;
+    const { tenantId, f } = org;
+    const role = await o.role.create({
+      data: {
+        tenantId,
+        key: 'RPS_JOINT',
+        name: 'Rps joint',
+        status: 'ACTIVE',
+        dataScope: 'ORG',
+        permissionKeys: [
+          'visit.joint.create',
+          'mobile.visit.edit',
+          'mobile.visit.create',
+          'visit.record.create',
+          'customer.record.view',
+          'visit.unplanned.create',
+        ],
+        calculatedChannel: 'BOTH',
+        confirmedChannel: 'BOTH',
+      } as never,
+    });
+    await o.userRole.create({ data: { tenantId, userId: org.p.Joint!, roleId: role.id } });
+    await o.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+    await o.user.update({
+      where: { id: org.p.Joint! },
+      data: {
+        locationDisclosureAcceptedAt: new Date(),
+        locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+      },
+    });
+    const wf = await o.$queryRaw<{ code: string; version: number }[]>`
+      SELECT s->>'code' AS code, wd.version FROM workflow_definitions wd, jsonb_array_elements(wd.definition->'states') s
+       WHERE wd.tenant_id = ${tenantId}::uuid AND wd.key = 'visit' AND wd.is_published AND s->>'category' = 'IN_PROGRESS'`;
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const v = await o.visit.create({
+      data: {
+        id: randomUUID(),
+        tenantId,
+        customerId: ids.D640!,
+        userId: org.p.Pos!,
+        plannedDate: new Date(`${today}T00:00:00Z`),
+        ...f.visitDone,
+        status: wf[0]!.code,
+        workflowVersion: wf[0]!.version,
+        source: 'UNPLANNED',
+        checkInAt: new Date(),
+        checkInDistanceM: 640,
+        radiusResult: 'OUTSIDE',
+        checkInLat: LAT,
+        checkInLng: LNG,
+        checkInAccuracyM: 7,
+      } as never,
+    });
+    const send = async (x: object) => {
+      const r = await h
+        .http()
+        .post(`${api}/mobile/sync/push`)
+        .set(phone.Joint!.headers)
+        .send({ operations: [x] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      noPlace(r.body);
+      return r.body.data.results[0] as { status: string; serverRecord?: { checkInDistanceM?: number } };
+    };
+    const op = (x: object) => ({
+      operationId: randomUUID(),
+      entity: 'visit',
+      entityId: v.id,
+      op: 'ACTION',
+      clientTime: new Date().toISOString(),
+      baseVersion: 1,
+      payload: {},
+      ...x,
+    });
+    const join = op({ action: 'join' });
+    const answers = [
+      await send(join),
+      await send(join),
+      await send({ ...join, payload: { lat: 18.5, lng: 73.8 } }),
+      await send({ ...join, entity: 'customer', op: 'UPDATE', action: null, entityId: ids.D640! }),
+      await send({ ...join, entity: 'attendance', op: 'CREATE', action: null }),
+      await send(op({ op: 'UPDATE', payload: { notes: 'x' }, baseVersion: 0 })),
+    ];
+    // a distance in an answer is the limited one
+    for (const a of answers)
+      if (a.serverRecord?.checkInDistanceM !== undefined) expect(a.serverRecord.checkInDistanceM).toBe(700);
   });
 });

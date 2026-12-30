@@ -78,38 +78,153 @@ function exifBlock(b: Buffer): boolean {
   return emptyGpsIfd(b.toString('latin1', 0, 6) === 'Exif\0\0' ? b.subarray(6) : b);
 }
 
-/** GPS values of XMP packets anywhere in the bytes (uncompressed, as every container stores them) become spaces. */
-const XMP_GPS_ATTR = /\b[\w-]+:GPS\w*\s*=\s*(["'])([^"']*)\1/g;
-const XMP_GPS_ELEM = /<([\w-]+:GPS\w*)(\s[^>]*)?>([^<]*)<\/\1>/g;
+/**
+ * XMP (P11 review of B6d): packets are found by any of their marks, without regard to case or the prefix of the wrapper
+ * (`<?xpacket`, `…:xmpmeta`, `<rdf:RDF`); every name `prefix:…gps…` in them (exif:GPSLatitude, drone-dji:GpsLatitude)
+ * gets its value blanked. Every search is bounded, so the time grows with the length of the file only. A packet that is
+ * not UTF-8 (UTF-16 or UTF-32), larger than `XMP_MAX`, without its end, or with a GPS name whose value can't be found
+ * makes the image UNREADABLE.
+ */
+const XMP_MAX = 2 * 1024 * 1024;
+/** How far a name is looked for before "gps", and a value after it */
+const NAME_MAX = 128;
+const VALUE_MAX = 4096;
+/** Start mark of a packet → its end mark (all lower case) */
+const XMP_MARKS: [start: string, end: string][] = [
+  ['<?xpacket begin', '<?xpacket end'],
+  ['xmpmeta', 'xmpmeta>'],
+  ['<rdf:rdf', '</rdf:rdf>'],
+];
+const encodedMarks = (() => {
+  const out: string[] = [];
+  for (const w of ['xmpmeta', 'rdf:rdf', '?xpacket'])
+    for (const width of [2, 4] as const)
+      for (const le of [true, false]) {
+        const b = Buffer.alloc(w.length * width);
+        for (let i = 0; i < w.length; i++) b[i * width + (le ? 0 : width - 1)] = w.charCodeAt(i);
+        out.push(b.toString('latin1'));
+      }
+  return out;
+})();
+const NAME_CHAR = /[a-z0-9_.-]/;
+const isName = (c: string | undefined) => !!c && NAME_CHAR.test(c);
+const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+/** The packets of the file: [start, end) in bytes; merged where they overlap. */
+function xmpPackets(lower: string): [number, number][] {
+  for (const m of encodedMarks) if (lower.includes(m)) fail(); // XMP in UTF-16 / UTF-32: not read here
+  const found: [number, number][] = [];
+  for (const [start, end] of XMP_MARKS) {
+    let from = 0;
+    for (;;) {
+      const at = lower.indexOf(start, from);
+      if (at < 0) break;
+      const stop = lower.indexOf(end, at + start.length);
+      if (stop < 0 || stop - at > XMP_MAX) fail();
+      found.push([at, stop + end.length]);
+      from = stop + end.length;
+    }
+  }
+  found.sort((x, y) => x[0] - y[0]);
+  const merged: [number, number][] = [];
+  for (const r of found) {
+    const last = merged.at(-1);
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else merged.push([...r]);
+  }
+  return merged;
+}
+
+/** GPS values of the XMP packets become spaces of the same length. */
 function blankXmp(b: Buffer): boolean {
   const s = b.toString('latin1');
+  const lower = s.toLowerCase();
   let found = false;
-  let from = 0;
-  for (;;) {
-    const start = s.indexOf('<x:xmpmeta', from);
-    if (start < 0) break;
-    const end = s.indexOf('</x:xmpmeta>', start);
-    if (end < 0) fail();
-    const packet = s.slice(start, end);
-    const blank = (value: string, at: number) => {
-      if (!value.trim()) return;
-      found = true;
-      b.fill(0x20, start + at, start + at + value.length);
-    };
-    for (const m of packet.matchAll(XMP_GPS_ATTR)) blank(m[2]!, m.index + m[0].length - 1 - m[2]!.length);
-    for (const m of packet.matchAll(XMP_GPS_ELEM)) blank(m[3]!, m.index + m[0].indexOf('>') + 1);
-    from = end;
+  const blank = (from: number, to: number) => {
+    if (!s.slice(from, to).trim()) return;
+    found = true;
+    b.fill(0x20, from, to);
+  };
+  for (const [start, end] of xmpPackets(lower)) {
+    // a packet must be UTF-8 to be read here
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(b.subarray(start, end));
+    } catch {
+      fail();
+    }
+    let at = start;
+    for (;;) {
+      const g = lower.indexOf('gps', at);
+      if (g < 0 || g >= end) break;
+      // the whole name around "gps", at most NAME_MAX back and forth
+      let n0 = g;
+      while (n0 > start && g - n0 < NAME_MAX && (isName(lower[n0 - 1]) || lower[n0 - 1] === ':')) n0--;
+      let n1 = g + 3;
+      while (n1 < end && n1 - g < NAME_MAX && isName(lower[n1])) n1++;
+      at = n1;
+      const name = lower.slice(n0, n1);
+      // "gps" in a value or a text, or in a prefix: no GPS field (a field is `prefix:…gps…`)
+      if (!name.includes(':') || !name.slice(name.lastIndexOf(':') + 1).includes('gps')) continue;
+      if (lower[n0 - 1] === '/' && lower[n0 - 2] === '<') continue; // a closing tag
+      if (lower.startsWith('xmlns:', n0)) {
+        // a namespace called gps: its URI is no position, nothing to do
+        continue;
+      }
+      let p = n1;
+      while (p < end && p - n1 < 16 && isSpace(lower[p])) p++;
+      if (lower[n0 - 1] === '<') {
+        // element: <prefix:GPS…  …>value</prefix:GPS…>, the value may be a structure (rdf:Seq …)
+        const close = lower.indexOf('>', p);
+        if (close < 0 || close - p > VALUE_MAX) fail();
+        if (lower[close - 1] === '/') {
+          at = close;
+          continue; // empty element; its attributes are found on their own
+        }
+        const endTag = lower.indexOf(`</${name}`, close);
+        if (endTag < 0 || endTag - close > VALUE_MAX) fail();
+        // every text between the tags inside
+        let t = close + 1;
+        while (t < endTag) {
+          const lt = lower.indexOf('<', t);
+          const stop = lt < 0 || lt > endTag ? endTag : lt;
+          blank(t, stop);
+          if (stop === endTag) break;
+          const gt = lower.indexOf('>', stop);
+          if (gt < 0 || gt > endTag) fail();
+          // attributes of an inner element (rdf:value="…"): their values too
+          const inner = lower.slice(stop, gt);
+          for (let q = inner.indexOf('="'); q >= 0; q = inner.indexOf('="', q + 2)) {
+            const v0 = stop + q + 2;
+            const v1 = lower.indexOf('"', v0);
+            if (v1 < 0 || v1 > gt) fail();
+            blank(v0, v1);
+          }
+          t = gt + 1;
+        }
+        at = endTag;
+        continue;
+      }
+      if (lower[p] !== '=') fail(); // a GPS name that is neither an attribute nor an element: not read here
+      p++;
+      while (p < end && p - n1 < 32 && isSpace(lower[p])) p++;
+      const quote = lower[p] === '"' || lower[p] === "'" ? lower[p]! : fail();
+      const v1 = lower.indexOf(quote, p + 1);
+      if (v1 < 0 || v1 - p > VALUE_MAX) fail();
+      blank(p + 1, v1);
+      at = v1 + 1;
+    }
   }
   return found;
 }
 
-function jpeg(b: Buffer): boolean {
+/** The EXIF GPS blocks of the first picture emptied; returns what was found and where the first picture ends. */
+function jpeg(b: Buffer): { found: boolean; end: number } {
   let found = false;
   let off = 2;
   for (;;) {
     if (off + 2 > b.length || b[off] !== 0xff) fail();
     const marker = b[off + 1]!;
-    if (marker === 0xda || marker === 0xd9) return found; // start of scan / end of image
+    if (marker === 0xd9) return { found, end: off + 2 };
     if (marker === 0xff) {
       off += 1; // fill byte
       continue;
@@ -120,6 +235,19 @@ function jpeg(b: Buffer): boolean {
     if (marker === 0xe1 && b.toString('latin1', off + 4, off + 10) === 'Exif\0\0')
       found = emptyGpsIfd(b.subarray(off + 10, off + 2 + len)) || found;
     off += 2 + len;
+    if (marker === 0xda) off = scanEnd(b, off); // entropy-coded data up to the next marker
+  }
+}
+
+/** The next marker after entropy-coded data: 0xFF followed by neither 0x00 (a stuffed byte) nor a restart marker. */
+function scanEnd(b: Buffer, from: number): number {
+  let i = from;
+  for (;;) {
+    i = b.indexOf(0xff, i);
+    if (i < 0 || i + 1 >= b.length) fail();
+    const next = b[i + 1]!;
+    if (next === 0x00 || next === 0xff || (next >= 0xd0 && next <= 0xd7)) i += next === 0xff ? 1 : 2;
+    else return i;
   }
 }
 
@@ -272,13 +400,21 @@ export function imageKind(b: Buffer): 'jpeg' | 'png' | 'webp' | 'heif' | 'gif' |
 export function stripPositions(original: Buffer): Stripped {
   const kind = imageKind(original);
   if (!kind) return { kind: 'UNREADABLE' };
-  const b = Buffer.from(original);
+  let b = Buffer.from(original);
   try {
-    let found = blankXmp(b);
-    if (kind === 'jpeg') found = jpeg(b) || found;
-    else if (kind === 'png') found = png(b) || found;
-    else if (kind === 'webp') found = webp(b) || found;
-    else if (kind === 'heif') found = heif(b) || found;
+    let found = false;
+    if (kind === 'jpeg') {
+      // only the first picture goes out: a second one (MPF) or the video of a motion photo behind it may hold positions
+      const first = jpeg(b);
+      found = first.found;
+      if (first.end < b.length) {
+        b = b.subarray(0, first.end);
+        found = true;
+      }
+    } else if (kind === 'png') found = png(b);
+    else if (kind === 'webp') found = webp(b);
+    else if (kind === 'heif') found = heif(b);
+    found = blankXmp(b) || found;
     return found ? { kind: 'STRIPPED', body: b } : { kind: 'NONE' };
   } catch (e) {
     if (e instanceof Unreadable || e instanceof RangeError) return { kind: 'UNREADABLE' };

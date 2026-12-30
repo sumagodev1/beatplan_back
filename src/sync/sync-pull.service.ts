@@ -51,6 +51,11 @@ export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '3' 
  * `gps.timeline.view`; phones reload both once, each person at its own time within a day (`reloadDue`).
  */
 export const POSITIONS_SHAPE: Partial<Record<PullDataset, string>> = { visits: '4', attendance: '1' };
+/**
+ * Shapes of the release before (phase 10: visits 2) that are taken until the person's slot like the shape just before,
+ * so that the phones of phase 10 reload once, spread over the day, and not all at the update (review of B6d).
+ */
+export const RELEASED_SHAPES: Partial<Record<PullDataset, readonly string[]>> = { visits: ['2'] };
 
 @Injectable()
 export class SyncPullService {
@@ -112,7 +117,10 @@ export class SyncPullService {
     // once). A cursor of the shape before stays valid until this person's slot; every new load gets the new shape at once,
     // so a phone that reloads anyway (e.g. for the hand-over shape) never reloads twice.
     const current = reshaped ? boundTo(reshaped, posBinding) : boundTo(RECORD_SHAPE[dataset]);
-    const accepted = reshaped && !reload ? [current, boundTo(RECORD_SHAPE[dataset])] : [current];
+    const accepted =
+      reshaped && !reload
+        ? [current, boundTo(RECORD_SHAPE[dataset]), ...(RELEASED_SHAPES[dataset] ?? []).map((x) => boundTo(x))]
+        : [current];
     let bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: current };
     let position: CursorPosition = null;
     if (cursor) {

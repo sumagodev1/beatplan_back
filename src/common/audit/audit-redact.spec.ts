@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import { POLICY_FIELDS } from '../../../prisma/seed-policy.js';
 import { join } from 'node:path';
 import { AUDIT_HIDDEN, hiddenField, redactAudit, SHOWN_SETTINGS, wordsOf } from './audit-redact.js';
 
@@ -46,11 +47,12 @@ describe('redactAudit (P11-C83)', () => {
       checkInLat: AUDIT_HIDDEN,
       checkInLng: AUDIT_HIDDEN,
       checkInAccuracyM: AUDIT_HIDDEN,
-      checkInGeofence: AUDIT_HIDDEN,
+      // the result of the check is no place (§4.2d)
+      checkInGeofence: 'INSIDE',
       check_out_distance_m: AUDIT_HIDDEN,
       lateMinutes: 5,
-      evidence: [{ photo: { exif: AUDIT_HIDDEN }, capturedAt: '2026-12-14T04:30:00Z' }],
-      visit: { radiusResult: AUDIT_HIDDEN, customerLat: AUDIT_HIDDEN, note: 'ok', empty: null },
+      evidence: [{ photo: { exif: { GPSLatitude: AUDIT_HIDDEN } }, capturedAt: '2026-12-14T04:30:00Z' }],
+      visit: { radiusResult: 'OUTSIDE', customerLat: AUDIT_HIDDEN, note: 'ok', empty: null },
     });
     expect(stored).toEqual(copy);
   });
@@ -74,5 +76,41 @@ describe('redactAudit (P11-C83)', () => {
       expect(hiddenField(n), n).toBe(true);
     for (const n of ['checkInGeofence', 'checkOutGeofence', 'checkInDistanceM', 'distanceFromCustomerM', 'captureLat'])
       expect(hiddenField(n), n).toBe(true);
+  });
+  it('settings of the policy are shown, also in the sections gps and geo; places in a geofence object are not', () => {
+    const settings = new Set(POLICY_FIELDS.map((f) => f.path));
+    // every setting as an entry of a policy change writes it, with a value of its kind
+    const doc: Record<string, Record<string, unknown>> = {};
+    for (const f of POLICY_FIELDS) {
+      const [section, key] = f.path.split('.') as [string, string];
+      (doc[section] ??= {})[key] = f.default ?? 1;
+    }
+    const entry = { policy: doc, changed: Object.keys(doc) };
+    expect(redactAudit(entry, { settings })).toEqual(entry);
+    expect(redactAudit(doc, { settings })).toEqual(doc);
+    // the map settings of the organization (org setup, `geo`)
+    expect(redactAudit({ before: { geo: { maxVertices: 2000 } } }, { settings })).toEqual({
+      before: { geo: { maxVertices: 2000 } },
+    });
+    // the old flat key and a setting that is not a policy field stay as SHOWN_SETTINGS says
+    expect(redactAudit({ visitRadiusMeters: 200 }, { settings })).toEqual({ visitRadiusMeters: 200 });
+    // a geofence of a check: the result stays, the distance and the place go
+    expect(
+      redactAudit(
+        { checkInGeofence: { result: 'OUTSIDE', distanceM: 640, center: { lat: 18.1, lng: 74.6 }, name: 'Office' } },
+        { settings },
+      ),
+    ).toEqual({
+      checkInGeofence: {
+        result: 'OUTSIDE',
+        distanceM: AUDIT_HIDDEN,
+        center: { lat: AUDIT_HIDDEN, lng: AUDIT_HIDDEN },
+        name: AUDIT_HIDDEN,
+      },
+    });
+    // a position under a section's name is still hidden: only the paths of policy_fields are settings
+    expect(redactAudit({ gps: { lat: 18.1, lastFixAt: '2026-12-14' } }, { settings })).toEqual({
+      gps: { lat: AUDIT_HIDDEN, lastFixAt: '2026-12-14' },
+    });
   });
 });

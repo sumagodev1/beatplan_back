@@ -149,6 +149,8 @@ export const FormSubmission = z
     operationId: z.uuid(),
     clientTime: z.string().nullable(),
     createdAt: z.string(),
+    /** §4.2d: places in `data` of somebody the caller may not follow were left out (null) */
+    positionsHidden: z.literal(true).optional(),
   })
   .meta({ id: 'FormSubmission' });
 export const FormSubmissionList = z.array(FormSubmission).meta({ id: 'FormSubmissionList' });

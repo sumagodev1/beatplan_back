@@ -6,16 +6,23 @@ INSERT INTO "policy_fields" ("path", "section", "kind", "options", "min_value", 
 ON CONFLICT ("path") DO NOTHING;
 
 -- 2. An organization whose check-in radius is above 1,000 m starts with its radius (a full 100) as the limit; the
---    limit is never below the radius. Organizations without an own radius keep the default.
+--    limit is never below the radius. Organizations without an own radius keep the default. The radius is read as the
+--    policy engine reads it: visit.radiusM, else the old flat key visitRadiusMeters (still written at onboarding).
 UPDATE "tenants" t
    SET "policy_settings" = jsonb_set(
          COALESCE(t."policy_settings", '{}'::jsonb),
          '{gps}',
          COALESCE(t."policy_settings" -> 'gps', '{}'::jsonb)
-           || jsonb_build_object('checkInDistanceLimitM', LEAST(10000, CEIL((t."policy_settings" #>> '{visit,radiusM}')::numeric / 100) * 100)::int),
+           || jsonb_build_object('checkInDistanceLimitM', LEAST(10000, CEIL(r.radius / 100) * 100)::int),
          true)
- WHERE jsonb_typeof(t."policy_settings" #> '{visit,radiusM}') = 'number'
-   AND (t."policy_settings" #>> '{visit,radiusM}')::numeric > 1000
+  FROM (SELECT x.id,
+               CASE WHEN jsonb_typeof(x."policy_settings" #> '{visit,radiusM}') = 'number'
+                    THEN (x."policy_settings" #>> '{visit,radiusM}')::numeric
+                    WHEN jsonb_typeof(x."policy_settings" -> 'visitRadiusMeters') = 'number'
+                    THEN (x."policy_settings" ->> 'visitRadiusMeters')::numeric END AS radius
+          FROM "tenants" x) r
+ WHERE r.id = t.id
+   AND r.radius > 1000
    AND (t."policy_settings" #> '{gps,checkInDistanceLimitM}') IS NULL;
 
 -- 3. Phones hold visits and attendance days with the positions of other people: they reload both once, each person at
