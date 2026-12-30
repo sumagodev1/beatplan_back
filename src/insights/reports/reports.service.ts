@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service.js';
+import { addDays } from '../../common/dates.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { AppError, type FieldIssue, invalid } from '../../common/errors/app-error.js';
 import { isOverTime } from '../../common/prisma-errors.js';
@@ -26,7 +27,7 @@ import { ReportDatasets } from './report-datasets.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
-import { type ChartPoint, type ReportCursor, ReportReader, type Sort } from './report-reader.js';
+import { type ChartPoint, type ReportCursor, ReportReader, type Sort, type Totals } from './report-reader.js';
 import type { ChartDef, ColumnDef, FilterValues, RawRow, ReportDataset, ReportDef, ReportRun } from './report-types.js';
 
 export type RunInput = z.output<typeof ReportRunRequest>;
@@ -37,6 +38,8 @@ export type PreparedRun = { run: ReportRun; ds: ReportDataset; texts: ReportText
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
 const PAGE_SIZES = [25, 50, 100];
+/** Days that a file reads at once; short enough for a batch of the largest report, long enough for a small team */
+const PART_DAYS = 7;
 const COMMON = ['period', 'nodeId', 'territoryNodeId', 'teamId', 'userId', 'includeInactive'];
 const notFound = () => new AppError('NOT_FOUND', 'Report not found');
 
@@ -356,18 +359,7 @@ export class ReportsService {
       currency: run.c.currency,
       columns: run.columns.map((c) => this.column(c, texts)),
       rows: cells,
-      totals: {
-        cells: {
-          ...Object.fromEntries(
-            run.columns.flatMap((c) => {
-              const v = totals.values[c.key];
-              return v === undefined ? [] : [[c.key, v === null ? null : decimal(c.type, v)] as const];
-            }),
-          ),
-          ...kpis.values,
-        },
-        ...reasonsOf({ ...totals.reasons, ...kpis.reasons }),
-      },
+      totals: this.totalCells(run, totals, kpis),
       tiles,
       chart: chart && chart.shown,
       pagination: { page: input.page, pageSize: input.pageSize, total: totals.count },
@@ -382,16 +374,62 @@ export class ReportsService {
   }
 
   /**
+   * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into parts of some
+   * days, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
+   * whole period is one part, otherwise the file has the order of the report (`reordered`). The parts depend on nothing
+   * but the run, so they are the same after a restart.
+   */
+  file(report: PreparedRun): { report: PreparedRun; parts: Days[]; reordered: boolean } {
+    const { run } = report;
+    const byDay = run.def.defaultSort;
+    if (byDay.key !== 'day' || daysIn(run.days) <= PART_DAYS) return { report, parts: [run.days], reordered: false };
+    const reordered = report.sort.key !== 'day';
+    const sort = reordered ? byDay : report.sort;
+    const parts: Days[] = [];
+    for (let { from } = run.days; from <= run.days.to; from = addDays(from, PART_DAYS)) {
+      const to = addDays(from, PART_DAYS - 1);
+      parts.push({ from, to: to < run.days.to ? to : run.days.to });
+    }
+    return { report: { ...report, sort }, parts: sort.dir === 'DESC' ? parts.reverse() : parts, reordered };
+  }
+
+  /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
+  async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
+    const { run, ds } = report;
+    const totals = await this.reader.totals(tx, run, ds, await this.reader.rows(tx, run, ds, o.q));
+    const kpis = await this.kpiTotals(tx, report, totals.people);
+    return {
+      ...this.totalCells(run, totals, kpis),
+      count: totals.count,
+      hidden: totals.hidden || kpis.hidden,
+      behind: [...new Set([...totals.behind, ...kpis.behind])],
+    };
+  }
+
+  private totalCells(run: ReportRun, totals: Totals, kpis: Pick<Totals, 'values' | 'reasons'>) {
+    const own = run.columns.flatMap((c) => {
+      const v = totals.values[c.key];
+      return v === undefined ? [] : [[c.key, v === null ? null : decimal(c.type, v)] as const];
+    });
+    return {
+      cells: { ...Object.fromEntries(own), ...kpis.values },
+      ...reasonsOf({ ...totals.reasons, ...kpis.reasons }),
+    };
+  }
+
+  /**
    * The next rows of a run in its order, for a file (B7b): the same rows, columns, order and rights as the screen, by
-   * keyset. The caller asks `prepare` again for every batch, so a right that was taken away ends the file.
+   * keyset; `part` = one of the parts of `file`. Only the days that are read get fewer: edition, rights and clock stay
+   * those of the run. The caller asks `prepare` again for every batch, so a right that was taken away ends the file.
    */
   async batch(
     tx: Tx,
     report: PreparedRun,
-    o: { q?: string; after: ReportCursor | null; limit: number },
+    o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
-    const rows = await this.reader.rows(tx, report.run, report.ds, o.q);
-    const page = await this.reader.page(tx, report.run, report.ds, rows, {
+    const run = { ...report.run, days: o.part ?? report.run.days };
+    const rows = await this.reader.rows(tx, run, report.ds, o.q);
+    const page = await this.reader.page(tx, run, report.ds, rows, {
       sort: report.sort,
       limit: o.limit,
       after: o.after,

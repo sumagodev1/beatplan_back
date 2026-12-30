@@ -300,18 +300,27 @@ export class ReportReader {
     };
   }
 
+  /** The totals alone, and who has a row, for a file: the same as in `read`, without a page. */
+  async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals & { people: string[] }> {
+    const people = Prisma.sql`array_agg(DISTINCT r.user_id::text) FILTER (WHERE r."__row") AS "__people"`;
+    const [t] = await tx.$queryRaw<
+      Record<string, unknown>[]
+    >`${this.totalsSql(run, ds, Prisma.sql`(${rows})`, [people])}`;
+    return { ...this.totalsOf(run, ds, t!), people: (t!.__people as string[] | null) ?? [] };
+  }
+
   /** The columns with a total that are added up from the rows. */
   private summed(run: ReportRun, ds: ReportDataset): ColumnDef[] {
     return run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
   }
 
-  private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql): Prisma.Sql {
+  private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql, more: Prisma.Sql[] = []): Prisma.Sql {
     const me = run.c.auth.userId;
     // a day that is no row counts with its reasons only
     const inRow = (x: Prisma.Sql) => (ds.presence ? Prisma.sql`CASE WHEN r."__row" THEN ${x} END` : x);
     const named = (key: string) => (key.startsWith('__') ? extra('r', key) : at('r', key));
     const totals = ds.totals?.(run, (key) => inRow(named(key))) ?? {};
-    const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`];
+    const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`, ...more];
     this.summed(run, ds).forEach((c, i) => {
       const x = inRow(at('r', c.key));
       const as = (p: string) => Prisma.raw(`"${p}${i}"`);
