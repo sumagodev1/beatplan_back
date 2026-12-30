@@ -382,6 +382,7 @@ export class ReportsService {
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
         areas: await this.reader.areas(tx, { filters: ids, days: { from: days.from, to: days.to } }, c.today),
+        by: sort.key,
         ready: await this.reader.structureReady(tx, { filters: ids }),
       },
       ds,

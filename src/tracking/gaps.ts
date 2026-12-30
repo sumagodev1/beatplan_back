@@ -8,6 +8,11 @@ import { gapLimitSql } from './compliance.js';
  * day, no position for longer than `gapLimitSql`, with the interval that was stored for the day. `pairs` gives
  * `user_id, day, sec`; the answer is `user_id, day, t0, t1`. The one rule for the stored gaps (`tracking_gaps`) and for
  * the days that are calculated when they are asked for (P11-C89).
+ *
+ * The bounds of a day are finished columns of `w` (OFFSET 0 keeps it a step of its own): under row level security only a
+ * plain comparison may go into the index of the positions. Written as `recorded_on >= w.day - 1` the day is checked after
+ * reading, and every person's whole month is read for one day (5 000 people: 300 000 pages and 21 s, now under 60 000
+ * and 1 to 3 s).
  */
 export function gapsSql(c: { timezone: string; now: Date }, pairs: Prisma.Sql): Prisma.Sql {
   const start = (d: string) => Prisma.sql`(${Prisma.raw(d)}::timestamp AT TIME ZONE ${c.timezone})`;
@@ -17,15 +22,16 @@ export function gapsSql(c: { timezone: string; now: Date }, pairs: Prisma.Sql): 
         SELECT w.user_id, w.day, w.lim, m.t AS t1, lag(m.t) OVER (PARTITION BY w.user_id, w.day ORDER BY m.t) AS t0
           FROM (SELECT p.user_id, p.day, a.check_in_at AS s,
                        LEAST(COALESCE(a.check_out_at, ${c.now}::timestamptz), ${start('(p.day + 1)')}) AS e,
-                       ${gapLimitSql(Prisma.sql`p.sec`)} AS lim
+                       ${gapLimitSql(Prisma.sql`p.sec`)} AS lim,
+                       p.day - 1 AS d0, p.day + 1 AS d1, GREATEST(a.check_in_at, ${start('p.day')}) AS s0
                   FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
-                   AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL) w
+                   AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL OFFSET 0) w
          CROSS JOIN LATERAL (
            SELECT w.s AS t UNION ALL SELECT w.e
            UNION ALL
            SELECT ls.recorded_at FROM location_samples ls
-            WHERE ls.user_id = w.user_id AND ls.recorded_on BETWEEN w.day - 1 AND w.day + 1
-              AND ls.recorded_at BETWEEN GREATEST(w.s, ${start('w.day')}) AND w.e) m
+            WHERE ls.user_id = w.user_id AND ls.recorded_on BETWEEN w.d0 AND w.d1
+              AND ls.recorded_at BETWEEN w.s0 AND w.e) m
          WHERE w.e > w.s) g
      WHERE g.t1 - g.t0 > g.lim * interval '1 second'`;
 }

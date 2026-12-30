@@ -37,6 +37,27 @@ function fixes(run: ReportRun, tx: Tx, rows: readonly RawRow[]): Promise<Fix[]> 
 }
 
 /**
+ * Customers `c` in the square of `near` meters around each position. The sides are finished columns (OFFSET 0): under row
+ * level security only so they go into the index, else every position is compared with every customer (see gapsSql).
+ */
+export const nearSql = (
+  list: readonly { lat: number; lng: number }[],
+  near: number,
+  visible: Prisma.Sql,
+): Prisma.Sql => {
+  const side = Prisma.sql`${near / 110_000}::float8`;
+  return Prisma.sql`
+      SELECT x.i::int, c.name, c.lat, c.lng
+        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
+       CROSS JOIN LATERAL (SELECT x.lat - ${side} AS south, x.lat + ${side} AS north,
+                                  x.lng - ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS west,
+                                  x.lng + ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS east OFFSET 0) o
+        JOIN customers c ON c.deleted_at IS NULL AND c.lat BETWEEN o.south AND o.north AND c.lng BETWEEN o.west AND o.east
+       WHERE ${visible}
+       ORDER BY x.i, c.name, c.id`;
+};
+
+/**
  * Names of the places: the nearest customer within `nearMeters` that the caller may open, else the smallest territory
  * around the position that they may open, else nothing. Coordinates never leave this function (§4.1).
  */
@@ -48,15 +69,9 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   const { permissions, modules } = run.c.viewer;
   if (list.length && near > 0 && modules.has('customers') && permissions.has(PERM.customerView)) {
     const v = access.figures.scope.visible(run.c.auth, [PERM.customerView], 'all');
-    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>`
-      SELECT x.i::int, c.name, c.lat, c.lng
-        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
-        JOIN customers c ON c.deleted_at IS NULL
-         AND c.lat BETWEEN x.lat - ${near / 110_000}::float8 AND x.lat + ${near / 110_000}::float8
-         AND c.lng BETWEEN x.lng - ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-                       AND x.lng + ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-       WHERE ${access.figures.scope.customerSql(v, 'c')}
-       ORDER BY x.i, c.name, c.id`;
+    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>(
+      nearSql(list, near, access.figures.scope.customerSql(v, 'c')),
+    );
     const best = new Map<number, number>();
     for (const c of found) {
       const f = list[c.i - 1]!;
