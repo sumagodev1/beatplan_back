@@ -282,6 +282,19 @@ describe('a photo without its position (§4.2d)', () => {
       expect(readJpegExif(b)).toMatchObject({ lat: null, lng: null });
       // the end missing before any picture data: not a picture that can be read for sure
       expect(stripPositions(noEnd.subarray(0, 200)).kind).toBe('UNREADABLE');
+      // without its end marker and something appended (a video, another picture): cut or refused, never sent on whole
+      for (const tail of [video(), real('thumb.jpg')]) {
+        const r = stripPositions(Buffer.concat([noEnd, tail]));
+        expect(r.kind).toBe('UNREADABLE');
+      }
+    });
+
+    it('XMP with a comment or a CDATA section is not read (an apostrophe in a comment would hide what follows)', () => {
+      for (const inner of [
+        `<x:xmpmeta><!-- it's here --><rdf:Description exif:GPSLatitude="18,7N"/></x:xmpmeta>`,
+        `<x:xmpmeta><rdf:Description><dc:note><![CDATA[it's <b>]]></dc:note><exif:GPSLatitude>18,7N</exif:GPSLatitude></rdf:Description></x:xmpmeta>`,
+      ])
+        expect(stripPositions(jpegWithXmp(inner)).kind).toBe('UNREADABLE');
     });
 
     it('PNG: every changed chunk gets its check sum again (eXIf and iTXt); data behind IEND is cut off', () => {

@@ -1166,7 +1166,8 @@ export class ApprovalsService implements OnModuleInit {
       // §4.2d: places in the record of somebody the caller may not follow are left out (null), also for an approver
       const owner = r.ownerUserId ?? r.requesterUserId;
       const followed = !this.positions || (await this.positions.view(tx, auth, [owner])).exact(owner);
-      const shownRecordData = followed ? shownData : hidePositions(shownData).value;
+      const cutRecord = followed ? { value: shownData, hidden: false } : hidePositions(shownData);
+      const shownRecordData = cutRecord.value;
       const ev =
         dataSource === 'HIDDEN'
           ? null
@@ -1204,6 +1205,7 @@ export class ApprovalsService implements OnModuleInit {
           title: dataSource === 'LIVE' ? (record?.title ?? r.title) : (snap?.title ?? r.title),
           dataSource,
           data: shownRecordData,
+          ...(cutRecord.hidden ? { positionsHidden: true as const } : {}),
           stateKey: record?.stateKey ?? null,
           version: record?.version ?? 0,
           formKey: r.entityKey,

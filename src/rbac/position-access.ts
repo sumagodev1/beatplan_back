@@ -93,10 +93,6 @@ export class PositionAccess {
   }
 
   /**
-   * The view of one request over `people`: one query for all of them. Exact for the caller, and for whoever the caller
-   * has in scope with `gps.timeline.view` (scope of today; without the key only the caller).
-   */
-  /**
    * The location access log (§5.4): one row for each person whose exact place an answer showed to somebody else (the
    * caller's own places are never logged).
    */
@@ -108,23 +104,26 @@ export class PositionAccess {
     range: { from?: IsoDay; to?: IsoDay } = {},
   ) {
     const c = RequestContext.get();
-    for (const subject of new Set(people)) {
-      if (subject === auth.userId) continue;
-      await tx.locationAccessAudit.create({
-        data: {
-          tenantId: auth.tenantId,
-          actorUserId: auth.userId,
-          subjectUserId: subject,
-          kind,
-          rangeFrom: range.from ? dayToDate(range.from) : null,
-          rangeTo: range.to ? dayToDate(range.to) : null,
-          ip: c?.ip ?? null,
-          channel: c?.channel ?? null,
-        },
-      });
-    }
+    const subjects = [...new Set(people)].filter((p) => p !== auth.userId);
+    if (!subjects.length) return;
+    await tx.locationAccessAudit.createMany({
+      data: subjects.map((subject) => ({
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        subjectUserId: subject,
+        kind,
+        rangeFrom: range.from ? dayToDate(range.from) : null,
+        rangeTo: range.to ? dayToDate(range.to) : null,
+        ip: c?.ip ?? null,
+        channel: c?.channel ?? null,
+      })),
+    });
   }
 
+  /**
+   * The view of one request over `people`: one query for all of them. Exact for the caller, and for whoever the caller
+   * has in scope with `gps.timeline.view` (scope of today; without the key only the caller).
+   */
   async view(tx: Tx, auth: AuthContext, people: Iterable<string | null | undefined>): Promise<PositionView> {
     if (!(await this.on(auth.tenantId))) return ALL_EXACT;
     const limitM = await this.limitOf(tx, auth.tenantId);
@@ -197,25 +196,58 @@ const POSITION_NAME =
 export const isPositionName = (k: string): boolean => POSITION_NAME.test(k);
 
 /**
- * Any position in a stored document (event data, form values, custom fields, a hand-over payload): numbers under a
- * position name become null, at any depth and in lists. `hidden`: at least one was there.
+ * Keys a place value may carry besides its position (a `geo` field of a form: lat, lng, accuracy, capturedAt). An object
+ * with a position and only such keys is a place field: it is hidden whole (null), so that no client ever reads a place
+ * with empty coordinates (phones up to build 9 call a number function on a place field that is not null).
+ */
+const PLACE_EXTRA = new Set([
+  'capturedAt',
+  'captured_at',
+  'at',
+  'time',
+  'timestamp',
+  'source',
+  'provider',
+  'mock',
+  'isMock',
+]);
+const LAT_KEY = /^(lat|latitude)$/i;
+const LNG_KEY = /^(lng|lon|long|longitude)$/i;
+const isPlaceField = (o: Record<string, unknown>): boolean => {
+  const keys = Object.keys(o);
+  return (
+    keys.some((k) => LAT_KEY.test(k) && typeof o[k] === 'number') &&
+    keys.some((k) => LNG_KEY.test(k) && typeof o[k] === 'number') &&
+    keys.every((k) => isPositionName(k) || LNG_KEY.test(k) || PLACE_EXTRA.has(k))
+  );
+};
+
+/**
+ * Any position in a stored document (event data, form values, custom fields, a hand-over payload), at any depth and in
+ * lists: a place field (`isPlaceField`) becomes null as a whole; a single number under a position name inside another
+ * object (`lat` of a step's evidence, `checkInLat` of a record) becomes null. `hidden`: at least one was there.
  */
 export function hidePositions<T>(v: T): { value: T; hidden: boolean } {
   let hidden = false;
-  const walk = (x: unknown): unknown => {
-    if (Array.isArray(x)) return x.map(walk);
+  const walk = (x: unknown, root: boolean): unknown => {
+    if (Array.isArray(x)) return x.map((y) => walk(y, false));
     if (!x || typeof x !== 'object' || x instanceof Date) return x;
+    const o = x as Record<string, unknown>;
+    if (!root && isPlaceField(o)) {
+      hidden = true;
+      return null;
+    }
     return Object.fromEntries(
-      Object.entries(x).map(([k, y]) => {
+      Object.entries(o).map(([k, y]) => {
         if (isPositionName(k) && typeof y === 'number') {
           hidden = true;
           return [k, null];
         }
-        return [k, walk(y)];
+        return [k, walk(y, false)];
       }),
     );
   };
-  const value = walk(v) as T;
+  const value = walk(v, true) as T;
   return { value, hidden };
 }
 

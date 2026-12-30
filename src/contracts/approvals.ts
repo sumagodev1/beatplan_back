@@ -356,6 +356,8 @@ export const ApprovalRequestDetail = ApprovalInboxItem.extend({
     /** = form.key / form.version (the entity's schema at the record's version) */
     formKey: z.string(),
     formVersion: z.number().int(),
+    /** §4.2d: a place of somebody the caller may not follow was left out (null); sent only when true */
+    positionsHidden: z.literal(true).optional(),
   }),
   /** Schema to render `record.data`: the entity's form at the record's version */
   form: z.object({ key: z.string(), version: z.number().int(), schema: z.unknown() }),

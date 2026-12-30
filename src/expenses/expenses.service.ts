@@ -1224,12 +1224,17 @@ export class ExpensesService implements OnModuleInit {
             others.map((c) => c.userId),
           )
         : null;
-    return list.map((c, i) => {
+    const exactOthers = new Set<string>();
+    const out = list.map((c, i) => {
       const own = !caller || c.userId === caller.userId;
       const view = this.claimView(c, i, rows, items, files, caller, own, pending, wf);
-      if (own || !pos || pos.exact(c.userId)) return view;
+      if (own || !pos) return view;
       const cut = hidePositions({ customData: view.customData, items: view.items.map((x) => x.customData) });
       if (!cut.hidden) return view;
+      if (pos.exact(c.userId)) {
+        exactOthers.add(c.userId);
+        return view;
+      }
       return {
         ...view,
         customData: cut.value.customData,
@@ -1237,6 +1242,15 @@ export class ExpensesService implements OnModuleInit {
         positionsHidden: true as const,
       };
     });
+    // exact places of other people shown: the location access log, like form answers (P11-B179)
+    if (caller && exactOthers.size && this.positions)
+      await this.positions.logShown(
+        tx,
+        { tenantId: list[0]!.tenantId, userId: caller.userId } as AuthContext,
+        'FORM_ANSWER',
+        exactOthers,
+      );
+    return out;
   }
 
   private claimView(

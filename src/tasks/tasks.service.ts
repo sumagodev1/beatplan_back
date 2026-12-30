@@ -596,16 +596,27 @@ export class TasksService implements OnModuleInit {
     );
     const comments = history.filter((h) => h.kind === 'COMMENT').map((h) => h.id);
     const clientIds = await this.clientRequests.idsOf(tx, 'TASK_COMMENT', comments);
-    // §4.2d (P11-B179): a place somebody filled in is that person's; the custom fields have no author per value, so
-    // they are the assignee's (the owner of the task); the evidence of a step is its actor's
+    // §4.2d (P11-B179): a place somebody filled in is that person's. The custom fields are filled in by the creator of
+    // the task (assignedBy; the assignee keeps the exact target it is given); the evidence of a step is its actor's
     const pos = this.positions
-      ? await this.positions.view(tx, auth, [t.assigneeUserId, ...history.map((h) => h.actorUserId)])
+      ? await this.positions.view(tx, auth, [
+          t.assigneeUserId,
+          t.assignedByUserId,
+          ...history.map((h) => h.actorUserId),
+        ])
       : null;
     let positionsHidden = false;
+    const exactOthers = new Set<string>();
     const shown = <T>(v: T, who: string | null): T => {
-      if (!pos || pos.exact(who ?? t.assigneeUserId)) return v;
+      const person = who ?? t.assigneeUserId;
+      if (!pos) return v;
       const r = hidePositions(v);
-      positionsHidden ||= r.hidden;
+      if (!r.hidden) return v;
+      if (pos.exact(person)) {
+        if (person !== auth.userId) exactOthers.add(person);
+        return v;
+      }
+      positionsHidden = true;
       return r.value;
     };
     const actions = wf.definition.transitions
@@ -618,7 +629,7 @@ export class TasksService implements OnModuleInit {
         reasonRequired: !!tr.reasonRequired,
         evidence: (tr.evidence as Record<string, unknown> | undefined) ?? null,
       }));
-    return {
+    const detail = {
       ...row!,
       description: t.description,
       actions,
@@ -641,9 +652,15 @@ export class TasksService implements OnModuleInit {
       })),
       attachments: [...shared, ...attachments],
       evidenceRule: evidenceRuleOf(cat),
-      customData: shown(obj(t.customData), t.assigneeUserId),
+      customData:
+        t.assigneeUserId === auth.userId
+          ? obj(t.customData)
+          : shown(obj(t.customData), t.assignedByUserId ?? t.assigneeUserId),
       ...(positionsHidden ? { positionsHidden: true as const } : {}),
     };
+    // exact places of other people shown: the location access log, like form answers (P11-B179)
+    if (exactOthers.size && this.positions) await this.positions.logShown(tx, auth, 'FORM_ANSWER', exactOthers);
+    return detail;
   }
 
   /** May the caller run this transition on the task (executor = assignee; others = scope, never on own task)? */

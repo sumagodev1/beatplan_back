@@ -37,6 +37,20 @@ const ist = (day: string, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
 const LAT = 18.123457;
 const LNG = 74.654321;
 const WRITTEN = [String(LAT), String(LNG), '18.12345', '74.65432'];
+/**
+ * A place field that was hidden is null as a whole, never an object with empty coordinates: released phones (up to build 9)
+ * call a number function on a place that is not null (review of B6d). Walks the whole JSON, repeated groups included.
+ */
+const PLACE_KEYS = /^(lat|lng|lon|long|latitude|longitude|accuracy|accuracyM|capturedAt)$/;
+function noEmptyPlace(x: unknown, path = '$'): void {
+  if (Array.isArray(x)) return x.forEach((y, i) => noEmptyPlace(y, `${path}[${i}]`));
+  if (!x || typeof x !== 'object') return;
+  const o = x as Record<string, unknown>;
+  const keys = Object.keys(o);
+  const empty = keys.some((k) => /^(lat|lng|latitude|longitude)$/.test(k) && o[k] === null);
+  expect(empty && keys.every((k) => PLACE_KEYS.test(k)), `an empty place at ${path}`).toBe(false);
+  for (const k of keys) noEmptyPlace(o[k], `${path}.${k}`);
+}
 
 /**
  * §4.2d (P11-C72/C73, B6d): the places of other people as the caller may see them. Exact for the caller's own records
@@ -1111,7 +1125,7 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
         formVersion: 1,
         entityKey: 'visit',
         recordId: visits.D640!,
-        data: { place: { lat: LAT, lng: LNG, accuracy: 5 }, shelf: 'low' },
+        data: { place: { lat: LAT, lng: LNG, accuracy: 5 }, shelf: 'low', rows: [{ at: { lat: LAT, lng: LNG } }] },
         submittedBy: org.p.Pos!,
         operationId: randomUUID(),
       },
@@ -1133,12 +1147,18 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     type Sub = { id: string; data: Record<string, unknown>; positionsHidden?: true };
     const one = await get(who.lead!, `/forms/submissions/${sub.id}`).expect(200);
     noPlace(one.body);
-    expect(one.body.data).toMatchObject({ positionsHidden: true, data: { shelf: 'low' } });
+    expect(one.body.data).toMatchObject({
+      positionsHidden: true,
+      data: { place: null, shelf: 'low', rows: [{ at: null }] },
+    });
+    noEmptyPlace(one.body);
     const all = await get(who.lead!, `/forms/${form.key}/submissions`).expect(200);
     noPlace(all.body);
+    noEmptyPlace(all.body);
     expect((all.body.data as Sub[]).find((x) => x.id === sub.id)!.positionsHidden).toBe(true);
     const page = await get(who.lead!, `/admin/visits/${visits.D640}`).expect(200);
     noPlace(page.body);
+    noEmptyPlace((page.body.data as { form: unknown }).form);
     // with the key: exact
     const exact = await ok<Sub>(who.mgr!, `/forms/submissions/${sub.id}`);
     expect(exact.data).toMatchObject({ place: { lat: LAT, lng: LNG } });
@@ -1391,12 +1411,13 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       } as never,
     });
     const who: Record<string, WebSession> = {};
+    const vid: Record<string, string> = {};
     const keys = ['task.record.view', 'exp.claim.view', 'exp.claim.approve', 'exp.claim.export'];
     for (const [k, mobile, extra] of [
       ['lead', '9000008396', []],
       ['mgr', '9000008397', ['gps.timeline.view']],
     ] as const) {
-      await addFixViewer(h, f, {
+      vid[k] = await addFixViewer(h, f, {
         name: `Owned ${k}`,
         mobile,
         places: [],
@@ -1421,11 +1442,43 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     noPlace(t.body);
     const td = t.body.data as Task;
     expect(td.positionsHidden).toBe(true);
-    expect(td.customData).toEqual({ site: { lat: null, lng: null, accuracy: null }, shelf: 'low' });
+    expect(td.customData).toEqual({ site: null, shelf: 'low' });
+    noEmptyPlace(t.body);
     expect(td.history[0]!.evidence).toMatchObject({ lat: null, lng: null });
+    const logs = (actor: string) =>
+      o.locationAccessAudit.count({ where: { tenantId, actorUserId: actor, kind: 'FORM_ANSWER' } });
+    const mgrLogs = await logs(vid.mgr!);
     const tm = await ok<Task>(who.mgr!, `/admin/tasks/${taskId}`);
     expect(tm.customData.site).toEqual(place);
     expect(tm.positionsHidden).toBeUndefined();
+    // exact places of other people: one row of the location log for each, as for form answers (P11-B179): the
+    // creator's custom fields and Pos's step evidence
+    expect(await logs(vid.mgr!)).toBe(mgrLogs + 2);
+    // the custom fields are the creator's (review of B6d): the creator sees them exact without the key, unlogged
+    await o.task.update({ where: { id: taskId }, data: { assignedByUserId: vid.lead! } });
+    const byLead = await ok<Task>(who.lead!, `/admin/tasks/${taskId}`);
+    expect(byLead.customData.site).toEqual(place);
+    expect(await logs(vid.lead!)).toBe(0);
+    // reassigned: whoever follows only the assignee (Pos's own team) doesn't see a place another person entered
+    const node = await o.nodeUserAssignment.findFirstOrThrow({
+      where: { tenantId, userId: org.p.Pos!, treeKey: 'ORG_REPORTING' },
+    });
+    await addFixViewer(h, f, {
+      name: 'Owned team',
+      mobile: '9000008390',
+      places: [['ORG_REPORTING', node.nodeId]],
+      grants: [{ scope: 'REPORTING_SUBTREE', keys: [...KEYS, 'gps.timeline.view', ...keys] }],
+    });
+    const team = await webLogin(h, f.T.code, '9000008390', DEMO_PASSWORD);
+    await o.task.update({ where: { id: taskId }, data: { assignedByUserId: org.p.Joint! } });
+    const byJoint = await get(team, `/admin/tasks/${taskId}`);
+    expect(byJoint.status, JSON.stringify(byJoint.body)).toBe(200);
+    expect((byJoint.body.data as Task).customData).toEqual({ site: null, shelf: 'low' });
+    expect((byJoint.body.data as Task).positionsHidden).toBe(true);
+    noEmptyPlace(byJoint.body);
+    // and the step evidence of Pos stays exact for Pos's team
+    expect((byJoint.body.data as Task).history[0]!.evidence).toMatchObject({ lat: LAT, lng: LNG });
+    await o.task.update({ where: { id: taskId }, data: { assignedByUserId: ids.mgr! } });
     // the list of tasks carries no custom data
     noPlace((await get(who.lead!, '/admin/tasks?pageSize=100').expect(200)).body);
     // claims: list and detail, the distance of the item stays (it is no place)
@@ -1436,11 +1489,15 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     noPlace(c.body);
     const cd = c.body.data as Claim;
     expect(cd.positionsHidden).toBe(true);
-    expect(cd.customData.from).toEqual({ lat: null, lng: null, accuracy: null });
-    expect(cd.items[0]!.customData.to).toEqual({ lat: null, lng: null, accuracy: null });
+    expect(cd.customData.from).toBeNull();
+    expect(cd.items[0]!.customData.to).toBeNull();
+    noEmptyPlace(c.body);
+    noEmptyPlace(list.body);
     expect(cd.items[0]!.distanceKm).toBe(12);
+    const before = await logs(vid.mgr!);
     const cm = await ok<Claim>(who.mgr!, `/admin/expense-claims/${claimId}`);
     expect(cm.customData.from).toEqual(place);
+    expect(await logs(vid.mgr!)).toBe(before + 1);
     // the export of claims never had custom data: still no place in it
     const ex = await h
       .http()
@@ -1567,7 +1624,8 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
         positionsHidden?: true;
       };
       expect(d.checkInLat).not.toBeNull(); // Pos is followed
-      expect(d.form!.values).toEqual({ place: { lat: null, lng: null } });
+      expect(d.form!.values).toEqual({ place: null });
+      noEmptyPlace(d.form);
       expect(d.positionsHidden).toBe(true);
       // the form routes: exact for who follows Joint, with one row of the location log
       const mgr = await webLogin(h, org.f.T.code, '9000008399', DEMO_PASSWORD);
@@ -1586,5 +1644,88 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     } finally {
       await o.visit.update({ where: { id: visits.D640! }, data: { formSubmissionId: null } });
     }
+  });
+  it('an approval of a record with a place: the approver who may not follow the person sees null and positionsHidden', async () => {
+    const o = h.owner;
+    const { tenantId, f } = org;
+    const rule = await o.approvalRuleVersion.findFirstOrThrow({ where: { tenantId }, orderBy: { version: 'desc' } });
+    const place = { lat: LAT, lng: LNG, accuracy: 5 };
+    const req = await o.approvalRequest.create({
+      data: {
+        tenantId,
+        ruleKey: rule.ruleKey,
+        ruleVersion: rule.version,
+        entityKey: 'expense_claim',
+        recordId: randomUUID(),
+        recordVersion: 1,
+        action: 'submit',
+        requesterUserId: org.p.Pos!,
+        ownerUserId: org.p.Pos!,
+        stepCount: 1,
+        status: 'APPROVED',
+        recordSnapshot: {
+          title: 'Claim',
+          entityVersion: 1,
+          // a place field, one in a repeated group, and a single number field
+          data: {
+            from: place,
+            stops: [
+              { at: place, note: 'shop' },
+              { at: null, note: 'none' },
+            ],
+            amount: 120,
+            stopLat: LAT,
+          },
+        },
+      } as never,
+    });
+    const step = await o.approvalStep.create({
+      data: { tenantId, requestId: req.id, stepIndex: 0, mode: 'ANY', status: 'APPROVED' } as never,
+    });
+    const viewers: [string, string, string[]][] = [
+      ['lead', '9000008392', []],
+      ['mgr', '9000008393', ['gps.timeline.view']],
+    ];
+    const who: Record<string, WebSession> = {};
+    for (const [k, mobile, extra] of viewers) {
+      const id = await addFixViewer(h, f, {
+        name: `Approver ${k}`,
+        mobile,
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...KEYS, 'approval.inbox.view', ...extra] }],
+      });
+      await o.approvalStepApprover.create({
+        data: {
+          tenantId,
+          requestId: req.id,
+          stepId: step.id,
+          userId: id,
+          via: 'ROUTE',
+          reason: 'test',
+          status: 'APPROVED',
+        } as never,
+      });
+      who[k] = await webLogin(h, f.T.code, mobile, DEMO_PASSWORD);
+    }
+    type Rec = { record: { dataSource: string; data: Record<string, unknown>; positionsHidden?: true } };
+    const lead = await get(who.lead!, `/approvals/requests/${req.id}`);
+    expect(lead.status, JSON.stringify(lead.body)).toBe(200);
+    noPlace(lead.body);
+    noEmptyPlace(lead.body);
+    const r = (lead.body.data as Rec).record;
+    expect(r.dataSource).toBe('SNAPSHOT');
+    expect(r.data).toEqual({
+      from: null,
+      stops: [
+        { at: null, note: 'shop' },
+        { at: null, note: 'none' },
+      ],
+      amount: 120,
+      stopLat: null,
+    });
+    expect(r.positionsHidden).toBe(true);
+    const mgr = await ok<Rec>(who.mgr!, `/approvals/requests/${req.id}`);
+    expect(mgr.record.data.from).toEqual(place);
+    expect(mgr.record.positionsHidden).toBeUndefined();
   });
 });
