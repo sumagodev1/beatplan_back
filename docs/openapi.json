@@ -36524,7 +36524,8 @@
                 "DISTANCE_VIEW",
                 "DAY_DETAIL",
                 "EXPORT",
-                "VISIT_DETAIL"
+                "VISIT_DETAIL",
+                "FORM_ANSWER"
               ]
             }
           },
@@ -53962,7 +53963,8 @@
               "DISTANCE_VIEW",
               "DAY_DETAIL",
               "EXPORT",
-              "VISIT_DETAIL"
+              "VISIT_DETAIL",
+              "FORM_ANSWER"
             ]
           },
           "rangeFrom": {

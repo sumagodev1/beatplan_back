@@ -348,8 +348,18 @@ export class VisitsAdminService {
       // §4.2d: the person of the visit, and the people whose photos are on it
       // an event is of the person who made it (a joint participant's JOINED / LEFT), else of the visit's person
       const personOf = (e: { actorUserId: string | null }) => e.actorUserId ?? visit.userId;
+      // the form of the visit is of the person who filled it in (review of B6d)
+      const formBy = visit.formSubmissionId
+        ? ((
+            await tx.formSubmission.findUnique({
+              where: { id: visit.formSubmissionId },
+              select: { submittedBy: true },
+            })
+          )?.submittedBy ?? visit.userId)
+        : visit.userId;
       const pos = await this.positions.view(tx, auth, [
         visit.userId,
+        formBy,
         ...events.map(personOf),
         ...files.map((f) => f.ownerUserId),
       ]);
@@ -451,7 +461,8 @@ export class VisitsAdminService {
           hidden: cut && [e.lat, e.lng, e.accuracyM].some((x) => x !== null),
         };
       });
-      const formValues = form ? hide(form.values) : null;
+      const formCut = !pos.exact(formBy);
+      const formValues = form ? (formCut ? hidePositions(form.values) : { value: form.values, hidden: false }) : null;
       const custom = hide(obj(visit.customData));
       const hiddenAny =
         (limited && own.some((x) => x !== null)) ||
@@ -464,6 +475,7 @@ export class VisitsAdminService {
       const shown = new Set<string>();
       if (!limited && own.some((x) => x !== null)) shown.add(visit.userId);
       for (const x of shownEvents) if (!x.cut && (x.e.lat !== null || x.e.lng !== null)) shown.add(personOf(x.e));
+      if (form && !formCut && hidePositions(form.values).hidden) shown.add(formBy);
       for (const [i, x] of evidence.entries())
         if (!x.hidden && x.meta.exif?.lat != null) shown.add(files[i]!.ownerUserId ?? visit.userId);
       for (const person of shown)

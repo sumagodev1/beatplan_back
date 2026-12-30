@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { dayToDate, type IsoDay } from '../common/dates.js';
+import type { LOCATION_ACCESS_KINDS } from '../contracts/tracking.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { PolicyService } from '../policy/policy.service.js';
@@ -93,6 +96,35 @@ export class PositionAccess {
    * The view of one request over `people`: one query for all of them. Exact for the caller, and for whoever the caller
    * has in scope with `gps.timeline.view` (scope of today; without the key only the caller).
    */
+  /**
+   * The location access log (§5.4): one row for each person whose exact place an answer showed to somebody else (the
+   * caller's own places are never logged).
+   */
+  async logShown(
+    tx: Tx,
+    auth: AuthContext,
+    kind: (typeof LOCATION_ACCESS_KINDS)[number],
+    people: Iterable<string>,
+    range: { from?: IsoDay; to?: IsoDay } = {},
+  ) {
+    const c = RequestContext.get();
+    for (const subject of new Set(people)) {
+      if (subject === auth.userId) continue;
+      await tx.locationAccessAudit.create({
+        data: {
+          tenantId: auth.tenantId,
+          actorUserId: auth.userId,
+          subjectUserId: subject,
+          kind,
+          rangeFrom: range.from ? dayToDate(range.from) : null,
+          rangeTo: range.to ? dayToDate(range.to) : null,
+          ip: c?.ip ?? null,
+          channel: c?.channel ?? null,
+        },
+      });
+    }
+  }
+
   async view(tx: Tx, auth: AuthContext, people: Iterable<string | null | undefined>): Promise<PositionView> {
     if (!(await this.on(auth.tenantId))) return ALL_EXACT;
     const limitM = await this.limitOf(tx, auth.tenantId);

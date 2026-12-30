@@ -31,6 +31,8 @@ export const LOCATION_ACCESS_KINDS = [
   'DAY_DETAIL',
   'EXPORT',
   'VISIT_DETAIL',
+  // §4.2d (review of B6d): the exact places in form answers of somebody else (form routes)
+  'FORM_ANSWER',
 ] as const;
 const Page = {
   page: z.coerce.number().int().min(1).default(1),

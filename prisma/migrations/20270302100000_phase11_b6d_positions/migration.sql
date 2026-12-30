@@ -38,3 +38,8 @@ UPDATE "report_definitions" d
                                      ORDER BY i)
                       FROM jsonb_array_elements(d."columns") WITH ORDINALITY x(e, i))
  WHERE d."code" = 'RPT-12' AND d."columns" @> '[{"key":"distance_m"}]'::jsonb;
+
+-- 5. Exact places in form answers of somebody else shown by the form routes are logged (review of B6d).
+ALTER TABLE "location_access_audit" DROP CONSTRAINT "location_access_audit_kind_check";
+ALTER TABLE "location_access_audit" ADD CONSTRAINT "location_access_audit_kind_check"
+  CHECK ("kind" IN ('LIVE_VIEW', 'TIMELINE_VIEW', 'DISTANCE_VIEW', 'DAY_DETAIL', 'EXPORT', 'VISIT_DETAIL', 'FORM_ANSWER'));
