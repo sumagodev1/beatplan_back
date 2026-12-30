@@ -182,7 +182,11 @@ export class DashboardAdminService {
     before: readonly WidgetRow[],
   ): Promise<{ id?: string; card: Saved }[]> {
     const have = new Map(before.map((w) => [w.id, w]));
-    const known = new Set((await this.kpis.load(tx)).map((k) => k.code));
+    const kpis = await this.kpis.load(tx);
+    const known = new Set(kpis.map((k) => k.code));
+    const aboutTargets = new Set(
+      kpis.filter((k) => k.versions.some((v) => v.formula?.kind === 'TARGET')).map((k) => k.code),
+    );
     const types = await masterValues(tx, 'target_type');
     const { byKey } = await this.permissions.loadTx(tx);
     const seen = new Set<string>();
@@ -204,11 +208,16 @@ export class DashboardAdminService {
       const r = CONFIG[w.widget].safeParse(w.config);
       const config = (r.success ? r.data : {}) as Record<string, unknown>;
       if (!r.success) for (const { path } of zodIssues(r.error)) say(path ? `config.${path}` : 'config', 'INVALID');
-      (config.codes as string[] | undefined)?.forEach((code, n) => {
-        if (!known.has(code)) say(`config.codes.${n}`, 'UNKNOWN_KPI', { code });
-      });
-      if (typeof config.code === 'string' && !known.has(config.code))
-        say('config.code', 'UNKNOWN_KPI', { code: config.code });
+      const old = (w.id && have.get(w.id)?.config) || {};
+      const had = new Set([...((old.codes as string[] | undefined) ?? []), old.code]);
+      const check = (code: string, path: string) => {
+        if (!known.has(code)) say(path, 'UNKNOWN_KPI', { code });
+        // a card that has the figure already may keep it: the other cards of the dashboard can still be saved
+        else if (!types.size && aboutTargets.has(code) && !had.has(code))
+          say(path, 'NOT_ALLOWED', { code, reason: 'NO_TARGET_TYPE' });
+      };
+      (config.codes as string[] | undefined)?.forEach((code, n) => check(code, `config.codes.${n}`));
+      if (typeof config.code === 'string') check(config.code, 'config.code');
       for (const key of ['targetType', 'type'] as const)
         if (typeof config[key] === 'string' && !types.has(config[key]))
           say(`config.${key}`, 'NOT_IN_LIST', { list: 'target_type' });

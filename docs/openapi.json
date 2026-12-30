@@ -83239,6 +83239,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83283,6 +83299,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83324,6 +83356,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83367,6 +83415,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83409,6 +83473,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83450,6 +83530,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83494,6 +83590,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83537,6 +83649,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83578,6 +83706,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83621,6 +83765,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83662,6 +83822,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83705,6 +83881,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83747,6 +83939,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83788,6 +83996,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83832,6 +84056,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83873,6 +84113,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -83916,6 +84172,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -83957,6 +84229,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",
@@ -84000,6 +84288,22 @@
                   ]
                 }
               },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84041,6 +84345,22 @@
                     "customerId"
                   ]
                 }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
               },
               "widget": {
                 "type": "string",

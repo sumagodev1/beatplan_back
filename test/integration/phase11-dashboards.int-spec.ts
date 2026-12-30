@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
 import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
+import { D, figureOrg, type FigureOrg, type Figures, type Parts, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS, grantFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
@@ -440,6 +440,50 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(of('productive_visit_pct').trend!.length).toBeGreaterThan(10);
       const body = { codes: ['coverage_pct'], period, bucket: 'MONTH' };
       expect((await o.ask(s.head as WebSession, 'values', body)).status).toBe(400);
+    });
+
+    it('figures about targets on every card that can have them: about the first type, and calm without any type', async () => {
+      const codes = ['target_achievement_pct', 'gap'];
+      const cards = [
+        ['my_kpis', 'EMPLOYEE', 'worker', { codes }],
+        ['ranking', 'BUSINESS_HEAD', 'head', { code: codes[0], minBase: 0 }],
+        ['node_comparison', 'BUSINESS_HEAD', 'head', { codes, tree: 'ORG_REPORTING' }],
+        ['kpi_row', 'BUSINESS_HEAD', 'head', { codes, targetType: null }],
+      ] as const;
+      const types = await h.owner.masterValue.findMany({
+        where: { tenantId: o.tenantId, list: { key: 'target_type' }, deletedAt: null, active: true },
+        orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+      });
+      const first = types[0]!;
+      const where = { id: { in: types.map((x) => x.id) } };
+      const without = async <T>(run: () => Promise<T>) => {
+        await h.owner.masterValue.updateMany({ where, data: { active: false } });
+        try {
+          return await run();
+        } finally {
+          await h.owner.masterValue.updateMany({ where, data: { active: true } });
+        }
+      };
+      type Answer = Partial<Parts & Figures> & { rows?: unknown[] };
+      const shown = (d: Answer) => (d.items ?? d.totals!).map((x) => x.code);
+      for (const [widget, key, who, config] of cards) {
+        const w = await stored(key, widget);
+        const before = (await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: w.id } })).config as object;
+        await with_(w.id, { config: { ...before, ...config, period: null } }, async () => {
+          for (const preset of ['THIS_WEEK', 'THIS_MONTH', 'TODAY']) {
+            const r = await data<Answer>(who, w.id, { period: { preset } });
+            expect(shown(r.data), `${widget} ${preset}`).toContain(codes[0]);
+            expect(r).toMatchObject({ targetType: { code: first.code, label: (first.labels as { en: string }).en } });
+          }
+          const r = await without(() => data<Answer>(who, w.id, { period: { preset: 'THIS_WEEK' } }));
+          expect(r, widget).toMatchObject({ targetType: null });
+          expect(shown(r.data), widget).toEqual([]);
+          if (widget === 'ranking') expect(r.data.rows).toEqual([]);
+        });
+      }
+      // a card without such a figure says nothing about targets
+      const other = await stored('MANAGER', 'visit_trend');
+      expect(await data('head', other.id, { period: { preset: 'THIS_WEEK' } })).not.toHaveProperty('targetType');
     });
 
     it('comparison starts below the only top node, or at my own node', async () => {
