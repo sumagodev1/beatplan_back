@@ -22457,7 +22457,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ExportCreateRequest"
+                "$ref": "#/components/schemas/ExportRequestBody"
               }
             }
           }
@@ -90004,19 +90004,37 @@
         }
       },
       "ExportSourceRef": {
-        "type": "object",
-        "properties": {
-          "list": {
-            "type": "string",
-            "enum": [
-              "CUSTOMERS"
-            ]
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMERS"
+                ]
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "report": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "report"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "list"
-        ],
-        "additionalProperties": false
+        ]
       },
       "CustomerExportFilters": {
         "type": "object",
@@ -90098,7 +90116,19 @@
         "type": "object",
         "properties": {
           "source": {
-            "$ref": "#/components/schemas/ExportSourceRef"
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMERS"
+                ]
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
           },
           "filters": {
             "default": {},
@@ -90130,6 +90160,104 @@
           "format"
         ],
         "additionalProperties": false
+      },
+      "ExportReportRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "object",
+            "properties": {
+              "report": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "report"
+            ],
+            "additionalProperties": false
+          },
+          "filters": {
+            "default": {},
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportRunFilters"
+              }
+            ]
+          },
+          "columns": {
+            "minItems": 1,
+            "maxItems": 60,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "sort": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "dir": {
+                "type": "string",
+                "enum": [
+                  "ASC",
+                  "DESC"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "dir"
+            ],
+            "additionalProperties": false
+          },
+          "q": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "ExportRequestBody": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExportCreateRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ExportReportRequest"
+          }
+        ]
       },
       "ExportJob": {
         "type": "object",
@@ -90197,7 +90325,8 @@
             "nullable": true,
             "type": "string",
             "enum": [
-              "DATABASE_BUSY"
+              "DATABASE_BUSY",
+              "REPORT_BUILDING"
             ]
           },
           "rows": {
