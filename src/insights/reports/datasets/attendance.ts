@@ -3,9 +3,11 @@ import { attendanceEmployeeSql } from '../../../attendance/attendance-context.js
 import type { StatusKind } from '../../../attendance/attendance-rules.js';
 import { addDays } from '../../../common/dates.js';
 import { Prisma } from '../../../generated/prisma/client.js';
+import { REPORTING_TREE, TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, lostSql } from '../report-facts.js';
+import { placeOn } from '../report-reader.js';
 import type { ReportDataset, ReportRun } from '../report-types.js';
 
 /** Codes of the organization's attendance statuses of one kind (master data, kinds in its metadata). */
@@ -73,6 +75,17 @@ const MONTH_FACTS = {
 const attendanceMonths = (engine: FigureEngine): ReportDataset => {
   const facts = Object.entries(MONTH_FACTS);
   const last = (run: ReportRun) => (run.days.to < run.c.today ? run.days.to : run.c.today);
+  /** The months of the period up to today, each with the reason why its figures are not complete */
+  const months = (run: ReportRun) => {
+    const list: { from: string; to: string; why: string | null }[] = [];
+    for (let from = run.days.from; from <= last(run);) {
+      const next = `${addDays(`${from.slice(0, 7)}-28`, 4).slice(0, 7)}-01`;
+      const to = addDays(next, -1) < last(run) ? addDays(next, -1) : last(run);
+      list.push({ from, to, why: engine.gap(run.c.since, { from, to }, run.c.today) });
+      from = next;
+    }
+    return list;
+  };
   return {
     key: 'attendance.months',
     columns: ['month', ...Object.keys(MONTH_FACTS), 'no_record', 'weekly_off', 'holidays'],
@@ -83,13 +96,7 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     within: 'SOURCE',
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     source(run) {
-      const months: { from: string; to: string; why: string | null }[] = [];
-      for (let from = run.days.from; from <= last(run);) {
-        const next = `${addDays(`${from.slice(0, 7)}-28`, 4).slice(0, 7)}-01`;
-        const to = addDays(next, -1) < last(run) ? addDays(next, -1) : last(run);
-        months.push({ from, to, why: engine.gap(run.c.since, { from, to }, run.c.today) });
-        from = next;
-      }
+      const parts = months(run);
       const sums = facts.map(([k, m]) =>
         Prisma.raw(`sum(f."${m}") AS "${k}", CASE WHEN count(f."${m}") < count(*) THEN 'RETENTION' END AS "${k}__x"`),
       );
@@ -110,10 +117,11 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
                    max(f.date) AS "__at", m.why AS "__why", max(f."__gap") AS "__gap", ${Prisma.join(sums, ', ')},
                    count(*) FILTER (WHERE a.status_code IN ${kindOf('WEEKLY_OFF')}) AS weekly_off,
                    count(*) FILTER (WHERE a.status_code IN ${kindOf('HOLIDAY')}) AS holidays
-              FROM unnest(${months.map((m) => m.from)}::date[], ${months.map((m) => m.to)}::date[],
-                          ${months.map((m) => m.why)}::text[]) AS m(d0, d1, why)
+              FROM unnest(${parts.map((m) => m.from)}::date[], ${parts.map((m) => m.to)}::date[],
+                          ${parts.map((m) => m.why)}::text[]) AS m(d0, d1, why)
               JOIN ${dailyFacts(run, Object.values(MONTH_FACTS))} f ON f.date BETWEEN m.d0 AND m.d1
               LEFT JOIN attendance_days a ON a.user_id = f.user_id AND a.date = f.date AND a.deleted_at IS NULL
+               AND ${inDays(run, Prisma.sql`a.date`)}
                AND a.check_in_at IS NULL AND a.source <> 'CORRECTION'
              WHERE ${run.inside!({
                user: Prisma.sql`f.user_id`,
@@ -126,6 +134,27 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
          CROSS JOIN LATERAL (
            -- a month whose older days are not filled yet has no rows for them; who came later misses none
            SELECT ${lostSql(run, Prisma.sql`g.user_id`, Prisma.sql`g.day`, Prisma.sql`g."__why"`)} AS why) w`;
+    },
+    // somebody who was placed in the month and has no stored day of it at all; with one, the row is there
+    missing(run) {
+      const { complete, created } = run.c.since;
+      const unfilled = months(run).filter((m) => m.why);
+      return Prisma.sql`
+        SELECT p.user_id, p.day
+          FROM (SELECT pa.user_id, pa.node_id, GREATEST(pa.effective_from, m.d0, ${created}::date) AS day, m.d0, m.d1
+                  FROM unnest(${unfilled.map((m) => m.from)}::date[], ${unfilled.map((m) => m.to)}::date[]) AS m(d0, d1)
+                  JOIN node_user_assignments pa ON pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
+                   AND pa.effective_from <= m.d1 AND pa.effective_from < ${complete}::date
+                   AND (pa.effective_to IS NULL OR pa.effective_to >= GREATEST(m.d0, ${created}::date))) p
+         WHERE p.day <= p.d1 AND ${attendanceEmployeeSql(Prisma.sql`p.user_id`)}
+           AND NOT EXISTS (SELECT 1 FROM kpi_daily_facts f
+                            WHERE f.user_id = p.user_id AND f.edition = 'LIVE' AND f.date BETWEEN p.d0 AND p.d1)
+           AND ${run.inside!({
+             user: Prisma.sql`p.user_id`,
+             org: Prisma.sql`p.node_id`,
+             territory: placeOn('p', TERRITORY_TREE),
+             day: Prisma.sql`p.day`,
+           })}`;
     },
     daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),
   };
@@ -141,6 +170,7 @@ const attendanceExceptions = (engine: FigureEngine): ReportDataset => ({
   columns: ['exception', 'planned', 'actual', 'minutes', 'grace', 'correction'],
   filters: ['exception', 'min_minutes'],
   figures: true,
+  once: true,
   // days that are not filled yet have no "no check-in": the answer says that the list is not complete
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
@@ -176,7 +206,8 @@ const attendanceExceptions = (engine: FigureEngine): ReportDataset => ({
             FROM ${dailyFacts(run, ['working_day', 'attended_days', 'absent_days', 'leave_days'])} f
            WHERE f.working_day - f.attended_days - f.absent_days - f.leave_days > 0 AND f."__gap" IS NULL
              AND f.date < ${today}::date AND NOT EXISTS (SELECT 1 FROM attendance_days d
-                              WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL)) x
+                              WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL
+                                AND ${inDays(run, Prisma.sql`d.date`)})) x
        WHERE TRUE ${kinds ? Prisma.sql`AND x.exception = ANY(${kinds}::text[])` : Prisma.empty}
          ${least === undefined ? Prisma.empty : Prisma.sql`AND x.minutes >= ${least}`}`;
   },

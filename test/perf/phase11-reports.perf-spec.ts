@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
@@ -19,6 +20,13 @@ const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const LONG_RUNS = Number(process.env.PERF_LONG_RUNS ?? 5);
 const MONTH_MS = Number(process.env.PERF_REPORT_CEILING_MS ?? 2_000);
 const LONG_MS = Number(process.env.PERF_REPORT_LONG_CEILING_MS ?? 10_000);
+/**
+ * Building the data takes much longer than measuring. PERF_STAGE=build stops after it and writes who logs in to
+ * PERF_STATE; PERF_STAGE=measure reads that file and builds nothing (with a setup that does not reset the database).
+ */
+const STAGE = process.env.PERF_STAGE;
+const STATE = process.env.PERF_STATE ?? '';
+type State = { code: string; adminEmail: string; mobile: string; today: IsoDay };
 const D = (day: string) => new Date(`${day}T00:00:00Z`);
 type Page = { pagination: { total: number }; rows: { cells: Record<string, unknown> }[] };
 
@@ -39,12 +47,17 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   beforeAll(async () => {
     h = await createHarness();
     app = createPrismaClient(h.appUrl);
+    const start = async (x: State) => {
+      const last = addDays(`${x.today.slice(0, 8)}01`, -1);
+      month = { from: `${last.slice(0, 8)}01`, to: last };
+      admin = await webLogin(h, x.code, x.adminEmail, DEMO_PASSWORD);
+      manager = await webLogin(h, x.code, x.mobile, DEMO_PASSWORD);
+    };
+    if (STAGE === 'measure') return start(JSON.parse(readFileSync(STATE, 'utf8')) as State);
     const T = await seedTestTenant(h, 'P11RP');
     const t = T.tenantId;
     const id = `'${t}'::uuid`;
     const t0 = performance.now();
-    const last = addDays(`${T.today.slice(0, 8)}01`, -1);
-    month = { from: `${last.slice(0, 8)}01`, to: last };
     const sql = (q: string) => h.owner.$executeRawUnsafe(q);
     const top = T.nodeIds.ORG_REPORTING!.root!;
     let above = `n.id = '${top}'::uuid`;
@@ -167,12 +180,13 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         effectiveFrom: D('2025-01-01'),
       },
     });
-    admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     const { mobile } = await h.owner.user.findUniqueOrThrow({ where: { id: T.managerId } });
-    manager = await webLogin(h, T.code, mobile, DEMO_PASSWORD);
+    const state: State = { code: T.code, adminEmail: T.adminEmail, mobile, today: T.today };
+    if (STATE) writeFileSync(STATE, JSON.stringify(state));
+    await start(state);
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t } });
     log(`built in ${Math.round((performance.now() - t0) / 1000)} s, ${await h.owner.visit.count()} visits`);
-  }, 1_800_000);
+  }, 10_800_000);
   afterAll(async () => {
     log(`p95 (ms, N=${N}, days=${DAYS}): ${JSON.stringify(times)}`);
     await app?.$disconnect();
@@ -207,38 +221,67 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     return page;
   };
 
-  // code, longest period in days, a number or percentage to sort by
-  it.each([
-    ['RPT-01', 365, 'worked'],
-    ['RPT-02', 365, 'worked'],
-    ['RPT-03', 365, 'minutes'],
-    ['RPT-04', 365, 'days'],
-    ['RPT-05', 365, 'done'],
-    ['RPT-06', 92, 'distance'],
-    ['RPT-07', 92, 'compliance'],
-  ] as const)(
-    '%s: first page with totals over a month ≤ 2 s; last page, another order, a long period, one area',
+  it.runIf(STAGE === 'build')('the data is built', async () => {
+    expect(await h.owner.kpiDailyFact.count()).toBeGreaterThanOrEqual(N * DAYS);
+  });
+
+  // code, longest period in days, a number or percentage to sort by, an own filter (RPT-02 has none: a search instead)
+  const REPORTS = [
+    ['RPT-01', 365, 'worked', { status: ['LATE'] }],
+    ['RPT-02', 365, 'worked', null],
+    ['RPT-03', 365, 'minutes', { min_minutes: 30 }],
+    ['RPT-04', 365, 'days', { state: ['APPROVED'] }],
+    ['RPT-05', 365, 'done', { no_visits: true }],
+    ['RPT-06', 92, 'distance', { mock: true }],
+    ['RPT-07', 92, 'compliance', { below: 80 }],
+  ] as const;
+  const memory = (when: string) => {
+    const m = process.memoryUsage();
+    const mb = (n: number) => Math.round(n / 1_048_576);
+    log(`memory of the server with the test ${when}: ${mb(m.rss)} MB, heap ${mb(m.heapUsed)} MB`);
+  };
+
+  it.skipIf(STAGE === 'build').each(REPORTS)(
+    '%s: a month, with totals ≤ 2 s: first page, last page, another order, a filter, one area',
+    async (code, _longest, key, own) => {
+      slow.length = 0;
+      memory(`before ${code}`);
+      const ask = (s: WebSession, body: object, filters: object = {}) =>
+        run(s, code, { ...body, filters: { period: month, ...filters } });
+      const first = await measure(`${code} month first`, MONTH_MS, RUNS, () => ask(admin, {}));
+      expect(first?.rows).toHaveLength(100);
+      log(`${code} month: ${first!.pagination.total} rows`);
+      const page = Math.ceil(first!.pagination.total / 100);
+      await measure(`${code} month last`, MONTH_MS, RUNS, () => ask(admin, { page }));
+      await measure(`${code} month by ${key}`, MONTH_MS, RUNS, () => ask(admin, { sort: { key, dir: 'DESC' } }));
+      const some = await measure(`${code} month filter`, MONTH_MS, RUNS, () =>
+        own ? ask(admin, {}, own) : ask(admin, { q: 'Person 12' }),
+      );
+      log(`${code} month filter: ${some?.pagination.total} rows`);
+      const area = await measure(`${code} month area`, MONTH_MS, RUNS, () => ask(manager, {}));
+      expect(area?.rows.length).toBeGreaterThan(0);
+      memory(`after ${code}`);
+      expect(slow).toEqual([]);
+    },
+    1_800_000,
+  );
+
+  it.skipIf(STAGE === 'build').each(REPORTS)(
+    '%s: the longest period of the report, first and last page and another order',
     async (code, longest, key) => {
       slow.length = 0;
-      const sort = { key, dir: 'DESC' };
-      const long = { from: addDays(month.to, 1 - longest), to: month.to };
-      for (const [span, period, limit, runs] of [
-        ['month', month, MONTH_MS, RUNS],
-        [`${longest} days`, long, LONG_MS, LONG_RUNS],
-      ] as const) {
-        const filters = { period };
-        const first = await measure(`${code} ${span} first`, limit, runs, () => run(admin, code, { filters }));
-        await measure(`${code} ${span} by ${key}`, limit, runs, () => run(admin, code, { filters, sort }));
-        if (!first) continue;
-        expect(first.rows).toHaveLength(100);
+      const filters = { period: { from: addDays(month.to, 1 - longest), to: month.to } };
+      const name = `${code} ${longest} days`;
+      const first = await measure(`${name} first`, LONG_MS, LONG_RUNS, () => run(admin, code, { filters }));
+      if (first) {
+        log(`${name}: ${first.pagination.total} rows`);
         const page = Math.ceil(first.pagination.total / 100);
-        log(`${code} ${span}: ${first.pagination.total} rows`);
-        await measure(`${code} ${span} last`, limit, runs, () => run(admin, code, { filters, page }));
+        await measure(`${name} last`, LONG_MS, LONG_RUNS, () => run(admin, code, { filters, page }));
       }
-      const area = await measure(`${code} month area`, MONTH_MS, RUNS, () =>
-        run(manager, code, { filters: { period: month } }),
+      await measure(`${name} by ${key}`, LONG_MS, LONG_RUNS, () =>
+        run(admin, code, { filters, sort: { key, dir: 'DESC' } }),
       );
-      expect(area?.rows.length).toBeGreaterThan(0);
+      memory(`after ${name}`);
       expect(slow).toEqual([]);
     },
     1_800_000,

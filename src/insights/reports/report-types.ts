@@ -175,7 +175,7 @@ export type ReportDataset = {
   customer?: string;
   /** Columns that follow the order of the report, before the key of the row */
   then?: readonly string[];
-  /** The rows are expensive: they are calculated once per request and kept in a temporary table for its queries */
+  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
   once?: true;
   /** Columns that `source` delivers */
   columns: readonly string[];
@@ -214,6 +214,11 @@ export type ReportDataset = {
   after?(run: ReportRun): { column: string; where: (value: Prisma.Sql) => Prisma.Sql } | null;
   /** Why the figures of the whole period are not complete: their totals are then empty with this reason (§2.6) */
   gap?(run: ReportRun): string | null;
+  /**
+   * With a gap: `user_id` and `day` of the rows that are missing because of it. Left out: rows are made from the figures
+   * of single days, so with a gap they can always be missing
+   */
+  missing?(run: ReportRun): Prisma.Sql;
   /** Own filters it understands */
   filters: readonly string[];
   /** Rows that come from the daily facts: open changes are calculated first and `asOf` is that of the figures */

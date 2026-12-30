@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { ReportDefinition as Row } from '../../generated/prisma/client.js';
+import { logger } from '../../common/logging/logger.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ReportDatasets } from './report-datasets.js';
 import type { ChartDef, ColumnDef, DetailDef, FilterDef, Labels, Preset, ReportDef } from './report-types.js';
@@ -18,6 +19,9 @@ export type LoadedReport = {
 /** The catalogue of reports with the settings of the organization, and all texts in one language. */
 @Injectable()
 export class ReportDefinitions {
+  /** Reports already named in the log of this server */
+  private readonly named = new Set<string>();
+
   constructor(private readonly datasets: ReportDatasets) {}
 
   /** Reports of the platform that can be shown at all; an unavailable one does not exist for anybody (§4.3). */
@@ -31,7 +35,16 @@ export class ReportDefinitions {
     );
     return rows.flatMap((r) => {
       const def = this.read(r);
-      if (!def || !this.datasets.complete(def)) return [];
+      if (!def || !this.datasets.complete(def)) {
+        if (!this.named.has(r.code)) {
+          this.named.add(r.code);
+          logger.warn(
+            { report: r.code, dataset: r.dataset },
+            'report left out: its definition does not fit its dataset',
+          );
+        }
+        return [];
+      }
       const s = settings.get(r.code);
       // a column that a later release took away is not kept in a setting
       const columns = ((s?.defaultColumns as string[] | null) ?? []).filter((k) =>

@@ -33,13 +33,14 @@ const leaveRequests = (leave: LeaveService): ReportDataset => ({
       ]),
     );
     const people = [...new Set(rows.flatMap((r) => r.userId ?? []))];
-    const starts = new Map<string, number>();
-    for (const id of people) starts.set(id, (await leave.policyOf(tx, run.c.auth.tenantId, id)).yearStartMonth);
+    const policies = await leave.policiesOf(tx, run.c.auth.tenantId, people);
     const balances = await tx.leaveBalance.findMany({ where: { userId: { in: people } } });
     const at = new Map(balances.map((b) => [`${b.userId}|${b.typeCode}|${b.year}`, b]));
     for (const r of rows) {
       r.values.decided_by = names.get((r.values.__by as string | null) ?? '') ?? null;
-      const b = at.get(`${r.userId}|${r.values.type as string}|${leaveYearOf(r.day, starts.get(r.userId!)!)}`);
+      const b = at.get(
+        `${r.userId}|${r.values.type as string}|${leaveYearOf(r.day, policies.get(r.userId!)!.yearStartMonth)}`,
+      );
       r.values.balance = b
         ? availableOf({
             opening: Number(b.opening),

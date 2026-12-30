@@ -23,11 +23,12 @@ import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import { columnOpen, PICKER_OF, pickersOf, refuseReport, ReportAccess, reportSets } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
-import { ReportGate } from './report-gate.js';
+import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
-import { type ReportCursor, ReportReader, type Sort } from './report-reader.js';
+import { type ChartPoint, type ReportCursor, ReportReader, type Sort } from './report-reader.js';
 import type {
+  ChartDef,
   ColumnDef,
   DetailDef,
   FilterValues,
@@ -189,11 +190,14 @@ export class ReportsService {
       return { ...(await this.tiles(tx, c, report.run)), report };
     };
     try {
-      return await this.gate.run(`${auth.tenantId}|${auth.userId}`, () =>
-        this.figures.answer(auth, authz, modules, make, (tx, p) => this.answer(tx, p, input)),
+      return await this.gate.run(`${auth.tenantId}|${auth.userId}`, (signal) =>
+        this.figures.answer(auth, authz, modules, make, (tx, p) => {
+          signal.throwIfAborted();
+          return this.answer(tx, p, input);
+        }),
       );
     } catch (e) {
-      if (!isOverTime(e)) throw e;
+      if (!isOverTime(e) && !(e instanceof RunLostError)) throw e;
       throw new AppError('REPORT_TIMEOUT', 'The report took too long. Narrow the filters or export it', { code });
     }
   }
@@ -343,21 +347,23 @@ export class ReportsService {
     const report = { ...p.report, run: { ...p.report.run, c: p.c } };
     const { run, ds, texts, sort } = report;
     const rows = await this.reader.rows(tx, run, ds, input.q);
-    const totals = await this.reader.totals(tx, run, ds, rows);
-    const offset = (input.page - 1) * input.pageSize;
-    const page =
-      offset < totals.count
-        ? await this.reader.page(tx, run, ds, rows, { sort, limit: input.pageSize, offset })
-        : { rows: [], next: null };
+    const drawn = this.chartOf(run);
+    const { totals, ...page } = await this.reader.read(tx, run, ds, rows, {
+      sort,
+      limit: input.pageSize,
+      offset: (input.page - 1) * input.pageSize,
+      chart: drawn,
+      people: run.columns.some((c) => c.kpi && c.total),
+    });
     const cells = await this.cells(tx, report, page.rows);
-    const kpis = await this.kpiTotals(tx, report, rows, totals.count);
-    const incomplete = this.reader.gap(run, ds);
+    const kpis = await this.kpiTotals(tx, report, page.people);
+    const incomplete = await this.reader.incomplete(tx, run, ds, input.q);
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
     const head = await this.figures.head(tx, p, e, tiles);
     // whose location data this answer shows: the rows of this page, and a total that comes from one person
     const me = run.c.auth.userId;
-    const located = run.columns.filter((c) => this.reader.isLocation(run, c));
+    const located = this.reader.usedColumns(run, ds, sort).filter((c) => this.reader.isLocation(run, c));
     for (const r of page.rows)
       if (
         r.userId &&
@@ -366,7 +372,7 @@ export class ReportsService {
       )
         e.seen.add(r.userId);
     for (const id of [...totals.behind, ...kpis.behind]) e.seen.add(id);
-    const chart = await this.chart(tx, report, rows);
+    const chart = drawn && this.chart(report, drawn, page.points);
     for (const id of chart?.behind ?? []) e.seen.add(id);
     await this.figures.logLocation(tx, p, e);
     if (input.page === 1)
@@ -522,7 +528,8 @@ export class ReportsService {
     }
   }
 
-  private async kpiTotals(tx: Tx, { run }: PreparedRun, rows: Prisma.Sql, count: number) {
+  /** `ids`: everybody with a row. */
+  private async kpiTotals(tx: Tx, { run }: PreparedRun, ids: string[]) {
     const columns = run.columns.filter((c) => c.kpi && c.total);
     const out = {
       values: {} as Record<string, string | null>,
@@ -531,14 +538,6 @@ export class ReportsService {
       changed: false,
       behind: [] as string[],
     };
-    if (!columns.length) return out;
-    const ids = count
-      ? (
-          await tx.$queryRaw<
-            { id: string }[]
-          >`SELECT DISTINCT r.user_id::text AS id FROM (${this.reader.shown(rows)}) r`
-        ).map((x) => x.id)
-      : [];
     for (const c of columns) {
       const open = [...(await this.reader.openTo(tx, run, c.key, ids))];
       const v = open.length
@@ -574,18 +573,20 @@ export class ReportsService {
 
   // ───────────────────────────── chart ─────────────────────────────
 
-  private async chart(tx: Tx, { run, ds, texts }: PreparedRun, rows: Prisma.Sql) {
+  /** The chart of the report without the lines of columns that the caller may not see. */
+  private chartOf(run: ReportRun): ChartDef | null {
     const { chart } = run.def;
-    if (!chart) return null;
-    // a line of a column that the caller may not see is left out
-    const series = chart.series.filter((k) => {
+    const series = chart?.series.filter((k) => {
       const c = run.def.columns.find((x) => x.key === k);
       return k === 'count' || (!!c && columnOpen(c, run.c.viewer));
     });
-    if (!series.length) return null;
+    return chart && series?.length ? { ...chart, series } : null;
+  }
+
+  private chart({ run, texts }: PreparedRun, chart: ChartDef, points: ChartPoint[]) {
+    const { series } = chart;
     const order = [...(run.lists.get(chart.by)?.keys() ?? [])];
     const place = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length);
-    const points = await this.reader.chart(tx, { ...run, def: { ...run.def, chart: { ...chart, series } } }, ds, rows);
     const types = series.map((k) => run.def.columns.find((x) => x.key === k)?.type ?? 'COUNT');
     const label = (key: string) => (chart.by === 'DAY' ? key : (run.lists.get(chart.by)?.get(key) ?? key));
     const shown = {
