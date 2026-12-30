@@ -201,6 +201,9 @@ function blankXmp(b: Buffer): boolean {
     }
   };
   for (const [start, end] of xmpPackets(lower)) {
+    // a comment or a CDATA section can hide a quote or a tag from the reading below: not read here
+    const packet = lower.slice(start, end);
+    if (packet.includes('<!--') || packet.includes('<![cdata[')) fail();
     // a packet must be UTF-8 to be read here
     try {
       new TextDecoder('utf-8', { fatal: true }).decode(b.subarray(start, end));
@@ -284,6 +287,20 @@ function blankXmp(b: Buffer): boolean {
   return found;
 }
 
+/** Signs of data appended to a picture (MP4 boxes, other images, metadata): a JPEG without its end marker that holds one is not read */
+const APPENDED = [
+  'ftyp',
+  'moov',
+  'mdat',
+  'udta',
+  '\u00a9xyz',
+  'Exif\0\0',
+  'xmpmeta',
+  'RIFF',
+  '\x89PNG',
+  '\xff\xd8\xff',
+];
+
 /** Marker of an extended XMP segment (APP1): the long part of a packet, split over several segments */
 const XMP_EXTENSION = 'http://ns.adobe.com/xmp/extension/\0';
 
@@ -294,13 +311,14 @@ const XMP_EXTENSION = 'http://ns.adobe.com/xmp/extension/\0';
 function jpeg(b: Buffer): { found: boolean; end: number; drop: [number, number][] } {
   let found = false;
   const drop: [number, number][] = [];
-  let pictureData = false;
   let off = 2;
   for (;;) {
-    if (off + 2 > b.length) return pictureData ? { found, end: b.length, drop } : fail();
+    if (off + 2 > b.length) fail();
     if (b[off] !== 0xff) fail();
     const marker = b[off + 1]!;
     if (marker === 0xd9) return { found, end: off + 2, drop };
+    // a start of image inside the first picture: another file appended to one without its end marker
+    if (marker === 0xd8) fail();
     if (marker === 0xff) {
       off += 1; // fill byte
       continue;
@@ -315,9 +333,14 @@ function jpeg(b: Buffer): { found: boolean; end: number; drop: [number, number][
     off += 2 + len;
     if (marker === 0xda) {
       // entropy-coded data up to the next marker; the end of the file is the end of a picture without its end marker
-      pictureData = true;
       const next = scanEnd(b, off);
-      if (next < 0) return { found, end: b.length, drop };
+      if (next < 0) {
+        // the file ends in the picture data: a picture without its end marker, unless something else was appended
+        // there (a video, another image, metadata), which can't be told from the picture data for sure
+        const tail = b.toString('latin1', off);
+        if (APPENDED.some((m) => tail.includes(m))) fail();
+        return { found, end: b.length, drop };
+      }
       off = next;
     }
   }
