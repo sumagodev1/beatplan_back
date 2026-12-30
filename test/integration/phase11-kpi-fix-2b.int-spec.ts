@@ -159,6 +159,12 @@ describeDb('Phase 11 B4b — KPI-FIX step 2b: a real closure, then late data (§
       where: { tenantId, id: { notIn: mine } },
       data: { deletedAt: new Date('2026-10-01T00:00:00Z') },
     });
+    // … nor its people: they begin after the week (the closure writes the week of everybody who existed in it, and a
+    // past working day without a record counts in Attendance %, §2.4)
+    await h.owner.user.updateMany({
+      where: { tenantId, id: { notIn: Object.values(f.users) } },
+      data: { createdAt: new Date('2027-01-10T18:30:00Z') },
+    });
     await h.owner.kpiDefinition.updateMany({ where: { tenantId, code: 'productivity_score' }, data: { active: true } });
     sales = (await addFixTargets(h, f)).sales;
     await facts();
@@ -180,10 +186,20 @@ describeDb('Phase 11 B4b — KPI-FIX step 2b: a real closure, then late data (§
       INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
       SELECT ${f.tenantId}::uuid, u, d::date, 'visits'
         FROM unnest(${Object.values(f.users)}::uuid[]) u, generate_series(${FIX.from}::date, ${FIX.to}::date, '1 day') d`;
+    // the open exceptions the app keeps for this work (the visit transition opens MISSED, the pending flag PENDING);
+    // the fixture writes the item states only (step 1 does not need them), the closure carries by the exceptions
+    const opened = await h.owner.$executeRaw`
+      INSERT INTO exception_events (id, tenant_id, kind, user_id, customer_id, plan_item_id, date, source, status)
+      SELECT gen_random_uuid(), i.tenant_id, i.state, i.user_id, i.customer_id, i.id, i.date, 'SYSTEM', 'OPEN'
+        FROM plan_items i JOIN plans p ON p.id = i.plan_id
+       WHERE i.tenant_id = ${f.tenantId}::uuid AND p.period_id = ${f.periods.week}::uuid AND i.deleted_at IS NULL
+         AND i.item_type = 'VISIT' AND i.state IN ('MISSED', 'PENDING')
+         AND NOT EXISTS (SELECT 1 FROM exception_events e WHERE e.plan_item_id = i.id)`;
+    expect(opened).toBe(7); // A 1 + 1, B 2 + 1, C 1 + 1 (§2.10 2b)
     const closure = await tx((t) =>
       h.app.get(WeekClosureService).closeIn(t, f.tenantId, f.periods.week, null, FIX.today),
     );
-    expect(closure.status).toBe('COMPLETED');
+    expect(closure.status).toBe('DONE');
     // 4 missed + 3 pending open items: carried by the closure; A's visit carried on Wednesday is not carried again
     const carried = await h.owner.carryForwardRecord.groupBy({
       by: ['originalUserId'],

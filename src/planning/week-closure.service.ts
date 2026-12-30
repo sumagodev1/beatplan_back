@@ -390,6 +390,15 @@ export class WeekClosureService implements OnModuleInit {
     };
     const c = await this.facts.context(tx, tenantId, today);
     if (pairs.userIds.length) await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // the closure writes the measures of plans, visits and customers only (§2.7 step 4); a LIVE row it made new has no
+    // attendance, task, approval, GPS or claim measures yet, which a figure would read as "not calculated": the job
+    // calculates those days in full (a mark of its own), so no figure of the week is left without them (P11-B97)
+    await tx.$executeRaw`
+      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+      SELECT f.tenant_id, f.user_id, f.date, 'closure' FROM kpi_daily_facts f
+       WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${from}::date AND ${to}::date
+         AND (f.working_day IS NULL OR f.tasks_due IS NULL OR f.approvals_decided IS NULL OR f.distance_km IS NULL
+              OR f.expense_approved IS NULL)`;
     await this.periodFacts.writePeriod(
       (fn) => fn(tx),
       tenantId,
