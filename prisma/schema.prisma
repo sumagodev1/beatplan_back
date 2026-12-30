@@ -2800,29 +2800,35 @@ model ExportJob {
   finishedAt DateTime? @map("finished_at") @db.Timestamptz(3)
 
   /// What was asked for, as the source understands it ("Create it again")
-  source         Json?
+  source           Json?
   /// Copy of everything the file is made from (definition, title, columns, time zone, date format)
-  definition     Json?
-  format         String?
-  locale         String?
-  progressRows   Int       @default(0) @map("progress_rows")
-  totalRows      Int       @default(0) @map("total_rows")
-  totalEstimated Boolean   @default(false) @map("total_estimated")
-  sizeBytes      BigInt?   @map("size_bytes")
-  fileId         String?   @map("file_id") @db.Uuid
-  attempt        Int       @default(0)
+  definition       Json?
+  format           String?
+  locale           String?
+  progressRows     Int       @default(0) @map("progress_rows")
+  totalRows        Int       @default(0) @map("total_rows")
+  totalEstimated   Boolean   @default(false) @map("total_estimated")
+  sizeBytes        BigInt?   @map("size_bytes")
+  fileId           String?   @map("file_id") @db.Uuid
+  attempt          Int       @default(0)
   /// Attempts that ended because the database was busy or away: they do not count as mistakes of the job
-  busyAttempts   Int       @default(0) @map("busy_attempts")
+  busyAttempts     Int       @default(0) @map("busy_attempts")
   /// Paused or repeating a step because the database is slow, until this moment at the latest
-  busyUntil      DateTime? @map("busy_until") @db.Timestamptz(3)
-  leaseUntil     DateTime? @map("lease_until") @db.Timestamptz(3)
-  leaseOwner     String?   @map("lease_owner")
-  scopeType      String?   @map("scope_type")
+  busyUntil        DateTime? @map("busy_until") @db.Timestamptz(3)
+  leaseUntil       DateTime? @map("lease_until") @db.Timestamptz(3)
+  leaseOwner       String?   @map("lease_owner")
+  /// A waiting job is not taken before this moment (data of a report still being prepared, B7b)
+  notBefore        DateTime? @map("not_before") @db.Timestamptz(3)
+  /// Since when the job waits for data of a report that is still being prepared; ends as FAILED after a while
+  buildingSince    DateTime? @map("building_since") @db.Timestamptz(3)
+  /// Attempts that waited for such data: they do not count as mistakes of the job
+  buildingAttempts Int       @default(0) @map("building_attempts")
+  scopeType        String?   @map("scope_type")
   /// Why a job is FAILED, CANCELLED or EXPIRED
-  reason         String?
-  startedAt      DateTime? @map("started_at") @db.Timestamptz(3)
-  cancelledAt    DateTime? @map("cancelled_at") @db.Timestamptz(3)
-  expiresAt      DateTime? @map("expires_at") @db.Timestamptz(3)
+  reason           String?
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(3)
+  cancelledAt      DateTime? @map("cancelled_at") @db.Timestamptz(3)
+  expiresAt        DateTime? @map("expires_at") @db.Timestamptz(3)
 
   @@unique([tenantId, id])
   @@index([tenantId, kind, createdAt])

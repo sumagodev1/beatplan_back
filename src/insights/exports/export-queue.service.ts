@@ -314,7 +314,13 @@ export function exportView(j: ExportJob, canRepeat: boolean) {
     /** FAILED, CANCELLED, EXPIRED: why */
     reason: j.reason,
     /** Paused or repeating a step because the database is slow; it goes on by itself */
-    waiting: open && j.busyUntil && j.busyUntil > new Date() ? ('DATABASE_BUSY' as const) : null,
+    waiting: !open
+      ? null
+      : j.busyUntil && j.busyUntil > new Date()
+        ? ('DATABASE_BUSY' as const)
+        : j.status === 'QUEUED' && j.notBefore && j.notBefore > new Date()
+          ? ('REPORT_BUILDING' as const)
+          : null,
     rows: j.status === 'READY' || j.status === 'EXPIRED' ? j.rowCount : j.progressRows,
     totalRows: j.totalRows,
     totalEstimated: j.totalEstimated,

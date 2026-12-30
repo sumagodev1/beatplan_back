@@ -74,6 +74,27 @@ export const FILE_TEXTS = {
   ),
 } as const;
 
+/**
+ * Texts of a report's file job for the lists of the clients: while it waits (`waiting`) and why it was not made
+ * (`insights.export.reason.<code>`). Only those that come from reports; the others are those of every export.
+ */
+export const WAITING_TEXTS = {
+  REPORT_BUILDING: t(
+    'The figures of this period are still being prepared. The file is made by itself as soon as they are ready.',
+    'इस अवधि के आँकड़े अभी तैयार हो रहे हैं। तैयार होते ही फ़ाइल अपने आप बन जाएगी।',
+    'या कालावधीचे आकडे अजून तयार होत आहेत. ते तयार होताच फाइल आपोआप तयार होईल.',
+  ),
+} as const;
+
+/** Why a file of a report was not made (the job's reason), for the same lists. */
+export const FAILED_TEXTS = {
+  REPORT_BUILDING: t(
+    'The figures of this period were still being prepared after several hours. Try again later.',
+    'कई घंटों बाद भी इस अवधि के आँकड़े तैयार हो रहे थे। बाद में फिर से कोशिश करें।',
+    'अनेक तासांनंतरही या कालावधीचे आकडे तयार होत होते. नंतर पुन्हा प्रयत्न करा.',
+  ),
+} as const;
+
 /** Why a cell or a total is empty (report reasons, §4.1) → the sentence of §10. */
 export const REASON_TEXT: Record<string, keyof typeof FILE_TEXTS> = {
   BUILDING: 'building',

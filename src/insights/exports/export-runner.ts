@@ -59,6 +59,8 @@ export const exportTimes = {
   busyWaitMs: 1_000,
   busyMaxWaitMs: 15_000,
   patienceMs: 4 * 60_000,
+  /** Data of a report still being prepared (REPORT_BUILDING): tried again this often (the longest wait: config) */
+  buildingWaitMs: 5 * 60_000,
   slowWarnMs: 30 * 60_000,
 };
 /** `waiting: DATABASE_BUSY` ends by itself this long after the pause, also when nobody could clear it. */
@@ -68,6 +70,9 @@ const STUCK_PAUSE_MS = [60_000, 5 * 60_000];
 const STUCK_FOREVER_MS = 60 * 60_000;
 
 /** The transaction did not work now, but the same one may in a moment. One that took too long is not repeated. */
+/** A report answers that its data is still being prepared (503, retryable): no mistake of the job. */
+const isBuilding = (error: unknown): boolean =>
+  error instanceof AppError && (error.code as string) === 'REPORT_BUILDING';
 const isBusy = (error: unknown): boolean => {
   const e = error instanceof CommitOutcomeUnknownError ? error.cause : error;
   return isDatabaseBusy(e) && !isOverTime(e);
@@ -86,7 +91,13 @@ class StopRun extends Error {
 }
 type Viewer = ExportViewer;
 type Attempt = { tenantId: string; jobId: string; attempt: number };
-type Run = Attempt & { busyAttempts: number; userId: string; startedAt: Date };
+type Run = Attempt & {
+  busyAttempts: number;
+  buildingAttempts: number;
+  buildingSince: Date | null;
+  userId: string;
+  startedAt: Date;
+};
 
 /**
  * Export runner (PHASE11_CONTRACT §6.2) after the pattern of ImportRunner. The database is the queue: any process may
@@ -183,6 +194,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
           FROM export_jobs j
          WHERE j.source IS NOT NULL AND NOT j.id = ANY(${paused}::uuid[])
            AND (j.status = 'QUEUED' OR (j.status = 'RUNNING' AND (j.lease_until IS NULL OR j.lease_until <= now())))
+           AND (j.not_before IS NULL OR j.not_before <= now())
            AND (SELECT count(*) FROM live l WHERE l.tenant_id = j.tenant_id) < ${RUNNING_PER_ORG}
            AND (SELECT count(*) FROM live l WHERE l.tenant_id = j.tenant_id AND l.created_by = j.created_by) < ${RUNNING_PER_PERSON}
          ORDER BY (SELECT max(r.started_at) FROM export_jobs r WHERE r.tenant_id = j.tenant_id) NULLS FIRST,
@@ -285,7 +297,9 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         const now = new Date();
         if (!j || !(j.status === 'QUEUED' || (j.status === 'RUNNING' && (!j.leaseUntil || j.leaseUntil <= now))))
           return null;
-        if (j.status === 'RUNNING' && j.attempt - j.busyAttempts >= EXPORT_ATTEMPTS) return { lastAttempt: j.attempt };
+        if (j.notBefore && j.notBefore > now) return null;
+        if (j.status === 'RUNNING' && j.attempt - j.busyAttempts - j.buildingAttempts >= EXPORT_ATTEMPTS)
+          return { lastAttempt: j.attempt };
         // what an earlier attempt collected or uploaded is not used by this one
         await this.dropCollected(tx, jobId);
         return tx.exportJob.update({
@@ -375,6 +389,8 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       jobId: j.id,
       attempt: j.attempt,
       busyAttempts: j.busyAttempts,
+      buildingAttempts: j.buildingAttempts,
+      buildingSince: j.buildingSince,
       userId: j.createdBy,
       startedAt: j.startedAt ?? new Date(),
     };
@@ -569,6 +585,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         busyUntil: null,
         finishedAt: new Date(),
         expiresAt: retainUntil,
+        notBefore: null,
         // the job's list shows what the file says at its end as well
         ...(closing.length
           ? { definition: { ...stored, info: [...stored.info, ...closing] } as unknown as Prisma.InputJsonObject }
@@ -681,12 +698,29 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       else await this.end(run, e.how as 'FAILED' | 'CANCELLED', e.reason!);
       return;
     }
+    // the data of a report is still being prepared: the job waits in the queue, without a place of the organization, and
+    // the whole file is made again later (a file never has holes); after a few hours it ends
+    if (isBuilding(e)) {
+      const since = run.buildingSince ?? new Date();
+      if (Date.now() - since.getTime() >= this.config.EXPORT_REPORT_WAIT_HOURS * 3_600_000)
+        await this.end(run, 'FAILED', 'REPORT_BUILDING');
+      else
+        await keep({
+          ...again,
+          notBefore: new Date(Date.now() + exportTimes.buildingWaitMs),
+          buildingSince: since,
+          buildingAttempts: run.buildingAttempts + 1,
+        });
+      if (!this.stopping) setTimeout(() => this.kick(), exportTimes.buildingWaitMs + 50).unref();
+      return;
+    }
     logger.error({ err: e, jobId: run.jobId, attempt: run.attempt }, 'export attempt failed');
     const busy = isBusy(e) ? run.busyAttempts + 1 : 0;
     // the database was away for longer than the patience: no mistake of this job, it waits again
     if (busy && busy < BUSY_ATTEMPTS)
       await keep({ ...again, busyAttempts: busy, busyUntil: new Date(Date.now() + POLL_MS + BUSY_NOTE_MS) });
-    else if (busy || run.attempt - run.busyAttempts >= EXPORT_ATTEMPTS) await this.end(run, 'FAILED', 'INTERNAL_ERROR');
+    else if (busy || run.attempt - run.busyAttempts - run.buildingAttempts >= EXPORT_ATTEMPTS)
+      await this.end(run, 'FAILED', 'INTERNAL_ERROR');
     // the lease ends after the pause: this process or any other one takes the job then
     else await keep({ leaseUntil: new Date(Date.now() + retryDelayMs(run.attempt)) });
     if (!this.stopping) setTimeout(() => this.kick(), retryDelayMs(run.attempt) + 50).unref();

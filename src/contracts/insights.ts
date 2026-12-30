@@ -775,8 +775,13 @@ export const ExportJob = z
     status: z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED', 'EXPIRED']),
     /** Why a job is FAILED, CANCELLED or EXPIRED (§13.B7b) */
     reason: z.string().nullable(),
-    /** QUEUED or RUNNING, but paused or repeating a step because the database is slow; it goes on by itself */
-    waiting: z.enum(['DATABASE_BUSY']).nullable(),
+    /**
+     * QUEUED or RUNNING and going on by itself. DATABASE_BUSY: paused or repeating a step because the database is slow.
+     * REPORT_BUILDING: the data of the report is still being prepared; the whole file is made again every few minutes,
+     * and after EXPORT_REPORT_WAIT_HOURS (12) the job ends FAILED with reason REPORT_BUILDING (§13.B7b). A waiting job
+     * holds no place of the person's or the organization's running exports, and can be cancelled.
+     */
+    waiting: z.enum(['DATABASE_BUSY', 'REPORT_BUILDING']).nullable(),
     /** Written so far; READY and EXPIRED: rows of the file */
     rows: z.number().int(),
     totalRows: z.number().int(),
