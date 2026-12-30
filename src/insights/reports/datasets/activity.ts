@@ -14,7 +14,7 @@ const FACTS = {
 } as const;
 const FROZEN: readonly string[] = ['planned', 'done', 'unplanned'];
 
-/** Shown, but nothing is added up from them: read for the rows of a page only, or for all when they order the rows. */
+/** Read for the rows of a page only, unless the statement needs them of every row (`ReportRun.needs`). */
 const LATE = ['first_at', 'last_at', 'status', 'stops'] as const;
 /**
  * The day `day` of the organization as two moments `d.t0` and `d.t1`. As a step of its own (OFFSET 0), because under row
@@ -70,8 +70,8 @@ const noStops = (run: ReportRun): Prisma.Sql => Prisma.sql`COALESCE(f."distance_
  * daily facts, so the totals are the tiles; joint visits, forms, stops and claims are read from their records.
  *
  * Attendance, visits and location summaries are as many rows as the days themselves (460 000 for three months of 5 000
- * people), and what the report takes from them is only shown (`LATE`): they are joined only to order by it. Whether a day
- * is a row says its fact; only where that says nothing are they asked, day by day.
+ * people), so each of them is joined only when the statement needs a column of it (`LATE`): to order by it, or for the
+ * total of the stops. Whether a day is a row says its fact; only where that says nothing are they asked, day by day.
  */
 const activityDays = (engine: FigureEngine): ReportDataset => ({
   key: 'activity.days',
@@ -110,10 +110,12 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
       AND ${t} < ((${to}::date + 1)::timestamp AT TIME ZONE ${tz})`;
     const mine = (user: Prisma.Sql) => among(run, user);
     const facts = Object.entries(FACTS).map(([k, m]) => {
-      return Prisma.raw(`f."${m}" AS "${k}", f."${m}__r" AS "${k}__r"`);
+      const now = run.edition === 'CLOSED' && FROZEN.includes(k) ? `, f."${m}__l" AS "${k}__l"` : '';
+      return Prisma.raw(`f."${m}" AS "${k}", f."${m}__r" AS "${k}__r"${now}`);
     });
-    const times = run.by === 'first_at' || run.by === 'last_at';
-    const [attendance, visits, summaries] = [times || run.by === 'status', times, run.by === 'stops'];
+    const needs = (...keys: (typeof LATE)[number][]) => keys.some((k) => run.needs.has(k));
+    const times = needs('first_at', 'last_at');
+    const [attendance, visits, summaries] = [times || needs('status'), times, needs('stops')];
     // one look for one person and day; a LIMIT, because PostgreSQL would read a plain EXISTS as a list of the whole table
     const some = (rows: Prisma.Sql) => Prisma.sql`COALESCE((SELECT TRUE FROM ${rows} LIMIT 1), FALSE)`;
     const told = Prisma.sql`(f.working_day > 0 OR f.planned_visits > 0 OR f.completed_visits > 0 OR f.unplanned_visits > 0

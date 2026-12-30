@@ -18,6 +18,7 @@ import {
   NO_CODE,
   type RawRow,
   type ReportDataset,
+  type ReportDef,
   type ReportRun,
 } from './report-types.js';
 
@@ -81,6 +82,15 @@ const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
     terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
     ', ',
   );
+
+/** Columns that order the rows; they are needed of every row, whatever is shown. */
+export const orderedBy = (def: ReportDef, ds: ReportDataset, sort: Sort): string[] => [
+  sort.key,
+  def.defaultSort.key,
+  ...(ds.then ?? []),
+];
+/** Columns that are added up from the rows, for the totals. */
+export const addedUp = (columns: readonly ColumnDef[]): string[] => columns.filter((c) => c.total).map((c) => c.key);
 
 /** Up to so many people the sources are asked for these people only (`ReportRun.only`) */
 const FEW = 2_000;
@@ -791,6 +801,9 @@ export class ReportReader {
     if (run.includeInactive && this.access.all(run.open)) return [];
     const visible = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
     const why = new Set<HiddenWhy>();
+    // asked is only whether there is a row: nothing is ordered or added up
+    const limited = ds.after?.(run);
+    run = { ...run, needs: new Set(limited ? [limited.column] : []) };
     for (const v of run.open) {
       // somebody who sees only themself has no team whose work could be missing
       if (v.grants.some((g) => g.scope !== 'ORG' && !isSubtree(g.scope))) continue;

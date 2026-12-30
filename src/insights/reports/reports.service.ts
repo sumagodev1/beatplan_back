@@ -45,6 +45,8 @@ import {
   ReportReader,
   type Sort,
   type Totals,
+  addedUp,
+  orderedBy,
   worse,
 } from './report-reader.js';
 import type {
@@ -383,7 +385,13 @@ export class ReportsService {
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
         areas: await this.reader.areas(tx, { filters: ids, days: { from: days.from, to: days.to } }, c.today),
-        by: sort.key,
+        needs: new Set([
+          ...orderedBy(def, ds, sort),
+          ...addedUp(shown),
+          ...(def.chart ? [def.chart.by, ...def.chart.series] : []),
+          // rows made of other rows need what these are made of
+          ...(ds.groups?.of.columns ?? []),
+        ]),
         ready: await this.reader.structureReady(tx, { filters: ids }),
       },
       ds,
@@ -604,7 +612,10 @@ export class ReportsService {
     report: PreparedRun,
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
-    const run = { ...forFile(report).run, days: o.part ?? report.run.days };
+    const { run: base } = forFile(report);
+    // a batch is only in order: the totals of a file are asked for on their own
+    const needs = new Set([...orderedBy(base.def, report.ds, report.sort), ...(report.ds.groups?.of.columns ?? [])]);
+    const run = { ...base, days: o.part ?? base.days, needs };
     await this.whole(tx, run, report.ds);
     const rows = await this.reader.rows(tx, run, report.ds, o.q);
     const page = await this.reader.page(tx, run, report.ds, rows, {

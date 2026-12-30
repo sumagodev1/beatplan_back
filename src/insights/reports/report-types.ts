@@ -136,8 +136,11 @@ export type ReportRun = {
   only?: readonly string[] | null;
   /** The nodes below the asked places (`FigureReader.withAreas`) */
   areas?: Areas;
-  /** Column that the rows are ordered by */
-  by: string;
+  /**
+   * Columns that the statement itself needs of every row, not only of those it shows: they order the rows, are added up,
+   * or draw the chart (`neededBy`). A column of `lateColumns` that is not among them may be left out by `source`
+   */
+  needs: ReadonlySet<string>;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */
   ready: boolean;
   /**
@@ -237,7 +240,7 @@ type DatasetBase = {
   presence?: { always: string; also: Readonly<Record<string, string>> };
   /**
    * Columns that are only made for the rows of a page or a batch, by `late`. One that is also in `columns` is delivered
-   * by `source` too, but only when the rows are ordered by it (`ReportRun.by`)
+   * by `source` too, with its reason, whenever the statement needs it (`ReportRun.needs`)
    */
   lateColumns?: readonly string[];
   /** Further columns of `source` that only `late` and `daysOf` read; they never reach an answer */
