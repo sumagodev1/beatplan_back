@@ -314,12 +314,18 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
   };
   const shownOf = (r: Screen) =>
     r.rows.map((x) => `${(x.cells.customer as { name: string }).name} ${metres(x.cells.distance_m)}`);
-  const file = async (who: string) => {
+  const file = async (who: string, columns?: string[]) => {
     const r = await h
       .http()
       .post(`${api}/reports/exports`)
       .set({ ...s[who]!.headers, 'Idempotency-Key': randomUUID() })
-      .send({ source: { report: 'RPT-12' }, ...body({ key: 'distance_m', dir: 'DESC' }), format: 'CSV', locale: 'en' });
+      .send({
+        source: { report: 'RPT-12' },
+        ...body({ key: 'distance_m', dir: 'DESC' }),
+        ...(columns ? { columns } : {}),
+        format: 'CSV',
+        locale: 'en',
+      });
     expect(r.status, JSON.stringify(r.body)).toBe(202);
     await runner().drain();
     const id = (r.body.data as { id: string }).id;
@@ -403,8 +409,10 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
 
   it("a file with exact distances of others needs gps.timeline.view at the download; the lead's file does not", async () => {
     const mgr = await file('mgr');
+    // without the distance in it, only ordered by the exact distances: the order tells them
+    const sorted = await file('mgr', ['customer']);
     const lead = await file('lead');
-    expect([mgr.link.status, lead.link.status]).toEqual([200, 200]);
+    expect([mgr.link.status, sorted.link.status, lead.link.status]).toEqual([200, 200, 200]);
     const roles = await h.owner.userRole.findMany({ where: { tenantId: org.f.tenantId, userId: ids.mgr! } });
     const withKey = await h.owner.role.findFirstOrThrow({
       where: { id: { in: roles.map((r) => r.roleId) }, permissionKeys: { has: 'gps.timeline.view' } },
@@ -422,6 +430,11 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
         .post(`${api}/reports/exports/${mgr.id}/download`)
         .set({ ...s.mgr.headers, 'Idempotency-Key': randomUUID() });
       expect(again.status, JSON.stringify(again.body)).not.toBe(200);
+      const order = await h
+        .http()
+        .post(`${api}/reports/exports/${sorted.id}/download`)
+        .set({ ...s.mgr.headers, 'Idempotency-Key': randomUUID() });
+      expect(order.status, JSON.stringify(order.body)).not.toBe(200);
       // the lead never had exact values of others in the file: nothing to lose
       await h
         .http()
