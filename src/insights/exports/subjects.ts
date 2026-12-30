@@ -53,6 +53,23 @@ export function customersStillVisible(
  * The same for a source whose customers are open by one of several openings (a report, §6.6): a customer is in the file's
  * area while one of them opens it.
  */
+/**
+ * A check of many ids (a list of a file against the scope now): PostgreSQL would otherwise often choose a nested loop
+ * from statistics older than the list, which grows with the square of its length. Hash joins only, for this statement;
+ * the setting ends with it (a rollback to the savepoint, not only a release, that would keep it).
+ */
+export async function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
+  await tx.$executeRaw`SAVEPOINT export_ids`;
+  try {
+    await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+    return await ask();
+  } finally {
+    // a lost connection has nothing left to undo
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT export_ids`.catch(() => undefined);
+    await tx.$executeRaw`RELEASE SAVEPOINT export_ids`.catch(() => undefined);
+  }
+}
+
 export async function customersStillOpen(
   scope: ScopeService,
   tx: Tx,
@@ -65,11 +82,14 @@ export async function customersStillOpen(
   const visible = any((v) => scope.customerSql(v, 'c'));
   if (!file.hashed) {
     // an id that does not exist any more is not visible either
-    const [r] = await tx.$queryRaw<{ gone: boolean }[]>`
+    const [r] = await withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<{ gone: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM unnest(${file.subjects.customerIds}::uuid[]) f(id)
           LEFT JOIN customers c ON c.id = f.id
-         WHERE c.id IS NULL OR ${visible} IS NOT TRUE) AS gone`;
+         WHERE c.id IS NULL OR ${visible} IS NOT TRUE) AS gone`,
+    );
     return r?.gone === false;
   }
   /*

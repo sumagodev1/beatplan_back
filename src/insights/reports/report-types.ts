@@ -240,6 +240,12 @@ type DatasetBase = {
   /** Own filters that ask for the value of a column: only for whoever may see that column */
   filterColumns?: Readonly<Record<string, string>>;
   /**
+   * Own filters that read a column with keys of its own and are still open to everybody: for whom the column is closed
+   * they choose by what is open (RPT-10 `state` → `visits`). What they chose still tells about the column, so a file keeps
+   * its opening (§6.6).
+   */
+  filterUses?: Readonly<Record<string, string>>;
+  /**
    * Columns of measures that the closure froze: a closed week has them although its live facts are not complete. `source`
    * then also delivers the value of today as `<key>__l` (§2.7)
    */
