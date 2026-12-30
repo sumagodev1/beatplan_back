@@ -301,6 +301,18 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
       expect((await figures({ codes: ['visit_adherence_pct'] }, m.s)).subject).toMatchObject({ kind: 'ME' });
     });
 
+    it('the screen for everybody and the key of a figure only for my node: without a subject my node, not only me', async () => {
+      const m = await viewer(
+        [['ORG_REPORTING', f.nodes.north]],
+        [
+          { scope: 'ORG', keys: ['portal.org.access', 'dashboard.team.view'] },
+          { scope: 'REPORTING_SUBTREE', keys: ['visit.record.view', 'plan.record.view'] },
+        ],
+      );
+      const r = await figures({ codes: ['visit_adherence_pct'] }, m.s);
+      expect(r.subject).toMatchObject({ kind: 'NODE', id: f.nodes.north });
+    });
+
     it('what is outside the scope answers like an unknown id, also in a request that breaks a rule', async () => {
       const m = await viewer([['ORG_REPORTING', f.nodes.north]], [{ scope: 'REPORTING_SUBTREE', keys: KEYS }]);
       const nobody = '00000000-0000-4000-8000-000000000000';

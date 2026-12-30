@@ -536,6 +536,18 @@ export class FiguresService {
     ];
   }
 
+  /** Ranges of this answer whose coverage has to be calculated; items with a different depth are read apart. */
+  async toCalculate(tx: Tx, p: FigurePlan): Promise<number> {
+    const groups = new Map<string, Ask[]>();
+    for (const item of p.items) {
+      const key = JSON.stringify(item.opening.limit);
+      groups.set(key, [...(groups.get(key) ?? []), ...this.asksOf(p, item)]);
+    }
+    let n = 0;
+    for (const asks of groups.values()) n += await this.engine.toCalculate(tx, p.c, p.c.since, asks);
+    return n;
+  }
+
   private frozen(p: FigurePlan, item: Planned, s: Spot): boolean {
     if (item.type) return false; // a target keeps its own closed values (kpi_snapshots)
     const f = this.versionFor(p.c, item.kpi, s)?.formula ?? null;
