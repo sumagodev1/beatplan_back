@@ -30,6 +30,9 @@ export function crossFieldIssues(before: PolicyDoc, after: PolicyDoc): PolicyIss
   const limit = valueAt(after, 'gps.checkInDistanceLimitM');
   const radius = valueAt(after, 'visit.radiusM');
   if (typeof limit !== 'number' || typeof radius !== 'number') return [];
+  // only a save that changes one of the two is checked: an organization that was already so (a radius stored under the
+  // old name visitRadiusMeters above the limit) can still save every other setting (review of B6d)
+  if (valueAt(before, 'gps.checkInDistanceLimitM') === limit && valueAt(before, 'visit.radiusM') === radius) return [];
   const shown = Math.ceil(limit / 100) * 100;
   if (shown >= radius) return [];
   if (valueAt(before, 'gps.checkInDistanceLimitM') !== limit || valueAt(before, 'visit.radiusM') === radius)
