@@ -4,6 +4,7 @@ import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { ExportsModule } from './exports/exports.module.js';
+import { ReportExportSource } from './exports/report-source.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
@@ -72,6 +73,7 @@ import { ReportsService } from './reports/reports.service.js';
     ReportReader,
     ReportGate,
     ReportsService,
+    ReportExportSource,
     ReportSettingsService,
     AttendanceReports,
     LeaveReports,

@@ -715,28 +715,50 @@ export const ReportSettingsList = z.array(ReportSettings).meta({ id: 'ReportSett
 
 const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);
 export const EXPORT_LISTS = ['CUSTOMERS'] as const;
-/** What is exported. Reports, views and builder queries are added here when they are sources (§6.1). */
-export const ExportSourceRef = z
-  .object({ list: z.enum(EXPORT_LISTS) })
-  .strict()
-  .meta({ id: 'ExportSourceRef' });
+/** A list of the screens as a source (§6.9). */
+const ExportListRef = z.object({ list: z.enum(EXPORT_LISTS) }).strict();
+/** A standard report as a source (§6.1, B7b): its code, as in GET /reports/:code. */
+const ExportReportRef = z.object({ report: z.string().min(1).max(64) }).strict();
+/** What is exported: a list or a report. Views and builder queries are added here when they are sources (§6.1). */
+export const ExportSourceRef = z.union([ExportListRef, ExportReportRef]).meta({ id: 'ExportSourceRef' });
 
 /** The filters of GET /admin/customers, without page and sort: the file is in the order of the customer code. */
 export const CustomerExportFilters = CustomersQuery.omit({ page: true, pageSize: true, sort: true })
   .strict()
   .meta({ id: 'CustomerExportFilters' });
 
+const ExportFile = {
+  /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
+  format: ExportFormat,
+  /** Language of the headings; left out: the language of the person */
+  locale: z.enum(['en', 'hi', 'mr']).optional(),
+};
+/** A list as a file (the customer list). */
 export const ExportCreateRequest = z
   .object({
-    source: ExportSourceRef,
+    source: ExportListRef,
     filters: CustomerExportFilters.default({}),
-    /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
-    format: ExportFormat,
-    /** Language of the headings; left out: the language of the person */
-    locale: z.enum(['en', 'hi', 'mr']).optional(),
+    ...ExportFile,
   })
   .strict()
   .meta({ id: 'ExportCreateRequest' });
+
+/**
+ * A report as a file (§6.1): the request of POST /reports/:code/run without page and page size. The period is fixed to
+ * days when the job is made, so a preset such as "this month" does not move while the file waits or an attempt is
+ * repeated; "Create it again" asks anew and takes the preset from that day.
+ */
+export const ExportReportRequest = z
+  .object({
+    source: ExportReportRef,
+    ...ReportRunRequest.omit({ page: true, pageSize: true }).shape,
+    ...ExportFile,
+  })
+  .strict()
+  .meta({ id: 'ExportReportRequest' });
+
+/** Body of POST /reports/exports: a list or a report, told apart by `source`. */
+export const ExportRequestBody = z.union([ExportCreateRequest, ExportReportRequest]).meta({ id: 'ExportRequestBody' });
 
 export const ExportListQuery = PageQuery;
 

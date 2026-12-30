@@ -8,7 +8,7 @@ import {
   type EXPORT_LISTS,
   type ExportCreateRequest,
   type ExportListQuery,
-  type ExportSourceRef,
+  type ExportReportRequest,
 } from '../../contracts/insights.js';
 import { FilesService } from '../../files/files.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
@@ -24,6 +24,8 @@ import { EXPORT_FORMATS, EXPORT_WRITERS, maxRowsOf } from './writers.js';
 type List = (typeof EXPORT_LISTS)[number];
 /** Lists a screen can export → their registered source. */
 export const LIST_SOURCES: Record<List, string> = { CUSTOMERS: 'list.customers' };
+/** Every standard report is one source; the code is part of what is stored (RPT-08 and later come by themselves). */
+export const REPORT_SOURCE = 'report';
 const FILE_DAYS = 7;
 
 /** The routes of the exports (PHASE11_CONTRACT §13.B7b) on top of the queue. */
@@ -48,6 +50,19 @@ export class ExportsService {
         source: { ...input.source, filters: source },
         format: input.format,
         locale,
+      }),
+    );
+  }
+
+  /** A report as a file: the request of its run, the period fixed to days by the source. */
+  async report(auth: AuthContext, input: z.output<typeof ExportReportRequest>) {
+    const { format, locale, ...asked } = input;
+    return answer(
+      await this.queue.request(auth, {
+        kind: REPORT_SOURCE,
+        source: asked,
+        format,
+        locale: locale ?? (await this.language(auth)),
       }),
     );
   }
@@ -119,8 +134,12 @@ export class ExportsService {
   }
 }
 
-/** The stored request holds the source and its filters together; the answer shows them apart, without the source key. */
+/**
+ * The stored request holds the source and its filters together; the answer shows them apart, without the source key.
+ * Of a report only its code is the source; columns, order and search are part of the stored request, not of the answer.
+ */
 function answer({ kind: _kind, source, ...job }: ExportJobView) {
-  const { filters, ...ref } = source as { filters?: Record<string, unknown> } & z.output<typeof ExportSourceRef>;
-  return { ...job, source: ref, filters: filters ?? {} };
+  const s = source as { filters?: Record<string, unknown>; list?: List; source?: { report: string } };
+  const ref = s.source ? { report: s.source.report } : { list: s.list! };
+  return { ...job, source: ref, filters: s.filters ?? {} };
 }

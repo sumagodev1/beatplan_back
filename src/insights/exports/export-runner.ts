@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { detached } from '../../common/context/detached.js';
+import { AppError } from '../../common/errors/app-error.js';
 import { RequestContext } from '../../common/context/request-context.js';
 import { logger } from '../../common/logging/logger.js';
 import { CommitOutcomeUnknownError, isDatabaseBusy, isOverTime } from '../../common/prisma-errors.js';
@@ -26,7 +27,14 @@ import {
   RUNNING_PER_PERSON,
   storedOf,
 } from './export-job.js';
-import { type ExportBatch, ExportSources, type ExportViewer, SubjectSet } from './source.js';
+import {
+  type ExportBatch,
+  type ExportJobRef,
+  type ExportSource,
+  ExportSources,
+  type ExportViewer,
+  SubjectSet,
+} from './source.js';
 import { SinkFull, SpoolFile } from './spool.js';
 import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
 
@@ -331,13 +339,18 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /** Repeats a transaction while the database is busy. For steps that may run twice only. */
-  private async patient<T>(run: Run, fn: () => Promise<T>): Promise<T> {
+  /** `overTime`: a step that ran out of time is repeated as well (sources with `repeatsOverTime`) */
+  private async patient<T>(run: Run, fn: () => Promise<T>, overTime = false): Promise<T> {
     const until = Date.now() + exportTimes.patienceMs;
     for (let wait = exportTimes.busyWaitMs; ; wait = Math.min(wait * 2, exportTimes.busyMaxWaitMs)) {
       try {
         return await fn();
       } catch (e) {
-        if (!isBusy(e) || this.stopping || Date.now() + wait > until) throw e;
+        const late =
+          isOverTime(e instanceof CommitOutcomeUnknownError ? e.cause : e) ||
+          (e instanceof AppError && e.code === 'REPORT_TIMEOUT');
+        const repeat = isBusy(e) || (overTime && late);
+        if (!repeat || this.stopping || Date.now() + wait > until) throw e;
         logger.warn({ err: e, jobId: run.jobId, wait }, 'database busy: the step of the export is repeated');
       }
       await Promise.all([
@@ -421,19 +434,22 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       how: 'READ' | 'WRITE',
       fn: (tx: Tx, grant: unknown, read: <R>(f: () => Promise<R>) => Promise<R>, viewer: Viewer) => Promise<T>,
     ) =>
-      this.patient(run, () =>
-        this.prisma.withTenant(
-          run.tenantId,
-          async (tx) => {
-            if (how === 'READ') await tx.$executeRaw`SELECT set_config('transaction_read_only', 'on', true)`;
-            // before the person and the organization are read: whoever changes them drops the files under this lock
-            else await lockExports(tx, run.tenantId);
-            const c = await this.access.check(tx, run.userId, run.tenantId, source, job.definition);
-            if (!c.allowed) throw new StopRun('CANCELLED', 'ACCESS_LOST');
-            return fn(tx, c.grant, (f) => this.access.as(c.viewer, f), c.viewer);
-          },
-          { timeoutMs: BATCH_TIMEOUT_MS },
-        ),
+      this.patient(
+        run,
+        () =>
+          this.prisma.withTenant(
+            run.tenantId,
+            async (tx) => {
+              if (how === 'READ') await tx.$executeRaw`SELECT set_config('transaction_read_only', 'on', true)`;
+              // before the person and the organization are read: whoever changes them drops the files under this lock
+              else await lockExports(tx, run.tenantId);
+              const c = await this.access.check(tx, run.userId, run.tenantId, source, job.definition);
+              if (!c.allowed) throw new StopRun('CANCELLED', 'ACCESS_LOST');
+              return fn(tx, c.grant, (f) => this.access.as(c.viewer, f), c.viewer);
+            },
+            { timeoutMs: BATCH_TIMEOUT_MS },
+          ),
+        how === 'READ' && source.repeatsOverTime === true,
       );
 
     await writer.begin();
@@ -456,24 +472,46 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       if (this.stopping) throw new StopRun('SHUTDOWN');
       if (Date.now() > deadline) throw new StopRun('FAILED', 'TIME_LIMIT');
       const from: Prisma.JsonValue | null = after;
-      const b: ExportBatch<Prisma.JsonValue> = await step('READ', (tx, grant, read, viewer) =>
+      const { b, viewer } = await step('READ', (tx, grant, read, viewer) =>
         read(async () => {
           const now = await scopeOf(tx, viewer, grant);
           drifted ||= now.type !== scope.type || now.hash !== scope.hash;
-          return source.batch(tx, { grant, job, after: from, limit: EXPORT_BATCH, order: stored.orderApplied });
+          const order = stored.orderApplied;
+          const b: ExportBatch<Prisma.JsonValue> = await source.batch(tx, {
+            grant,
+            job,
+            after: from,
+            limit: EXPORT_BATCH,
+            order,
+          });
+          return { b, viewer };
         }),
       );
       rows += b.rows.length;
       if (rows > maxRows) throw new StopRun('FAILED', 'TOO_MANY_ROWS');
       hashed = !subjects.add(b.subjects);
       if (hashed && drifted) throw this.changed(j);
+      // nobody's location data goes into the file before its reading is logged
+      if (b.located?.length) await this.locate(run, source, viewer, job, b.located);
       if (b.rows.length) await writer.rows(b.rows);
       await this.patient(run, () => this.save(run, { progressRows: rows, busyUntil: null }));
       after = b.next;
       more = after !== null;
     }
+    // totals and what only the whole file can say: once, with the person's rights of this moment
+    const done = source.finish
+      ? await step('READ', (tx, grant, read, viewer) =>
+          read(async () => ({ f: await source.finish!(tx, { grant, job }), viewer })),
+        )
+      : null;
+    if (done?.f.subjects) {
+      hashed = !subjects.add(done.f.subjects);
+      if (hashed && drifted) throw this.changed(j);
+    }
+    if (done?.f.located?.length) await this.locate(run, source, done.viewer, job, done.f.located);
+    const closing = done?.f.info ?? [];
     const finishedAt = new Date();
-    await writer.end({ finishedAt, rows });
+    await writer.end({ finishedAt, rows, lines: [...closing, ...(done?.f.totals ?? [])] });
     const sha256 = await spool.finish();
 
     const collected = subjects.view();
@@ -531,6 +569,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         busyUntil: null,
         finishedAt: new Date(),
         expiresAt: retainUntil,
+        // the job's list shows what the file says at its end as well
+        ...(closing.length
+          ? { definition: { ...stored, info: [...stored.info, ...closing] } as unknown as Prisma.InputJsonObject }
+          : {}),
       });
       const scopeHash = hashed ? scope.hash : null;
       await tx.exportJobSubject.create({
@@ -551,6 +593,23 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
       throw e;
     }
+  }
+
+  /** The location log of people whose data is about to go into the file: a short write of its own. */
+  private async locate(
+    run: Run,
+    source: ExportSource,
+    viewer: Viewer,
+    job: ExportJobRef<unknown>,
+    people: readonly string[],
+  ): Promise<void> {
+    if (!source.logLocation)
+      throw new Error(`Export source ${source.key} shows location data but logs no reading of it`);
+    await this.patient(run, () =>
+      this.prisma.withTenant(run.tenantId, (tx) =>
+        this.access.as(viewer, () => source.logLocation!(tx, viewer, job, people)),
+      ),
+    );
   }
 
   /**

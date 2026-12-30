@@ -15,8 +15,24 @@ export type ExportViewer = {
 export type ExportOrder = 'REQUESTED' | 'DEFAULT';
 /** Whose records are in the file: collected from the batches, stored with the job, given to the access checks. */
 export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[] };
-/** `subjects` is no option: a file whose people nobody noted down could never be checked at the download. */
-export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects: ExportSubjects };
+/**
+ * `subjects` is no option: a file whose people nobody noted down could never be checked at the download. `located`:
+ * people whose location data the rows show (other than the person who asked); the frame writes the location log for
+ * them in a step of its own (the batch is read-only) before the rows go into the file.
+ */
+export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects: ExportSubjects; located?: string[] };
+export type ExportLine = { label: string; value: string };
+/** What a source says once all rows are read (`ExportSource.finish`). */
+export type ExportFinish = {
+  /** Lines that only the whole file can say (data still being prepared, a corrected structure): file and job list */
+  info?: ExportLine[];
+  /** The totals of the file's records, as label and value: in the file only (XLSX information sheet, end of a PDF) */
+  totals?: ExportLine[];
+  /** People whose location data the totals show (as `ExportBatch.located`) */
+  located?: string[];
+  /** Records behind the totals that no row names (as `ExportBatch.subjects`) */
+  subjects?: ExportSubjects;
+};
 
 /** Collects ids up to `max`; above it, it lets go of them all, so its memory has a limit whatever a source returns. */
 export class SubjectSet {
@@ -115,6 +131,21 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
    * without it is never narrower.
    */
   narrower?(viewer: ExportViewer, definition: D): boolean;
+  /**
+   * A batch that ran out of time is read again (with the database's patience of the frame) instead of failing the
+   * attempt: for sources whose batches can be slow for a moment under load (reports, §6.2).
+   */
+  repeatsOverTime?: boolean;
+  /**
+   * After the last batch, in a read-only step with a fresh grant like a batch: totals and the lines that only the whole
+   * file can say. A CSV has no place for them (§6.1, §6.3).
+   */
+  finish?(tx: Tx, o: { grant: G; job: ExportJobRef<D> }): Promise<ExportFinish>;
+  /**
+   * Writes the location log for people of `located` (`location_access_audit`, §6.8) in a write step of its own, before
+   * the rows that show them go into the file. Needed by every source whose batches can name located people.
+   */
+  logLocation?(tx: Tx, viewer: ExportViewer, job: ExportJobRef<D>, people: readonly string[]): Promise<void>;
   /** A query with one row per row of the file; the frame counts it, or asks the planner when counting takes too long. */
   countQuery(grant: G, definition: D): Prisma.Sql;
   /**
