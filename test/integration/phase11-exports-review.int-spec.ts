@@ -273,21 +273,23 @@ describeDb('Phase 11 B7b — security review of the customer export', () => {
     try {
       const mine = await ask('X-0000');
       await runner.drain();
-      const { kind, format, locale, source, definition, expiresAt } = await job(mine);
-      const copy = (createdBy: string) =>
-        h.owner.exportJob.create({
-          data: {
-            tenantId,
-            kind,
-            format,
-            locale,
-            status: 'READY',
-            source: source!,
-            definition: definition!,
-            expiresAt,
-            createdBy,
-          },
+      const { kind, format, locale, source, definition, expiresAt, fileId } = await job(mine);
+      const {
+        id: _file,
+        exif: _exif,
+        storageKey,
+        ...file
+      } = await h.owner.fileMetadata.findUniqueOrThrow({
+        where: { id: fileId! },
+      });
+      /** The same export of somebody else, with a file of its own */
+      const copy = async (createdBy: string) => {
+        const own = await h.owner.fileMetadata.create({
+          data: { ...file, id: randomUUID(), ownerUserId: createdBy, storageKey: `${storageKey}-${createdBy}` },
         });
+        const what = { kind, format, locale, status: 'READY' as const, source: source!, definition: definition! };
+        return h.owner.exportJob.create({ data: { tenantId, ...what, expiresAt, fileId: own.id, createdBy } });
+      };
       const lost = await person('E3', '9876511103');
       const keeps = await person('E4', '9876511106');
       const without = await person('E5', '9876511105');
