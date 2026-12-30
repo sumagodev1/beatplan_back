@@ -557,6 +557,51 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
 
   // ───────────────────────────── the owner leaves ─────────────────────────────
 
+  it('private views stay for LOCKED or SUSPENDED people and for a person who came back; shared views are never deleted (P11-B157)', async () => {
+    const prisma = h.app.get(PrismaService);
+    const later = new Date(Date.now() + 31 * 86_400_000);
+    const drop = () => prisma.withTenant(org.tenantId, (tx) => dropPrivateViews(tx, org.tenantId, later));
+    const make = (who: string, visibility: string) =>
+      h.owner.savedReportView.create({
+        data: {
+          tenantId: org.tenantId,
+          ownerUserId: ids[who]!,
+          name: `Kept ${who} ${visibility}`,
+          source: 'BUILDER',
+          visibility,
+          query: { dataset: 'attendance_day', columns: [{ field: 'date' }] },
+        },
+      });
+    const reader = await make('reader', 'PRIVATE');
+    const novisit = await make('novisit', 'PRIVATE');
+    const mine = await make('manager', 'PRIVATE');
+    const shared = await make('manager', 'SHARED');
+    const alive = async (id: string) =>
+      (await h.owner.savedReportView.findUniqueOrThrow({ where: { id } })).deletedAt === null;
+    const status = (who: string, s: 'ACTIVE' | 'LOCKED' | 'SUSPENDED' | 'INACTIVE' | 'EXITED') =>
+      h.owner.user.update({ where: { id: ids[who]! }, data: { status: s } });
+    try {
+      await status('reader', 'LOCKED');
+      await status('novisit', 'SUSPENDED');
+      // left and came back before the 30 days were over
+      await status('manager', 'INACTIVE');
+      await status('manager', 'ACTIVE');
+      await drop();
+      expect([await alive(reader.id), await alive(novisit.id), await alive(mine.id), await alive(shared.id)]).toEqual([
+        true,
+        true,
+        true,
+        true,
+      ]);
+      // gone for good: the private view goes, the shared one stays
+      await status('manager', 'EXITED');
+      await drop();
+      expect([await alive(mine.id), await alive(shared.id), await alive(reader.id)]).toEqual([false, true, true]);
+    } finally {
+      for (const who of ['reader', 'novisit', 'manager']) await status(who, 'ACTIVE');
+    }
+  });
+
   it('when the owner leaves, shared views go to the organization and private ones are deleted after 30 days', async () => {
     const one = await save('subshare', {
       view: { ...builderView({ columns: [{ field: 'date' }] }).view, name: 'Team days' },

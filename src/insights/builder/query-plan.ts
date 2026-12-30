@@ -534,7 +534,7 @@ function rollupJoin(
     ) ${a} ON ${a}.__parent = s.__key`;
 }
 
-/** The value of a rollup on its row: a count or sum of no records is 0 (P11-B152) */
+/** The value of a rollup on its row: a count or sum of no records is 0 (P11-B155) */
 function rollupColumns(alias: string, fn: AggregateFn): Prisma.Sql[] {
   const a = Prisma.raw(alias);
   if (fn === 'AVG')

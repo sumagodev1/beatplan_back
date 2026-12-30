@@ -4,7 +4,7 @@ import { expr, L } from './fields.js';
 
 /**
  * §5.5 Ageing of records with a workflow: whole organization days since the last change of state (the last row of
- * `workflow_transitions_log` that set a state, P11-B153), else since the record was made; and the age group of the
+ * `workflow_transitions_log` that set a state, P11-B156), else since the record was made; and the age group of the
  * organization's master list `ageing_bucket` (`metadata.fromDays` / `toDays`, toDays null = open).
  */
 function days(entityKey: string) {
