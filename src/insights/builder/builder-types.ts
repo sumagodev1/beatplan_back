@@ -17,12 +17,23 @@ export type Sensitivity = (typeof FIELD_SENSITIVITIES)[number];
 export type Operator = (typeof BUILDER_OPERATORS)[number];
 export type AggregateFn = (typeof AGGREGATE_FNS)[number];
 
-/** What a dataset's source and field expressions may use: the organization's clock. Never anything of a request. */
+/** What a dataset's source and field expressions may use: the organization's clock, and the limit of §4.2d. */
 export type SourceContext = {
   tenantId: string;
   today: IsoDay;
   timezone: string;
   weekStart: number;
+  /**
+   * §4.2d: how the check-in distance of a visit is limited for this caller; null while the GPS module is not in effect
+   * (every distance exact). The one thing of the caller in here: who it is and whom it may follow (P11-C72).
+   */
+  distance: DistanceRule | null;
+};
+export type DistanceRule = {
+  /** a full 100, 100 to 10,000 m */
+  limitM: number;
+  /** "the caller sees this person's positions": the person itself, or in scope with gps.timeline.view */
+  exact: (user: Prisma.Sql) => Prisma.Sql;
 };
 
 export type FieldDef = {
@@ -54,6 +65,11 @@ export type FieldDef = {
   personal?: boolean;
   /** number: whole values (days), shown without decimals */
   whole?: boolean;
+  /**
+   * number: the places it is shown with; the value itself is rounded to them, so a filter, a sort or a group never
+   * tells more than the cell (a position: 6, about 10 cm)
+   */
+  decimals?: number;
   /** Defaults by type; a field can switch one off */
   groupable?: boolean;
   sortable?: boolean;
@@ -128,7 +144,8 @@ export const col =
   };
 
 export const NUMERIC: ReadonlySet<FieldType> = new Set(['number', 'money', 'percent', 'duration', 'km']);
-const ORDERED: ReadonlySet<FieldType> = new Set([...NUMERIC, 'date', 'datetime', 'time']);
+/** meters: a distance limited by §4.2d, never added up or averaged, for nobody */
+const ORDERED: ReadonlySet<FieldType> = new Set([...NUMERIC, 'meters', 'date', 'datetime', 'time']);
 const CODED: ReadonlySet<FieldType> = new Set(['status', 'master', 'user', 'node', 'customer']);
 export const isNumeric = (t: FieldType) => NUMERIC.has(t);
 export const isDate = (t: FieldType) => t === 'date' || t === 'datetime';
@@ -155,7 +172,8 @@ export function aggregatesOf(f: Pick<FieldDef, 'type' | 'aggregatable' | 'groupa
 }
 
 export const groupableOf = (f: Pick<FieldDef, 'type' | 'groupable'>): boolean =>
-  f.groupable ?? (f.type !== 'number' && f.type !== 'money' && f.type !== 'km' && f.type !== 'duration');
+  f.groupable ??
+  (f.type !== 'number' && f.type !== 'money' && f.type !== 'km' && f.type !== 'duration' && f.type !== 'meters');
 export const sortableOf = (f: Pick<FieldDef, 'sortable'>): boolean => f.sortable ?? true;
 export const aggregatableOf = (f: Pick<FieldDef, 'type' | 'aggregatable' | 'groupable'>): boolean =>
   aggregatesOf(f).some((fn) => fn !== 'COUNT');

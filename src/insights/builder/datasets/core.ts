@@ -1,7 +1,9 @@
 import { Prisma } from '../../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
+import { HANDED_OVER } from '../../../contracts/system-reason.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { type DatasetDef, personOwner, type SourceContext } from '../builder-types.js';
+import { checkInDistance } from './distance.js';
 import { COMMON as C, contact, expr, field, L, LOCATION, minutesBetween } from './fields.js';
 
 /**
@@ -163,8 +165,14 @@ const visit: DatasetDef = {
     field('check_out_at', L('Check-out', 'चेक-आउट', 'चेक-आउट'), 'datetime'),
     field('duration_min', L('Time spent', 'बिताया समय', 'घालवलेला वेळ'), 'duration'),
     field('productive', L('Productive', 'उत्पादक', 'उत्पादक'), 'boolean'),
-    // P11-C70: the distance to the customer and the result of the radius are part of the visit, no location log
-    field('check_in_distance_m', L('Distance from customer (m)', 'ग्राहक से दूरी (मी)', 'ग्राहकापासून अंतर (मी)'), 'number'),
+    // P11-C70: the distance to the customer and the result of the radius are part of the visit, no location log;
+    // limited by §4.2d for whoever may not see this person's positions (checkInDistance)
+    expr(
+      'check_in_distance_m',
+      L('Distance from customer (m)', 'ग्राहक से दूरी (मी)', 'ग्राहकापासून अंतर (मी)'),
+      'meters',
+      (s, ctx) => checkInDistance(s, ctx),
+    ),
     field('radius_result', L('Within the radius', 'दायरे के अंदर', 'त्रिज्येच्या आत'), 'text'),
     field(
       'check_in_lat',
@@ -232,8 +240,9 @@ const customer: DatasetDef = {
     field('district', L('District', 'ज़िला', 'जिल्हा'), 'text'),
     field('state', L('State', 'राज्य', 'राज्य'), 'text'),
     field('pin_code', L('Postal code', 'पिन कोड', 'पिन कोड'), 'text', 'pin_code', 'NONE', { term: 'pin_code' }),
-    field('lat', L('Latitude', 'अक्षांश', 'अक्षांश'), 'number', 'lat', 'LOCATION', LOCATION),
-    field('lng', L('Longitude', 'देशांतर', 'रेखांश'), 'number', 'lng', 'LOCATION', LOCATION),
+    // the place of an address is no position of a person: no gps.timeline.view, no location log (P11-B131)
+    field('lat', L('Latitude', 'अक्षांश', 'अक्षांश'), 'number', 'lat', 'NONE', { decimals: 6 }),
+    field('lng', L('Longitude', 'देशांतर', 'रेखांश'), 'number', 'lng', 'NONE', { decimals: 6 }),
     field('created_at', C.created, 'datetime', 'created_at', 'NONE', { dateField: true }),
   ],
 };
@@ -306,8 +315,8 @@ const task: DatasetDef = {
       L('Overdue', 'समय से पीछे', 'मुदत संपली'),
       'boolean',
       (s, ctx) =>
-        // the organization's clock, never the database's own: a parameter
-        Prisma.sql`(${s}.closed_at IS NULL AND ${s}.due_at < ${new Date(`${ctx.today}T00:00:00Z`)}::timestamptz)`,
+        // the organization's clock, never the database's own: the start of its day in its own time zone
+        Prisma.sql`(${s}.closed_at IS NULL AND ${s}.due_at < (${ctx.today}::date::timestamp AT TIME ZONE ${ctx.timezone}))`,
     ),
     field('closed_at', L('Closed at', 'बंद होने का समय', 'बंद होण्याची वेळ'), 'datetime', 'closed_at', 'NONE', {
       dateField: true,
@@ -569,7 +578,10 @@ const carryForward: DatasetDef = {
   viewKeys: [PERM.planView],
   // the row names both people: both must be in scope
   owner: { parts: [{ person: '__user' }, { person: '__from' }], join: 'ALL' },
-  source: (ctx) => Prisma.sql`SELECT f.*, f.id::text AS __key, f.new_user_id AS __user, f.original_user_id AS __from
+  // what a hand-over wrote is a personnel matter (P11-C65): its reason is HANDED_OVER, as RPT-22 shows it (shownReason),
+  // in the source, so a filter, a group and the value all see the same
+  source: (ctx) => Prisma.sql`SELECT f.*, f.id::text AS __key, f.new_user_id AS __user, f.original_user_id AS __from,
+        CASE WHEN f.remark = ${HANDED_OVER} THEN ${HANDED_OVER} ELSE f.reason_code END AS __reason
       FROM carry_forward_records f WHERE f.tenant_id = ${t(ctx)}`,
   dateFields: ['original_date', 'new_date', 'created_at'],
   defaultPeriod: 'THIS_MONTH',
@@ -582,7 +594,7 @@ const carryForward: DatasetDef = {
     field('to_employee', L('To', 'को', 'कडे'), 'user', 'new_user_id', 'NONE', { term: 'employee' }),
     field('customer', C.customer, 'customer', 'customer_id', 'NONE', { term: 'customer' }),
     field('decision', L('Decision', 'निर्णय', 'निर्णय'), 'master', 'decision', 'NONE', { list: 'pending_visit_action' }),
-    field('reason', L('Reason', 'कारण', 'कारण'), 'master', 'reason_code', 'NONE', { list: 'missed_reason' }),
+    field('reason', L('Reason', 'कारण', 'कारण'), 'master', '__reason', 'NONE', { list: 'missed_reason' }),
     field('chain_count', L('Times carried', 'कितनी बार आगे बढ़ाया', 'किती वेळा पुढे नेले'), 'number'),
     field('closed_at', L('Closed at', 'बंद होने का समय', 'बंद होण्याची वेळ'), 'datetime'),
     field('created_at', C.created, 'datetime', 'created_at', 'NONE', { dateField: true }),

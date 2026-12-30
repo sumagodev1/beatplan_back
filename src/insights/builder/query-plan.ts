@@ -116,7 +116,7 @@ function valueOf(type: FieldType, v: unknown): string | number | boolean | null 
 
 /** The SQL type a value of a field is compared as. */
 const castOf = (t: FieldType): Prisma.Sql => {
-  if (isNumeric(t)) return Prisma.raw('numeric');
+  if (isNumeric(t) || t === 'meters') return Prisma.raw('numeric');
   if (isDate(t)) return Prisma.raw('date');
   if (t === 'boolean') return Prisma.raw('boolean');
   if (ID_TYPES.has(t)) return Prisma.raw('uuid');

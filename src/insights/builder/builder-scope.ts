@@ -32,13 +32,15 @@ export function ownerScope(scope: ScopeService, owner: Owner, open: readonly Vis
   const join = owner.join === 'ALL' ? ' AND ' : ' OR ';
   return Prisma.sql`(${Prisma.join(
     open.map((v) =>
-      scope.perGrant(
-        v,
-        (one) =>
-          Prisma.sql`(${Prisma.join(
-            owner.parts.map((p) => partSql(scope, one, p, today)),
-            join,
-          )})`,
+      scope.perGrant(v, (one, grant) =>
+        // ORG: every row of the organization, also one without a person or node (a plan of nobody, a target of no
+        // node); a subtree or OWN keeps the check that the part is there and in it
+        grant === 'ORG'
+          ? Prisma.sql`TRUE`
+          : Prisma.sql`(${Prisma.join(
+              owner.parts.map((p) => partSql(scope, one, p, today)),
+              join,
+            )})`,
       ),
     ),
     ' OR ',

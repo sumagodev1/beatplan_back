@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate } from './common.js';
+import { IsoDate, PlainText } from './common.js';
 import { PERIOD_PRESETS, ReportResult, ReportRunFilters } from './insights.js';
 
 /** Phase 11 report builder (PHASE11_CONTRACT §5, module B8): datasets, the query, saved views and sharing. */
@@ -17,6 +17,8 @@ export const BUILDER_FIELD_TYPES = [
   'percent',
   'duration',
   'km',
+  /** a check-in distance, limited by §4.2d: the cell is `{ value, over? }` */
+  'meters',
   'user',
   'node',
   'customer',
@@ -59,8 +61,8 @@ export const BUILDER_LIMITS = {
   viewsPerPerson: 200,
 } as const;
 
-const FieldKey = z.string().min(1).max(120);
-const Label = z.string().trim().min(1).max(120);
+const FieldKey = PlainText.min(1).max(120);
+const Label = PlainText.trim().min(1).max(120);
 const CodedLabel = z.object({ code: z.string(), label: z.string() });
 
 // ───────────────────────────── metadata (§5.2) ─────────────────────────────
@@ -124,7 +126,7 @@ export const BuilderDataset = z
   .meta({ id: 'BuilderDataset' });
 
 export const BuilderValuesQuery = z
-  .object({ field: FieldKey, q: z.string().trim().max(80).optional() })
+  .object({ field: FieldKey, q: PlainText.trim().max(80).optional() })
   .strict()
   .meta({ id: 'BuilderValuesQuery' });
 export const BuilderValues = z
@@ -136,10 +138,10 @@ export const BuilderValues = z
 
 // ───────────────────────────── the query (§5.3) ─────────────────────────────
 
-const Scalar = z.union([z.string().max(200), z.number().finite(), z.boolean()]);
+const Scalar = z.union([PlainText.max(200), z.number().finite(), z.boolean()]);
 export const BuilderFilterValue = z.union([
   Scalar,
-  z.array(z.union([z.string().max(200), z.number().finite()])).max(100),
+  z.array(z.union([PlainText.max(200), z.number().finite()])).max(100),
 ]);
 export const BuilderFilter = z
   .object({
@@ -156,7 +158,7 @@ const BuilderPeriod = z.union([
 ]);
 export const ReportQuery = z
   .object({
-    dataset: z.string().min(1).max(120),
+    dataset: PlainText.min(1).max(120),
     /** Left out: the default period of the dataset (none for a dataset without one) */
     period: BuilderPeriod.optional(),
     /** Left out: the dataset's default date field */
@@ -219,8 +221,12 @@ export const BuilderQueryRequest = z
   .strict()
   .meta({ id: 'BuilderQueryRequest' });
 
+/** A distance of §4.2d: `over` when the real one is more than the shown limit */
+export const BuilderMeters = z
+  .object({ value: z.string(), over: z.literal(true).optional() })
+  .meta({ id: 'BuilderMeters' });
 export const BuilderCell = z
-  .union([z.string(), z.boolean(), z.null(), CodedLabel, z.object({ id: z.string(), name: z.string() })])
+  .union([z.string(), z.boolean(), z.null(), CodedLabel, z.object({ id: z.string(), name: z.string() }), BuilderMeters])
   .meta({ id: 'BuilderCell' });
 export const BuilderColumn = z.object({
   key: z.string(),

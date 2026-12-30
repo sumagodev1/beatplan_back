@@ -3,7 +3,8 @@ import { FIELD_SENSITIVITIES } from '../../contracts/builder.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { aggregatesOf, operatorsOf } from './builder-types.js';
-import { datasetOpen, fieldOpen, recordDataset } from './catalogue.js';
+import { datasetOpen, fieldOpen, recordDataset, titleField } from './catalogue.js';
+import { distanceLimit } from './datasets/distance.js';
 import { CORE_DATASETS } from './datasets/core.js';
 import { customFields } from './datasets/custom.js';
 
@@ -12,6 +13,7 @@ const ctx = {
   today: '2027-01-15',
   timezone: 'Asia/Kolkata',
   weekStart: 1,
+  distance: null,
 };
 const viewer = (keys: string[], modules: string[] = ['report_builder', 'visits', 'gps_tracking', 'customers']) => ({
   permissions: new Set(keys),
@@ -168,5 +170,41 @@ describe('builder catalogue: registry (§5.2)', () => {
     const sql = by.get('custom.note')!.sql(Prisma.sql`s`, ctx);
     expect(sql.sql).not.toContain('note');
     expect(sql.values).toContain('note');
+  });
+});
+
+describe('review of af6496f', () => {
+  const def = (fields: object[], titleTemplate?: string) =>
+    ({
+      schema: { version: 1, fields },
+      ...(titleTemplate ? { titleTemplate } : {}),
+      searchFields: [],
+      listColumns: [],
+      relations: [],
+      ownerMode: 'CREATOR',
+    }) as unknown as Parameters<typeof titleField>[0];
+  const text = (key: string, extra: object = {}) => ({ key, type: 'text', labels: { en: key }, ...extra });
+
+  it('S4: the title is as sensitive as the fields it is made of', () => {
+    expect(titleField(def([text('name'), text('note')]))?.sensitivity).toBe('NONE');
+    // without a template the first text field with a value is the title: any text field may be it
+    expect(titleField(def([text('name'), text('pan', { sensitive: true })]))).toBeNull();
+    const keyed = titleField(def([text('name'), text('pan', { sensitive: true, permission: 'kyc.view' })]));
+    expect([keyed?.sensitivity, keyed?.requires]).toEqual(['RESTRICTED', ['kyc.view']]);
+    // a template: only its own fields count
+    expect(titleField(def([text('name'), text('pan', { sensitive: true })], '{name}'))?.sensitivity).toBe('NONE');
+    expect(titleField(def([text('name'), text('pan', { sensitive: true })], '{name} {pan}'))).toBeNull();
+    const v = viewer(['kyc.view']);
+    expect(fieldOpen(keyed!, v)).toBe(true);
+    expect(fieldOpen(keyed!, viewer([]))).toBe(false);
+  });
+
+  it('§4.2d: the limit is a full 100, 1,000 m by default, never below the radius', () => {
+    expect(distanceLimit(undefined, 200)).toBe(1000);
+    expect(distanceLimit(undefined, 1450)).toBe(1500);
+    expect(distanceLimit(650, 200)).toBe(700);
+    expect(distanceLimit(300, 450)).toBe(500);
+    expect(distanceLimit(50_000, 200)).toBe(10_000);
+    expect(distanceLimit(20, 0)).toBe(100);
   });
 });

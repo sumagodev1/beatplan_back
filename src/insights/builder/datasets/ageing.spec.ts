@@ -4,7 +4,13 @@ import type { SourceContext } from '../builder-types.js';
 import { ageingFields } from './ageing.js';
 import { CORE_DATASETS } from './core.js';
 
-const ctx: SourceContext = { tenantId: 't-1', today: '2026-12-30', timezone: 'Asia/Kolkata', weekStart: 1 };
+const ctx: SourceContext = {
+  tenantId: 't-1',
+  today: '2026-12-30',
+  timezone: 'Asia/Kolkata',
+  weekStart: 1,
+  distance: null,
+};
 
 describe('ageing fields (§5.5)', () => {
   it('every dataset with a workflow has days_in_state and ageing_bucket, the others none', () => {

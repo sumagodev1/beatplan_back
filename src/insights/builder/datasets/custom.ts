@@ -22,20 +22,33 @@ const MOMENT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}/;
 const HHMM = /^[0-9]{2}:[0-9]{2}/;
 
 const text = (s: Prisma.Sql, key: string) => Prisma.sql`(${s}.__custom ->> ${key}::text)`;
-const guarded = (s: Prisma.Sql, key: string, re: RegExp, cast: Prisma.Sql) =>
-  Prisma.sql`(CASE WHEN ${text(s, key)} ~ ${re.source} THEN ${cast} END)`;
+/**
+ * The cast only of a value the database itself accepts as that type (pg_input_is_valid, PostgreSQL 16): a day like
+ * 2026-02-30 or a month 13 has the form but is no date, and must read as empty, never fail the answer for everybody.
+ */
+const guarded = (s: Prisma.Sql, key: string, re: RegExp, value: Prisma.Sql, type: string, cast: Prisma.Sql) =>
+  Prisma.sql`(CASE WHEN ${text(s, key)} ~ ${re.source} AND pg_input_is_valid(${value}, ${type}) THEN ${cast} END)`;
 
 function valueSql(type: FieldType, key: string): (s: Prisma.Sql) => Prisma.Sql {
   switch (type) {
     case 'number':
     case 'money':
-      return (s) => guarded(s, key, NUM, Prisma.sql`(${text(s, key)})::numeric`);
+      return (s) => guarded(s, key, NUM, text(s, key), 'numeric', Prisma.sql`(${text(s, key)})::numeric`);
     case 'date':
-      return (s) => guarded(s, key, DAY, Prisma.sql`left(${text(s, key)}, 10)::date`);
+      return (s) =>
+        guarded(
+          s,
+          key,
+          DAY,
+          Prisma.sql`left(${text(s, key)}, 10)`,
+          'date',
+          Prisma.sql`left(${text(s, key)}, 10)::date`,
+        );
     case 'datetime':
-      return (s) => guarded(s, key, MOMENT, Prisma.sql`(${text(s, key)})::timestamptz`);
+      return (s) => guarded(s, key, MOMENT, text(s, key), 'timestamptz', Prisma.sql`(${text(s, key)})::timestamptz`);
     case 'time':
-      return (s) => guarded(s, key, HHMM, Prisma.sql`left(${text(s, key)}, 5)`);
+      return (s) =>
+        guarded(s, key, HHMM, Prisma.sql`left(${text(s, key)}, 5)`, 'time', Prisma.sql`left(${text(s, key)}, 5)`);
     case 'boolean':
       return (s) =>
         Prisma.sql`(CASE WHEN jsonb_typeof(${s}.__custom -> ${key}::text) = 'boolean'

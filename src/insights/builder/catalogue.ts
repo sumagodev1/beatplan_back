@@ -1,7 +1,7 @@
 import type { EntityDefinition } from '../../entities/entity-definition.js';
 import { ENTITY_MODULE, entityPermissionKey } from '../../entities/entity-permissions.js';
 import { asDefinition } from '../../entities/entity-studio.service.js';
-import type { Field } from '../../form-engine/index.js';
+import { type Field, fieldIndex } from '../../form-engine/index.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -25,6 +25,28 @@ const fieldsOf = (schema: unknown): Field[] => {
   return Array.isArray(s?.fields) ? (s.fields as Field[]) : [];
 };
 
+type Marked = Field & { sensitive?: boolean; permission?: string };
+
+/**
+ * The title of a record is made of its fields (`recordTitle`): the fields of its template, else the first text field
+ * with a value, which can be any text field. When one of them is sensitive the title is too: it needs their keys, and
+ * one sensitive field without a key closes it (P11-B130). null: the title is not offered.
+ */
+export function titleField(def: EntityDefinition): FieldDef | null {
+  const schema = def.schema as Parameters<typeof fieldIndex>[0] | undefined;
+  const index = schema?.fields ? fieldIndex(schema) : new Map<string, Field>();
+  const sources: Marked[] = def.titleTemplate
+    ? [...def.titleTemplate.matchAll(/\{([^}]+)\}/g)].flatMap((m) => index.get(m[1]!) ?? [])
+    : fieldsOf(def.schema).filter((f) => f.type === 'text');
+  const sensitive = sources.filter((f) => f.sensitive);
+  if (sensitive.some((f) => !f.permission)) return null;
+  const keys = [...new Set(sensitive.map((f) => f.permission!))];
+  return field('title', C.title, 'text', 'title', keys.length ? 'RESTRICTED' : 'NONE', {
+    personal: true,
+    ...(keys.length ? { requires: keys } : {}),
+  });
+}
+
 /** The dataset of the records of one entity of the organization (`record:<entityKey>`). */
 export function recordDataset(key: string, labels: Labels, def: EntityDefinition): DatasetDef {
   const tree = def.nodeTreeKey ?? null;
@@ -32,8 +54,9 @@ export function recordDataset(key: string, labels: Labels, def: EntityDefinition
     parts: [{ person: '__user' }, ...(tree ? [{ node: '__node', tree }] : [])],
     join: 'ANY',
   };
+  const title = titleField(def);
   const fields: FieldDef[] = [
-    field('title', C.title, 'text', 'title', 'NONE', { personal: true }),
+    ...(title ? [title] : []),
     field('owner', L('Owner', 'स्वामी', 'मालक'), 'user', 'owner_user_id', 'NONE', { term: 'employee' }),
     ...(tree ? [field('node', L('Node', 'नोड', 'नोड'), 'node', 'node_id', 'NONE', { tree })] : []),
     ...(def.workflowKey
@@ -121,8 +144,46 @@ export async function loadDatasets(tx: Tx): Promise<DatasetDef[]> {
   // §5.5: the ageing of records with a workflow
   return [...core, ...records].map((d) => {
     const ageing = ageingFields(d);
-    return ageing.length ? { ...d, fields: [...d.fields, ...ageing] } : d;
+    return withPrecision(withFieldModules(ageing.length ? { ...d, fields: [...d.fields, ...ageing] } : d));
   });
+}
+
+const POSITION = /(^|[._])(lat|lng)$/;
+
+/**
+ * A position is shown with 6 places, any other number of location data with 2; the value is rounded to them in the SQL,
+ * so what a filter, a sort or a group compares is what the cell shows (review of af6496f).
+ */
+export function withPrecision(d: DatasetDef): DatasetDef {
+  const places = (f: FieldDef): number | undefined =>
+    f.type !== 'number'
+      ? undefined
+      : (f.decimals ?? (f.sensitivity === 'LOCATION' ? (POSITION.test(f.key) ? 6 : 2) : undefined));
+  if (!d.fields.some((f) => places(f) !== undefined)) return d;
+  return {
+    ...d,
+    fields: d.fields.map((f) => {
+      const n = places(f);
+      if (n === undefined) return f;
+      const sql = f.sql;
+      return { ...f, decimals: n, sql: (s, ctx) => Prisma.sql`round((${sql(s, ctx)})::numeric, ${n}::int)` };
+    }),
+  };
+}
+
+/** The module of the customers: a field that names a customer is closed without it, in any dataset. */
+export const CUSTOMERS_MODULE = 'customers';
+
+/**
+ * A field that names a customer needs the customers module, whatever its dataset (a visit, a task, a carried visit):
+ * with the module off it is not in the metadata, not in /values, not among the filter options, and using it is refused.
+ */
+export function withFieldModules(d: DatasetDef): DatasetDef {
+  if (!d.fields.some((f) => f.type === 'customer' && !f.module)) return d;
+  return {
+    ...d,
+    fields: d.fields.map((f) => (f.type === 'customer' && !f.module ? { ...f, module: CUSTOMERS_MODULE } : f)),
+  };
 }
 
 /** The keys that open the dataset for the builder: its own view keys besides the key that opens the builder. */

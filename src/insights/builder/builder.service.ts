@@ -15,9 +15,12 @@ import {
 } from '../../contracts/builder.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { OrgSetupService } from '../../org-setup/org-setup.service.js';
+import { PolicyService } from '../../policy/policy.service.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
+import type { Visible } from '../../rbac/scope.service.js';
+import { TRACKING_MODULE } from '../../tracking/tracking.service.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { Viewer } from '../kpi/catalogue.js';
 import { FiguresService } from '../kpi/figures.service.js';
@@ -37,6 +40,7 @@ import {
   type SourceContext,
 } from './builder-types.js';
 import { BUILDER_MODULE, datasetOpen, fieldKeys, fieldOpen, loadDatasets } from './catalogue.js';
+import { distanceLimit, overMark } from './datasets/distance.js';
 import { type Mode, type Output, plan, type Plan, type Query } from './query-plan.js';
 
 type Result = z.input<typeof ReportQueryResult>;
@@ -76,6 +80,7 @@ export class BuilderService {
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
     private readonly tracking: TrackingAdminService,
+    private readonly policy: PolicyService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -86,11 +91,45 @@ export class BuilderService {
     modules: ReadonlySet<string>,
   ): Promise<BuilderContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
+    const today = todayIn(s.timezone);
     return {
       auth,
       viewer: { permissions: authz.permissions, modules },
-      ctx: { tenantId: auth.tenantId, today: todayIn(s.timezone), timezone: s.timezone, weekStart: s.weekStart },
+      ctx: {
+        tenantId: auth.tenantId,
+        today,
+        timezone: s.timezone,
+        weekStart: s.weekStart,
+        distance: await this.distanceRule(tx, auth, authz, modules, today),
+      },
       language: await this.figures.languageOf(tx, auth),
+    };
+  }
+
+  /**
+   * §4.2d (P11-C72, P11-C73): only while the GPS module is in effect. Exact for the person of the row and for whoever has
+   * that person in scope with `gps.timeline.view`; the scope of the visit itself is the answer's own.
+   */
+  private async distanceRule(
+    tx: Tx,
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    today: string,
+  ): Promise<SourceContext['distance']> {
+    if (!modules.has(TRACKING_MODULE)) return null;
+    const { effective } = await this.policy.orgEffectiveIn(tx, auth.tenantId);
+    const at = (group: string, key: string): unknown => effective[group]?.[key];
+    const limitM = distanceLimit(at('gps', 'checkInDistanceLimitM'), at('visit', 'radiusM'));
+    const follows = authz.permissions.has(PERM.gpsTimelineView)
+      ? this.access.visible(auth, [[PERM.gpsTimelineView]])
+      : [];
+    return {
+      limitM,
+      exact: (user) =>
+        follows.length
+          ? Prisma.sql`(${user} = ${auth.userId}::uuid OR ${this.access.person(follows, user, today)})`
+          : Prisma.sql`(${user} = ${auth.userId}::uuid)`,
     };
   }
 
@@ -230,7 +269,20 @@ export class BuilderService {
       });
       const coded = f.type === 'status' || f.type === 'master' ? texts.values(f) : null;
       if (p.location) await this.logLocation(tx, c, p, scope);
-      return { values: rows.map((r) => ({ value: r.v, label: coded?.get(r.v) ?? r.label })) };
+      // §4.2a: a person outside the scope is no value one could filter by (a filter on them is refused anyway)
+      const outside = new Set(
+        f.type === 'user'
+          ? await this.peopleOutside(
+              tx,
+              c,
+              open,
+              rows.map((r) => r.v),
+            )
+          : [],
+      );
+      return {
+        values: rows.filter((r) => !outside.has(r.v)).map((r) => ({ value: r.v, label: coded?.get(r.v) ?? r.label })),
+      };
     });
   }
 
@@ -352,9 +404,12 @@ export class BuilderService {
       throw invalid('Too many groups', [
         { path: 'groupBy', code: 'TOO_MANY_GROUPS', params: { max: BUILDER_LIMITS.groups } },
       ]);
-    const names = await this.names(tx, p.outputs, rows);
+    const names = await this.names(tx, c, open, p.outputs, rows);
     const cells = (r: Row) =>
-      Object.fromEntries(p.outputs.map((x) => [x.key, this.cell(x, r[x.alias], texts, names)])) as Record<string, Cell>;
+      Object.fromEntries(p.outputs.map((x) => [x.key, this.cell(x, r[x.alias], texts, names, c.ctx)])) as Record<
+        string,
+        Cell
+      >;
     let body: Result['rows'];
     let totals: Result['totals'] = null;
     let total: number;
@@ -429,16 +484,17 @@ export class BuilderService {
       o.mode,
     );
     const rows = await this.read(tx, () => tx.$queryRaw<Row[]>(p.sql(scope, { offset: 0, limit: 500 })));
-    const names = await this.names(tx, p.outputs, rows);
+    const names = await this.names(tx, c, this.openings(c, d, p, o.opener), p.outputs, rows);
     const x = p.outputs[0]!;
     const aggs = p.outputs.slice(1);
     return {
       points: rows
         .filter((r) => Number(r.__level) === 1)
         .map((r) => ({
-          x: this.cell(x, r[x.alias], texts, names),
+          x: this.cell(x, r[x.alias], texts, names, c.ctx),
           y: aggs.map((a) => {
-            const v = this.cell(a, r[a.alias], texts, names);
+            const v = this.cell(a, r[a.alias], texts, names, c.ctx);
+            if (v && typeof v === 'object' && 'value' in v) return v.value;
             return typeof v === 'string' ? v : null;
           }),
         })),
@@ -461,8 +517,18 @@ export class BuilderService {
   }
 
   /** Names of the people, customers and nodes of the rows. */
-  private async names(tx: Tx, outputs: readonly Output[], rows: readonly Row[]): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+  /**
+   * The names of the ids of an answer. A person that a row names besides its own (who decided, who assigned, who the
+   * work came from) may be outside the caller's scope: then the name is shown as text, without the id (§4.2a).
+   */
+  private async names(
+    tx: Tx,
+    c: BuilderContext,
+    open: readonly Visible[],
+    outputs: readonly Output[],
+    rows: readonly Row[],
+  ): Promise<Names> {
+    const out = new Map<string, { name: string; outside: boolean }>();
     for (const type of ['user', 'customer', 'node'] as const) {
       const keys = outputs
         .filter(
@@ -475,12 +541,25 @@ export class BuilderService {
       const found = await tx.$queryRaw<{ id: string; name: string }[]>`
         SELECT n.id::text AS id, n.${Prisma.raw(t.name)} AS name FROM ${Prisma.raw(t.table)} n
          WHERE n.id = ANY(${ids}::uuid[])`;
-      for (const r of found) out.set(r.id, r.name);
+      const outside = type === 'user' ? new Set(await this.peopleOutside(tx, c, open, ids)) : new Set<string>();
+      for (const r of found) out.set(r.id, { name: r.name, outside: outside.has(r.id) });
     }
     return out;
   }
 
-  private cell(o: Output, v: unknown, texts: BuilderTexts, names: ReadonlyMap<string, string>): Cell {
+  /** The people of `ids` that the openings of the answer do not show (the rule of the figures, as the rows). */
+  private peopleOutside(tx: Tx, c: BuilderContext, open: readonly Visible[], ids: string[]): Promise<string[]> {
+    const person: FieldDef = {
+      key: 'person',
+      labels: { en: 'person' },
+      type: 'user',
+      sql: () => Prisma.empty,
+      sensitivity: 'NONE',
+    };
+    return idsOutside(tx, this.access.figures.scope, open, { field: person, ids, path: '' }, c.ctx.today);
+  }
+
+  private cell(o: Output, v: unknown, texts: BuilderTexts, names: Names, ctx: SourceContext): Cell {
     if (v === null || v === undefined) return null;
     // what the database gives back: text, numbers, dates; never an object
     const raw = v as string | number | bigint;
@@ -488,6 +567,11 @@ export class BuilderService {
       return whole(v);
     switch (o.type) {
       case 'number':
+        if (
+          o.field?.decimals !== undefined &&
+          (o.kind === 'FIELD' || o.kind === 'GROUP' || o.fn === 'MIN' || o.fn === 'MAX')
+        )
+          return new Prisma.Decimal((v as Num).toString()).toFixed(o.field.decimals);
         return o.field?.whole && o.kind !== 'AGGREGATE' && o.kind !== 'ROLLUP' ? whole(v) : decimal(v);
       case 'money':
       case 'percent':
@@ -495,6 +579,12 @@ export class BuilderService {
         return decimal(v);
       case 'duration':
         return whole(v);
+      case 'meters': {
+        // §4.2d: the mark above the limit shows the limit, with `over`
+        const limit = ctx.distance?.limitM;
+        if (limit !== undefined && Number(raw) === overMark(limit)) return { value: String(limit), over: true };
+        return { value: Number.isInteger(Number(raw)) ? whole(v) : decimal(v) };
+      }
       case 'date':
         return v instanceof Date ? v.toISOString().slice(0, 10) : String(raw).slice(0, 10);
       case 'datetime':
@@ -510,7 +600,10 @@ export class BuilderService {
       case 'customer':
       case 'node': {
         const id = String(raw);
-        return { id, name: names.get(id) ?? '' };
+        const n = names.get(id);
+        // §4.2a: somebody outside the scope is a name, never an id one could ask about
+        if (n?.outside) return n.name;
+        return { id, name: n?.name ?? '' };
       }
       default:
         return String(raw);
@@ -520,6 +613,7 @@ export class BuilderService {
 
 type Num = string | number | bigint | Prisma.Decimal;
 /** Counts and minutes are whole, everything else has two decimals like the figures (§2.5). */
+type Names = ReadonlyMap<string, { name: string; outside: boolean }>;
 const decimal = (v: unknown): string => new Prisma.Decimal((v as Num).toString()).toFixed(2);
 const whole = (v: unknown): string => new Prisma.Decimal((v as Num).toString()).toFixed(0);
 
