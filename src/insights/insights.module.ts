@@ -35,6 +35,7 @@ import { AttendanceReports } from './reports/datasets/attendance.js';
 import { AuditReports } from './reports/datasets/audit.js';
 import { ClaimReports } from './reports/datasets/claims.js';
 import { PerformanceReports } from './reports/datasets/performance.js';
+import { TargetReports } from './reports/datasets/targets.js';
 import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
 import { PlanReports } from './reports/datasets/plans.js';
@@ -102,6 +103,7 @@ import { ReportsService } from './reports/reports.service.js';
     AuditReports,
     ClaimReports,
     PerformanceReports,
+    TargetReports,
     CalendarItems,
     CalendarDaysOff,
     CalendarService,

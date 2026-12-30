@@ -392,7 +392,7 @@ export class ReportsService {
     // the plan may be older than this state of the database: its clock is the one of the answer
     const report = { ...p.report, run: { ...p.report.run, c: p.c } };
     const { run, ds, texts, sort } = report;
-    if (ds.breakdown) return this.figureAnswer(tx, p, report, input);
+    if (ds.breakdown || ds.pages) return this.figureAnswer(tx, p, report, input);
     const rows = await this.reader.rows(tx, run, ds, input.q);
     const drawn = this.chartOf(run);
     const { totals, ...page } = await this.reader.read(tx, run, ds, rows, {
@@ -469,12 +469,12 @@ export class ReportsService {
   }
 
   /**
-   * A report whose rows are the breakdown of the figures (RPT-14, 16, 17, §4.2c): rows, totals and `hiddenPeople` come
+   * A report whose rows are the breakdown of the figures (RPT-14, 16, 17, §4.2c) or the achievement route (RPT-23): rows, totals and `hiddenPeople` come
    * from it, the figures above and the record of the view as for every report. No chart.
    */
   private async figureAnswer(tx: Tx, p: ReportPlan, report: PreparedRun, input: RunInput): Promise<Answer> {
     const { run, ds, texts } = report;
-    const f = await this.figureRows.page(tx, report, { q: input.q, page: input.page, pageSize: input.pageSize });
+    const f = await this.pageOf(tx, report, { q: input.q, page: input.page, pageSize: input.pageSize });
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
     const head = await this.figures.head(tx, p, e, tiles);
@@ -508,6 +508,11 @@ export class ReportsService {
     };
   }
 
+  /** A page of a report whose rows are another answer: the breakdown of the figures, or the dataset's own (`pages`). */
+  private pageOf(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }) {
+    return report.ds.pages ? report.ds.pages(tx, report, o) : this.figureRows.page(tx, report, o);
+  }
+
   /**
    * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into parts of some
    * days, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
@@ -533,9 +538,9 @@ export class ReportsService {
   /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
     const { run, ds } = forFile(report);
-    if (ds.breakdown) {
-      const f = await this.figureRows.page(tx, report, { q: o.q, page: 1, pageSize: 1 });
-      // the breakdown writes the location log of its figures itself
+    if (ds.breakdown || ds.pages) {
+      const f = await this.pageOf(tx, report, { q: o.q, page: 1, pageSize: 1 });
+      // the breakdown (the achievement route) writes the location log of its figures itself
       return { ...f.totals, count: f.total, hidden: f.hidden, behind: [] as string[] };
     }
     const totals = await this.reader.totals(tx, run, ds, await this.reader.rows(tx, run, ds, o.q));
@@ -570,10 +575,10 @@ export class ReportsService {
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
     const run = { ...forFile(report).run, days: o.part ?? report.run.days };
-    if (report.ds.breakdown) {
+    if (report.ds.breakdown || report.ds.pages) {
       // rows of figures have no keyset: the cursor is the number of rows already read
       const offset = Number(o.after?.[0] ?? 0);
-      const f = await this.figureRows.page(tx, report, {
+      const f = await this.pageOf(tx, report, {
         q: o.q,
         page: Math.floor(offset / o.limit) + 1,
         pageSize: o.limit,

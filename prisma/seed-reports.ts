@@ -808,6 +808,14 @@ const TARGET_TYPE = pick('target_type', L('Target type', 'लक्ष्य क
   single: true,
 });
 const NODE = col('node', 'NODE', L('Node', 'नोड', 'नोड'));
+/** Units of the target types (`target_type.metadata.unit`): the units of the KPIs (KPI_UNITS), fixed codes */
+const UNITS = coded({
+  COUNT: L('Count', 'संख्या', 'संख्या'),
+  PERCENT: L('Percent', 'प्रतिशत', 'टक्के'),
+  CURRENCY: L('Amount', 'राशि', 'रक्कम'),
+  DURATION: L('Minutes', 'मिनट', 'मिनिटे'),
+  DISTANCE: L('Kilometres', 'किलोमीटर', 'किलोमीटर'),
+});
 const MANAGER = col('manager', 'TEXT', L('Manager', 'प्रबंधक', 'व्यवस्थापक'), { sortable: false });
 
 export const B6C_REPORTS: readonly SeedReport[] = [
@@ -1034,6 +1042,44 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     tiles: ['expense_per_visit'],
     openWithDataView: true,
     sortOrder: 240,
+  },
+  {
+    ...base('THIS_MONTH', 31, null),
+    since: 'B6c',
+    code: 'RPT-23',
+    labels: L(
+      'Target vs Planned vs Actual vs Gap',
+      'लक्ष्य बनाम नियोजित बनाम वास्तविक बनाम अंतर',
+      'लक्ष्य, नियोजित, प्रत्यक्ष व तफावत',
+    ),
+    group: 'performance',
+    module: 'targets',
+    viewKeys: ['target.record.view'],
+    dataset: 'targets.achievement',
+    // the rows are the subjects with a target in force, in tree order: no other order (§4.2)
+    defaultSort: { key: 'subject', dir: 'ASC' },
+    pickers: ['NODE'],
+    columns: [
+      col('subject', 'SUBJECT', L('Node or employee', 'नोड या कर्मचारी', 'नोड किंवा कर्मचारी')),
+      col('target_type', 'LABEL', L('Target type', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार'), {
+        list: 'target_type',
+        sortable: false,
+      }),
+      col('unit', 'LABEL', L('Unit', 'इकाई', 'एकक'), { values: UNITS, sortable: false }),
+      col('target', 'NUMBER', L('Target', 'लक्ष्य', 'लक्ष्य'), { sortable: false }),
+      col('planned', 'NUMBER', L('Planned', 'नियोजित', 'नियोजित'), { sortable: false }),
+      col('actual', 'NUMBER', L('Actual', 'वास्तविक', 'प्रत्यक्ष'), { sortable: false }),
+      col('gap', 'NUMBER', L('Gap', 'अंतर', 'तफावत'), { sortable: false }),
+      col('achievement_pct', 'PERCENT', L('Achievement %', 'उपलब्धि %', 'साध्य %'), { sortable: false }),
+      col('frozen', 'BOOLEAN', L('Frozen', 'स्थिर', 'गोठवलेले'), { sortable: false }),
+    ],
+    filters: [
+      pick('target_type', L('Target type', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार'), { list: 'target_type' }),
+      pick('level', L('Level', 'स्तर', 'स्तर'), { texts: 'hierarchy_levels' }),
+    ],
+    tiles: [],
+    openWithDataView: true,
+    sortOrder: 230,
   },
 ];
 
