@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { addDays } from '../../src/common/dates.js';
+import { MAX_CALCULATED } from '../../src/insights/kpi/figure-period.js';
 import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
 import { D, figureOrg, type FigureOrg, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS } from '../fixtures/kpi-fix.js';
@@ -128,6 +130,36 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       expect(await issue('values', target)).toEqual(bad('targetType', 'REQUIRED'));
       expect(await issue('values', { ...target, targetType: 'NONE' })).toEqual(bad('targetType', 'NOT_IN_LIST'));
       expect(await issue('breakdown', { ...target, targetType: 'SALES', by: 'DAY' })).toEqual(bad('by', 'NOT_ALLOWED'));
+    });
+
+    it('coverage of weeks or months that are not stored: only a few of them in one request, and the answer says how long', async () => {
+      const end = addDays(MON, -1);
+      const back = (days: number) => ({ from: addDays(end, 1 - days), to: end });
+      const ask = (days: number, more: object) =>
+        o.ask(admin, 'values', { codes: [COVERAGE], period: back(days), ...more });
+      for (const [bucket, more] of [
+        ['WEEK', {}],
+        ['MONTH', {}],
+        ['WEEK', { compare: 'PREVIOUS' }],
+      ] as const) {
+        const r = await ask(366, { bucket, ...more });
+        expect([r.status, r.body.error?.code]).toEqual([400, 'VALIDATION_FAILED']);
+        const [d] = r.body.error.details as { path: string; code: string; params: { maxDays: number } }[];
+        expect(d).toMatchObject({ path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG' });
+        expect(d!.params.maxDays).toBe((MAX_CALCULATED - 2 - Object.keys(more).length) * (bucket === 'WEEK' ? 7 : 28));
+        // the length it names fits, wherever it begins in a week or month
+        for (let i = 0; i < 7; i++) {
+          const to = addDays(end, -i * (bucket === 'WEEK' ? 1 : 5));
+          const period = { from: addDays(to, 1 - d!.params.maxDays), to };
+          expect((await ask(1, { bucket, ...more, period })).status, JSON.stringify(period)).toBe(200);
+        }
+      }
+      // other figures come from the stored days; the period as a whole is one calculation
+      expect((await issue('values', { codes: [PLANNED], period: back(366), bucket: 'WEEK' }))[0]).toBe(200);
+      expect((await ask(366, {})).status).toBe(200);
+      // what is not in scope says nothing about its length
+      const nobody = { subject: { kind: 'USER', id: randomUUID() }, bucket: 'WEEK' };
+      expect((await ask(366, nobody)).status).toBe(404);
     });
 
     it('what a breakdown cannot combine', async () => {
