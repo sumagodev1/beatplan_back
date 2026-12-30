@@ -1966,7 +1966,9 @@ export class PlansService implements OnModuleInit {
   }
 
   /**
-   * Weekly plans stay within approved monthly commitments (PHASE8 §2): for every COMMITMENT of a VISIT-counting target
+   * Weekly plans stay within approved monthly commitments (PHASE8 §2). Narrower than the commitments the targets show
+   * as planned (TargetsService.commitsMany, P11-C81) on purpose: only an approved or running plan limits a week, a draft
+   * or submitted one does not yet. For every COMMITMENT of a VISIT-counting target
    * type (master target_type metadata kpiKey `completed_visits`) on an approved / running monthly plan of a node above
    * the owner, the visits planned in that month by everyone under the node must not exceed it → 409 EXCEEDS_PARENT.
    * A week may lie in two months: every month with a live visit of the plan is checked, and always that of its first

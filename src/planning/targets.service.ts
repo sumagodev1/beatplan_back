@@ -365,6 +365,34 @@ export class TargetsService implements OnModuleInit {
   }
 
   /**
+   * The answer of a write (create, update, allocate, transition): the saved target with its achievement. The write has
+   * committed; when the caller may not read the figures (target.record.edit without target.record.view, or a node out
+   * of the scope of the figures) the answer is the saved target with an empty achievement, reason NOT_OPEN (P11-C81), never
+   * an error.
+   */
+  private async saved(caller: FigureCaller, d: Awaited<ReturnType<TargetsService['detailOf']>>) {
+    try {
+      return await this.withAchievement(caller, d);
+    } catch (e) {
+      if (!(e instanceof AppError) || (e.status !== 403 && e.status !== 404)) throw e;
+      const { ask } = d;
+      return {
+        ...d.view,
+        achievement: {
+          typeCode: ask.typeCode,
+          type: ask.type,
+          target: ask.value,
+          planned: null,
+          actual: null,
+          gap: null,
+          achievementPct: null,
+          reason: 'NOT_OPEN' as const,
+        },
+      };
+    }
+  }
+
+  /**
    * UI review H2 (§11.9): a caller below the target's node sees the target anchored on their own share — the
    * allocation to their reporting node — never the parent / root values. null = the caller sees the whole target
    * (organization scope, or placed on the target's node).
@@ -618,7 +646,7 @@ export class TargetsService implements OnModuleInit {
       await this.history(tx, c, t, 'CREATED', null, { value: input.value, typeCode: t.typeCode, nodeId }, null);
       return this.detailOf(tx, c, { ...t, period });
     });
-    return this.withAchievement(caller, d);
+    return this.saved(caller, d);
   }
 
   async update(caller: FigureCaller, id: string, input: In<typeof TargetUpdateRequest>) {
@@ -684,7 +712,7 @@ export class TargetsService implements OnModuleInit {
       );
       return this.detailOf(tx, c, { ...saved, period: t.period });
     });
-    return this.withAchievement(caller, d);
+    return this.saved(caller, d);
   }
 
   /** Replaces the children of one parent (target or allocation) in one step, validating the cascade. */
@@ -867,7 +895,7 @@ export class TargetsService implements OnModuleInit {
       },
       { timeoutMs: 60_000 },
     );
-    return this.withAchievement(caller, d);
+    return this.saved(caller, d);
   }
 
   async transition(caller: FigureCaller, id: string, input: In<typeof TargetTransitionRequest>) {
@@ -953,7 +981,7 @@ export class TargetsService implements OnModuleInit {
       }
       return this.detailOf(tx, c, { ...saved, period: t.period });
     });
-    return this.withAchievement(caller, d);
+    return this.saved(caller, d);
   }
 
   private async approvalDecided(
@@ -1180,7 +1208,7 @@ export class TargetsService implements OnModuleInit {
         actual: null,
         gap: null,
         achievementPct: null,
-        ...(r ? {} : { reason: 'SCOPE' as const }),
+        ...(r ? {} : { reason: 'NOT_OPEN' as const }),
       };
       const target = f.target ?? tg.value;
       const plan = f.ownPlanned ? { planned: f.planned } : plannedOfCommits(commits, tg.typeCode);
@@ -1208,8 +1236,11 @@ export class TargetsService implements OnModuleInit {
 
   /**
    * Monthly commitments of the nodes for the months the period touches (P11-B98): their sum when the period covers each
-   * of those months whole (a month, a quarter), NO_BASE when it covers a part of one (a week): a monthly commitment is
-   * never split into weeks, and never stands for a part of its month.
+   * of those months whole (a month), NO_BASE when it covers a part of one (a week): a monthly commitment is never split
+   * into weeks, and never stands for a part of its month.
+   * Which commitments count (P11-C81): not those of a plan whose state is of the category CANCELLED (rejected,
+   * cancelled), and no item in state CANCELLED; draft, submitted and completed plans do. The monthly limit of weekly plans
+   * (PlansService.checkWithinCommitments) is narrower on purpose: only an approved or running plan limits a week.
    */
   private async commitsMany(tx: Tx, nodeIds: string[], period: PlanningPeriod): Promise<Map<string, Commits>> {
     const from = dateToDay(period.startDate);
@@ -1223,7 +1254,11 @@ export class TargetsService implements OnModuleInit {
         JOIN planning_periods pp ON pp.id = p.period_id
        WHERE p.kind = 'MONTH' AND p.node_id = ANY(${nodeIds}::uuid[]) AND i.deleted_at IS NULL
          AND i.item_type = 'COMMITMENT' AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date
-         AND i.metric_code IS NOT NULL
+         AND i.metric_code IS NOT NULL AND i.state <> 'CANCELLED'
+         -- a rejected or cancelled plan is no commitment: its state is of the category CANCELLED in its own version
+         AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
+                          WHERE wd.key = 'plan' AND wd.version = p.workflow_version AND st ->> 'code' = p.status
+                            AND st ->> 'category' = 'CANCELLED')
        GROUP BY p.node_id, i.metric_code`;
     for (const r of rows) {
       const m = out.get(r.node_id) ?? new Map<string, number | 'NO_BASE'>();
