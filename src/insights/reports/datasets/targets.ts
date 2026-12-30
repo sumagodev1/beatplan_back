@@ -20,12 +20,8 @@ type Answer = z.output<typeof ReportResult>;
 type Cells = Answer['rows'][number]['cells'];
 type Reasons = Record<string, string>;
 type Subject = { kind: 'NODE' | 'USER'; id: string };
-type Item =
-  Awaited<ReturnType<TargetsService['reportItems']>> extends Map<string, infer V>
-    ? V extends { items: (infer I)[] }
-      ? I
-      : never
-    : never;
+type Values = Awaited<ReturnType<TargetsService['reportItems']>>;
+type Item = Values extends Map<string, infer V> ? (V extends { items: (infer I)[] } ? I : never) : never;
 
 /** Columns of RPT-23 whose values come from the achievement route */
 const VALUES = ['target', 'planned', 'actual', 'gap', 'achievement_pct'] as const;
@@ -97,7 +93,7 @@ export class TargetReports implements OnModuleInit {
     const t = this.targets();
     // a file: every figure also needs the export keys, each with its scope (the narrowest one counts, §6.1)
     const c = { ...run.c, alsoKeys: [...new Set(run.fileKeys)].sort() };
-    const values = asked.length ? await t.reportItems(tx, c, period, asked, types) : new Map();
+    const values: Values = asked.length ? await t.reportItems(tx, c, period, asked, types) : new Map<string, never>();
     const names = await this.names(tx, run, asked);
     const lists = run.lists.get('target_type');
     const unitText = run.lists.get('unit');
@@ -105,7 +101,7 @@ export class TargetReports implements OnModuleInit {
     const rows: Answer['rows'] = [];
     for (const p of shown) {
       const v = values.get(`${p.kind}:${p.id}`);
-      const item = v?.items.find((i: Item) => i.typeCode === p.type);
+      const item = v?.items.find((i) => i.typeCode === p.type);
       const line = this.line(item);
       hidden ||= item?.hiddenPeople === true;
       const cells: Cells = {
@@ -123,7 +119,7 @@ export class TargetReports implements OnModuleInit {
     }
     let totals: Answer['totals'] = { cells: {} };
     if (whose) {
-      const item = values.get(`NODE:${whose.id}`)?.items.find((i: Item) => i.typeCode === one);
+      const item = values.get(`NODE:${whose.id}`)?.items.find((i) => i.typeCode === one);
       if (item) {
         const line = this.line(item);
         hidden ||= item.hiddenPeople === true;

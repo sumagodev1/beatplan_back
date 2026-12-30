@@ -1274,7 +1274,7 @@ export class TargetsService implements OnModuleInit {
         types: targets.map((t) => ({ code: t.typeCode, kpiKey: this.typeOf(types, t.typeCode).kpiKey })),
         kpis: false,
       });
-      const own = s.kind === 'NODE' ? (commits.get(s.id) ?? new Map()) : new Map();
+      const own: Commits = (s.kind === 'NODE' && commits.get(s.id)) || new Map<string, number | 'NO_BASE'>();
       out.set(`${s.kind}:${s.id}`, {
         frozen: frozen.has(`${s.kind}:${s.id}`),
         items: this.itemsFrom(r, targets, types, own),
