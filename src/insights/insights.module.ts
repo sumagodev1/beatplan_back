@@ -4,6 +4,7 @@ import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { BuilderController } from './builder/builder.controller.js';
+import { BuilderExportSource } from './builder/builder-export-source.js';
 import { BuilderService } from './builder/builder.service.js';
 import { ViewsController } from './builder/views.controller.js';
 import { ViewsLifecycle } from './builder/views-lifecycle.js';
@@ -111,6 +112,7 @@ import { ReportsService } from './reports/reports.service.js';
     ReportGate,
     ReportsService,
     ReportExportSource,
+    BuilderExportSource,
     ReportSettingsService,
     BuilderService,
     ViewsService,

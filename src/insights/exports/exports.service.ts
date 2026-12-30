@@ -9,7 +9,9 @@ import {
   type ExportCreateRequest,
   type ExportListQuery,
   type ExportReportRequest,
+  type ExportViewRequest,
 } from '../../contracts/insights.js';
+import type { ExportQueryRequest } from '../../contracts/builder.js';
 import { FilesService } from '../../files/files.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { ORG_SETTINGS_DEFAULTS } from '../../org-setup/org-defaults.js';
@@ -26,6 +28,8 @@ type List = (typeof EXPORT_LISTS)[number];
 export const LIST_SOURCES: Record<List, string> = { CUSTOMERS: 'list.customers' };
 /** Every standard report is one source; the code is part of what is stored (RPT-08 and later come by themselves). */
 export const REPORT_SOURCE = 'report';
+/** Saved views and queries of the builder: one source (B8); a view of a standard report is read as that report */
+export const BUILDER_SOURCE = 'builder';
 const FILE_DAYS = 7;
 
 /** The routes of the exports (PHASE11_CONTRACT §13.B7b) on top of the queue. */
@@ -60,6 +64,19 @@ export class ExportsService {
     return answer(
       await this.queue.request(auth, {
         kind: REPORT_SOURCE,
+        source: asked,
+        format,
+        locale: locale ?? (await this.language(auth)),
+      }),
+    );
+  }
+
+  /** A saved view or a query of the builder as a file (§6.1): the source checks the view and the query. */
+  async builder(auth: AuthContext, input: z.output<typeof ExportViewRequest> | z.output<typeof ExportQueryRequest>) {
+    const { format, locale, ...asked } = input;
+    return answer(
+      await this.queue.request(auth, {
+        kind: BUILDER_SOURCE,
         source: asked,
         format,
         locale: locale ?? (await this.language(auth)),
@@ -138,7 +155,11 @@ export class ExportsService {
  * Of a report only its code is the source; columns, order and search are part of the stored request, not of the answer.
  */
 function answer({ kind: _kind, source, ...job }: ExportJobView) {
-  const s = source as { filters?: Record<string, unknown>; list?: List; source?: { report: string } };
-  const ref = s.source ? { report: s.source.report } : { list: s.list! };
+  const s = source as {
+    filters?: Record<string, unknown>;
+    list?: List;
+    source?: { report: string } | { view: string } | { query: { dataset: string } };
+  };
+  const ref = s.source ?? { list: s.list! };
   return { ...job, source: ref, filters: s.filters ?? {} };
 }

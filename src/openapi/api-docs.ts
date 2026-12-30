@@ -38,6 +38,8 @@ export function ApiEnvelope(
 }
 
 export const ApiZodBody = (schema: string) => ApiBody({ schema: ref(schema) });
+/** A body that is one of several schemas (told apart by a field the route reads first) */
+export const ApiZodBodyOneOf = (...schemas: string[]) => ApiBody({ schema: { oneOf: schemas.map(ref) } });
 
 /**
  * Documents every query parameter of a Zod object (name, type, enum, bounds) — the list filters are part of the

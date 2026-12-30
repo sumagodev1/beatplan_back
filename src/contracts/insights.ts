@@ -742,15 +742,24 @@ export const EXPORT_LISTS = ['CUSTOMERS'] as const;
 const ExportListRef = z.object({ list: z.enum(EXPORT_LISTS) }).strict();
 /** A standard report as a source (§6.1, B7b): its code, as in GET /reports/:code. */
 const ExportReportRef = z.object({ report: z.string().min(1).max(64) }).strict();
-/** What is exported: a list or a report. Views and builder queries are added here when they are sources (§6.1). */
-export const ExportSourceRef = z.union([ExportListRef, ExportReportRef]).meta({ id: 'ExportSourceRef' });
+/** A saved view as a source (§6.1, B8): its id, as in GET /reports/views/:id. */
+const ExportViewRef = z.object({ view: z.uuid() }).strict();
+/**
+ * A query of the builder as a source (§6.1, B8): the query of POST /reports/query (`ReportQuery`, checked by the route
+ * as there; here only as it is answered).
+ */
+const ExportQueryRef = z.object({ query: z.looseObject({ dataset: z.string() }) }).strict();
+/** What is exported: a list, a report, a saved view or a query of the builder. */
+export const ExportSourceRef = z
+  .union([ExportListRef, ExportReportRef, ExportViewRef, ExportQueryRef])
+  .meta({ id: 'ExportSourceRef' });
 
 /** The filters of GET /admin/customers, without page and sort: the file is in the order of the customer code. */
 export const CustomerExportFilters = CustomersQuery.omit({ page: true, pageSize: true, sort: true })
   .strict()
   .meta({ id: 'CustomerExportFilters' });
 
-const ExportFile = {
+export const ExportFile = {
   /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
   format: ExportFormat,
   /** Language of the headings; left out: the language of the person */
@@ -779,6 +788,16 @@ export const ExportReportRequest = z
   })
   .strict()
   .meta({ id: 'ExportReportRequest' });
+
+/**
+ * A saved view as a file (§5.4, §6.1): the question of the view as it is now, with the rights, scope and language of the
+ * person who asks (never those of its owner). A view of a standard report is a file of that report with the view's
+ * columns, filters and order.
+ */
+export const ExportViewRequest = z
+  .object({ source: ExportViewRef, ...ExportFile })
+  .strict()
+  .meta({ id: 'ExportViewRequest' });
 
 /** Body of POST /reports/exports: a list or a report, told apart by `source`. */
 export const ExportRequestBody = z.union([ExportCreateRequest, ExportReportRequest]).meta({ id: 'ExportRequestBody' });

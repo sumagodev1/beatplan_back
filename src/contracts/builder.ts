@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { IsoDate, PlainText } from './common.js';
-import { PERIOD_PRESETS, ReportResult, ReportRunFilters } from './insights.js';
+import { ExportFile, PERIOD_PRESETS, ReportResult, ReportRunFilters } from './insights.js';
 
 /** Phase 11 report builder (PHASE11_CONTRACT §5, module B8): datasets, the query, saved views and sharing. */
 
@@ -365,3 +365,12 @@ export const SavedViewResult = z
   })
   .meta({ id: 'SavedViewResult' });
 export const SavedViewDeleted = z.object({ id: z.string(), deleted: z.literal(true) }).meta({ id: 'SavedViewDeleted' });
+
+/**
+ * A query of the builder as a file (§6.1): the query of POST /reports/query, without page. Its period is fixed to days
+ * when the job is made, so that a preset does not move while the file waits; "Create it again" asks anew.
+ */
+export const ExportQueryRequest = z
+  .object({ source: z.object({ query: ReportQuery }).strict(), ...ExportFile })
+  .strict()
+  .meta({ id: 'ExportQueryRequest' });
