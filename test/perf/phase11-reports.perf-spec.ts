@@ -105,7 +105,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
                               AND 'att.record.mark' = ANY(r.permission_keys) ORDER BY r.created_at LIMIT 1)
          FROM users u WHERE u.tenant_id = ${id} AND u.employee_code LIKE 'RP-%'`,
     );
-    // person-days; `g` spreads the values, so an order by any column has something to sort
+    // person-days; `g` spreads the values, so an order by any column has something to sort. One day in 32 is without visits
     await sql(
       `CREATE UNLOGGED TABLE rp_days AS
        SELECT a.user_id, a.node_id, d::date AS date, (hashtext(a.user_id::text || d::text) & 1023) AS g,
@@ -122,12 +122,12 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
          planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
          missed_visits, pending_visits, distance_km, half_days, absent_days, leave_days, late_days, early_exit_days,
          late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, tracking_gaps, dyn)
-       SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, 2, 2, 0, 1, 0, 0, g / 10.0, 0, 0, 0,
+       SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, v, v, 0, v / 2, 2 - v, 0, g / 10.0, 0, 0, 0,
               (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2,
               CASE WHEN g % 2 = 0 THEN jsonb_build_array(jsonb_build_array(
                 (extract(epoch FROM start + interval '3 hours') * 1000)::bigint,
                 (extract(epoch FROM start + interval '4 hours') * 1000)::bigint)) ELSE '[]'::jsonb END,
-              '{}'::jsonb FROM rp_days`,
+              '{}'::jsonb FROM (SELECT *, CASE WHEN g % 32 = 0 THEN 0 ELSE 2 END AS v FROM rp_days) d`,
     );
     await sql(
       `INSERT INTO attendance_days (id, tenant_id, user_id, date, check_in_at, check_out_at, status_code, status_codes,
@@ -140,7 +140,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       `INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, check_in_at, check_out_at, completed_at)
        SELECT gen_random_uuid(), ${id}, '${T.customerIds[0]}'::uuid, user_id, date, 'COMPLETED', start + v * interval '2 hours',
               start + v * interval '2 hours' + interval '30 minutes', start + v * interval '2 hours' + interval '30 minutes'
-         FROM rp_days CROSS JOIN generate_series(1, 2) v`,
+         FROM rp_days CROSS JOIN generate_series(1, 2) v WHERE g % 32 <> 0`,
     );
     await sql(
       `INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
@@ -268,6 +268,8 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         own ? ask(admin, {}, own) : ask(admin, { q: 'Person 12' }),
       );
       log(`${code} month filter: ${some?.pagination.total} rows`);
+      // a filter without any row measures nothing
+      expect(some?.pagination.total).toBeGreaterThan(0);
       const area = await measure(`${code} month area`, MONTH_MS, RUNS, () => ask(manager, {}));
       expect(area?.rows.length).toBeGreaterThan(0);
       memory(`after ${code}`);
@@ -296,9 +298,10 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         ask({ sort: { key: 'compliance', dir: 'DESC' } }),
       );
       const area = () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
-      await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
+      const mine = await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
       // without any row the time says nothing
       expect(first?.pagination.total).toBeGreaterThan(0);
+      expect(mine?.pagination.total).toBeGreaterThan(0);
       expect(slow).toEqual([]);
     },
     1_800_000,
