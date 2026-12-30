@@ -120,6 +120,34 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
+  it('a place field (a geo value: lat, lng, accuracy, capturedAt) is hidden whole, never as empty coordinates', () => {
+    const values = {
+      shop: { lat: 18.1, lng: 74.6, accuracy: 6, capturedAt: '2026-12-31T04:00:00Z' },
+      route: [{ latitude: 18.1, longitude: 74.6 }],
+      evidence: { fileIds: ['f1'], lat: 18.1, lng: 74.6, accuracyM: 6 },
+      siteLat: 18.1,
+      note: 'lat and lng',
+    };
+    expect(hidePositions(values)).toEqual({
+      value: {
+        shop: null,
+        route: [null],
+        // other things beside the place: the single numbers only (as typed fields of the contracts)
+        evidence: { fileIds: ['f1'], lat: null, lng: null, accuracyM: null },
+        siteLat: null,
+        note: 'lat and lng',
+      },
+      hidden: true,
+    });
+    // the document itself is never replaced, even when it is one place
+    expect(hidePositions({ lat: 1, lng: 2 }).value).toEqual({ lat: null, lng: null });
+    // without a position nothing changes
+    expect(hidePositions({ shop: { lat: null, lng: null } })).toEqual({
+      value: { shop: { lat: null, lng: null } },
+      hidden: false,
+    });
+  });
+
   it('phones reload once, each person at a time of its own within the window, the same time for the same person', () => {
     const slots = ['u1', 'u2', 'u3', 'u4'].map((u) => reloadSlotMs('t1', u, 24));
     expect(new Set(slots).size).toBe(4);
