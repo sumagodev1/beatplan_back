@@ -9,7 +9,6 @@ import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
 import { nearSql, TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { gapsSql } from '../../src/tracking/gaps.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
@@ -203,34 +202,48 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await gaps()).toEqual(before);
   });
 
-  /** What the statement asks of the indexes of a table, read as the application reads, under row level security */
-  const indexConditions = async (sql: Prisma.Sql, table: string): Promise<string[]> => {
+  /**
+   * What the statement asks of the index with `column` on a table, read as the application reads. Under row level security
+   * only a comparison with a finished value goes into an index, not one that still calculates. For the few rows here
+   * PostgreSQL takes any index and any way to join, so in this transaction, which is taken back, there is no other index
+   * and the table counts as a large one.
+   */
+  const indexConditions = async (sql: Prisma.Sql, table: string, column: string): Promise<string[]> => {
     type Plan = { [k: string]: unknown; Plans?: Plan[] };
     const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
-    return h.app.get(PrismaService).withTenant(org.tenantId, async (tx) => {
-      // a full scan of the few rows here would say nothing
+    let found: string[] = [];
+    const back = new Error('taken back');
+    const asked = h.owner.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE pg_index x SET indisvalid = FALSE FROM pg_class t
+        WHERE t.oid = x.indrelid AND t.relname LIKE ${`${table}%`} AND pg_get_indexdef(x.indexrelid) !~ ${`\\m${column}\\M`}`;
+      await tx.$executeRaw`UPDATE pg_class SET reltuples = 100000, relpages = 1 WHERE relkind = 'r' AND relname LIKE ${`${table}%`}`;
       await tx.$executeRaw`SET LOCAL enable_seqscan = off`;
       await tx.$executeRaw`SET LOCAL enable_bitmapscan = off`;
+      await tx.$executeRaw`SET LOCAL ROLE beatplan_app`;
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${org.tenantId}, true)`;
       const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
       const reads = nodes(x!['QUERY PLAN'][0]!.Plan).filter((n) => String(n['Relation Name']).startsWith(table));
-      expect(reads.length).toBeGreaterThan(0);
-      return reads.map((n) => String(n['Index Cond']));
+      found = reads.map((n) => String(n['Index Cond']));
+      throw back;
     });
+    await expect(asked).rejects.toBe(back);
+    expect(found.length).toBeGreaterThan(0);
+    return found;
   };
 
   it('of a person only the positions of the asked day are read, not those of the whole month', async () => {
     const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, 60 AS sec FROM kpi_daily_facts t
       WHERE t.edition = 'LIVE' AND t.date = ${RPT.before}::date`;
-    const c = { timezone: 'Asia/Kolkata', now: new Date(FIX.now) };
-    for (const x of await indexConditions(gapsSql(c, pairs), 'location_samples')) {
+    const sql = gapsSql({ timezone: 'Asia/Kolkata', now: new Date(FIX.now) }, pairs);
+    for (const x of await indexConditions(sql, 'location_samples', 'recorded_at')) {
       expect(x).toMatch(/recorded_at >= /);
       expect(x).toMatch(/recorded_at <= /);
     }
   });
 
   it('RPT-06 looks for customers around a position, not through all of them', async () => {
-    const at = [{ lat: 19.99, lng: 73.78 }];
-    for (const x of await indexConditions(nearSql(at, 150, Prisma.sql`TRUE`), 'customers')) {
+    const sql = nearSql([{ lat: 19.99, lng: 73.78 }], 150, Prisma.sql`TRUE`);
+    for (const x of await indexConditions(sql, 'customers', 'lat')) {
       expect(x).toMatch(/lat >= /);
       expect(x).toMatch(/lat <= /);
     }
