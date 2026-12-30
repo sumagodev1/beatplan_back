@@ -19,6 +19,7 @@ import { type PreparedRun, ReportsService } from '../reports/reports.service.js'
 import { fileText, REASON_TEXT } from './report-texts.js';
 import {
   type ExportFileRef,
+  type ExportJobRef,
   type ExportFinish,
   type ExportLine,
   type ExportSource,
@@ -26,7 +27,11 @@ import {
   type ExportSubjects,
   type ExportViewer,
 } from './source.js';
-import { scopeHashOf } from './subjects.js';
+import { customersStillOpen, scopeHashOf } from './subjects.js';
+
+/** Whose rows a report has (`ReportsService.batch`) */
+const subjectOf = (report: PreparedRun): NonNullable<Definition['subject']> =>
+  report.ds.groups ? 'GROUP' : (report.ds.subject ?? 'PERSON');
 import type { ExportCell, ExportColumn } from './table.js';
 
 const ASKED = ExportReportRequest.omit({ format: true, locale: true });
@@ -40,6 +45,16 @@ type Definition = {
   /** Keys of the file besides those that open the report (`report.export.run` and the report's own) */
   keys: string[];
   module: string;
+  /**
+   * The columns of the file, in their order, as they were open at the request. Every batch builds its rows by these keys:
+   * one that is closed later ends the job (ACCESS_LOST), one that opened later is not added (B7b review).
+   * Missing in jobs from before.
+   */
+  columns?: string[];
+  /** The scopes of the columns with keys of their own, at the request: a change ends the file (SCOPE_CHANGED) */
+  columnHash?: string;
+  /** Whose rows these are (`ReportsService.batch`): a file of customers is checked by its customers */
+  subject?: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
 };
 /** A run prepared for a file, as `ReportsService.file` cuts it, with what the frame needs of it. */
 type Grant = {
@@ -97,6 +112,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   readonly key = 'report';
   /** A run that took too long is no loss of access: the batch is read again */
   readonly repeatsOverTime = true;
+  /** The edition of each attempt's first batch (`sameEdition`) */
+  private readonly editions = new Map<string, string>();
 
   constructor(
     private readonly sources: ExportSources,
@@ -153,6 +170,9 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       locale,
       keys: exportKeys(def),
       module: def.module,
+      columns: report.run.columns.map((c) => c.key),
+      columnHash: await this.columnHash(tx, report),
+      subject: subjectOf(report),
     };
     return {
       definition,
@@ -161,6 +181,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       filters: asked.filters as Prisma.InputJsonObject,
       info: [
         ...(await this.info(tx, report, run.q, locale)),
+        // the rows behind a row: which row
+        ...(report.groupLine ? [report.groupLine] : []),
         ...(file.reordered ? [{ label: fileText('order', locale), value: fileText('reordered', locale) }] : []),
         ...(report.hiddenFields.length
           ? [{ label: fileText('hiddenFields', locale), value: report.hiddenFields.join(', ') }]
@@ -193,6 +215,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     if (!part) return { rows: [], next: null, subjects: { userIds: [], customerIds: [], nodeIds: [] } };
     // above EXPORT_DEFAULT_ORDER_ROWS rows the frame asks for the report's standard order (§6.2)
     const report = o.order === 'DEFAULT' ? { ...g.report, sort: g.report.run.def.defaultSort } : g.report;
+    this.sameEdition(o.job, g);
     const b = await this.reports.batch(tx, report, { q: g.q, part, after: at.after, limit: o.limit });
     const next: Cursor | null = b.next
       ? { part: at.part, after: b.next }
@@ -203,23 +226,19 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return {
       rows: (b.rows as Row[]).map((r) => this.row(g.report, r)),
       next,
-      subjects: this.subjects(g, b.userIds),
+      subjects: this.subjects(g, b),
       ...(g.located ? { located: b.userIds.filter((u) => u !== me) } : {}),
     };
   }
 
   /** The totals of the file's records, from a run prepared just now; and what only the whole file can say. */
-  async finish(tx: Tx, o: { grant: Grant; job: { definition: Definition } }): Promise<ExportFinish> {
+  async finish(tx: Tx, o: { grant: Grant; job: ExportJobRef<Definition> }): Promise<ExportFinish> {
     const g = o.grant;
+    this.sameEdition(o.job, g, true);
     const { run } = g.report;
     const locale = o.job.definition.locale;
     const t = await this.reports.totals(tx, g.report, { q: g.q });
-    const extra = t as typeof t & {
-      people?: string[];
-      incomplete?: 'BUILDING' | 'RETENTION' | null;
-      structureChanged?: boolean;
-      hiddenWhy?: readonly ('LEFT' | 'NOT_VISIBLE')[];
-    };
+    const extra = t;
     const reasons = (t as { reasons?: Record<string, string> }).reasons ?? {};
     const totals: ExportLine[] = run.columns
       .filter((c) => c.total !== undefined || c.key in t.cells || c.key in reasons)
@@ -243,7 +262,10 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
         ...(extra.structureChanged ? [note('structureChangedAfterClosure')] : []),
       ],
       located: t.behind.filter((u) => u !== me),
-      ...(extra.people ? { subjects: this.subjects(g, extra.people) } : {}),
+      // the people behind the totals; a file of customers names its customers (the rows), not the people
+      ...(extra.people && o.job.definition.subject !== 'CUSTOMER'
+        ? { subjects: this.subjects(g, { subject: 'PERSON', userIds: extra.people, customerIds: [] }) }
+        : {}),
     };
   }
 
@@ -278,6 +300,12 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       if (e instanceof AppError && REFUSED.has(e.code)) return null;
       throw e;
     }
+    if (d.columns) {
+      // the columns of the request, in its order: a column closed since then ends the file
+      const byKey = new Map(report.run.columns.map((c) => [c.key, c]));
+      if (d.columns.some((k) => !byKey.has(k))) return null;
+      report = { ...report, run: { ...report.run, columns: d.columns.map((k) => byKey.get(k)!) } };
+    }
     const file = this.reports.file(report);
     const { run, ds, sort } = file.report;
     const rows = await this.reader.rows(tx, run, ds, d.input.q);
@@ -293,24 +321,38 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
    * Whose records went into the file: the people of the rows, the customer and the nodes that were asked for. People who
    * were outside the scope when the file was made are in no row and are not collected (§6.6).
    */
-  private subjects(g: Grant, userIds: readonly string[]): ExportSubjects {
+  private subjects(
+    g: Grant,
+    b: { subject: Definition['subject']; userIds: readonly string[]; customerIds: readonly string[] },
+  ): ExportSubjects {
     const { filters, customerId } = g.report.run;
+    // the rows of a customer report are open by their customer (RPT-10), not by the person of their last day
+    const byCustomer = b.subject === 'CUSTOMER';
     return {
-      userIds: [...userIds],
-      customerIds: customerId ? [customerId] : [],
+      userIds: byCustomer ? [] : [...b.userIds],
+      customerIds: [...new Set([...(byCustomer ? b.customerIds : []), ...(customerId ? [customerId] : [])])],
       nodeIds: [filters.nodeId, filters.territoryNodeId].filter((x): x is string => !!x),
     };
   }
 
-  /** Is everybody and everything in the file still open to the person, by one of the report's openings? */
+  /**
+   * Is everybody and everything in the file still open to the person, by one of the report's openings? The columns with
+   * keys of their own are compared by their scopes for every file (the columns themselves by `grantOf`).
+   */
   private async stillOpen(
     tx: Tx,
-    file: Pick<ExportFileRef<Definition>, 'subjects' | 'hashed' | 'scopeType'>,
+    file: Pick<ExportFileRef<Definition>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt' | 'definition'>,
     g: Grant,
   ): Promise<boolean> {
+    const d = file.definition;
+    if (d.columnHash !== undefined && (await this.columnHash(tx, g.report)) !== d.columnHash) return false;
     const open = g.report.run.open;
     if (open.some((v) => seesAll(v))) return true;
     if (file.scopeType === 'ORG') return false;
+    // rows of nobody (a list of records) can be checked by nobody: only the whole organization keeps such a file
+    if (d.subject === 'RECORD') return false;
+    // customers: one by one, or, when there were too many, none of them may have left the area since the file began
+    if (d.subject === 'CUSTOMER' && !(await customersStillOpen(this.scope, tx, open, file))) return false;
     // more people than are stored one by one: the frame has compared the hash of every opening
     if (file.hashed) return true;
     const today = g.report.run.c.today;
@@ -330,6 +372,50 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
               OR (n.tree_key = ${TERRITORY_TREE}
                   AND (${this.reportAccess.node(open, TERRITORY_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)) AS gone`;
     return r?.gone === false;
+  }
+
+  /**
+   * The scopes of the file's columns that have keys of their own: who is in each of them (and, for a report of customers,
+   * which customers), as one value.
+   */
+  private async columnHash(tx: Tx, report: PreparedRun): Promise<string> {
+    const { run } = report;
+    const parts: string[] = [];
+    for (const key of run.columns.map((c) => c.key).sort()) {
+      const open = run.columnOpen.get(key);
+      if (!open) continue;
+      const each: string[] = [];
+      for (const v of open) each.push(await scopeHashOf(this.scope, tx, v));
+      if (subjectOf(report) === 'CUSTOMER' && !open.some((v) => seesAll(v))) {
+        const [r] = await tx.$queryRaw<{ ids: string | null }[]>`
+          SELECT md5(string_agg(c.id::text, ',' ORDER BY c.id)) AS ids FROM customers c
+           WHERE c.deleted_at IS NULL AND ${this.reportAccess.customer(open, 'c')}`;
+        each.push(r?.ids ?? '');
+      }
+      parts.push(`${key}:${each.sort().join(',')}`);
+    }
+    return createHash('sha256').update(parts.join('|')).digest('hex');
+  }
+
+  /**
+   * A file is of one edition: a week that was closed while it was made (live rows first, closed ones later) makes the
+   * whole file again, as a report that is still being prepared does.
+   */
+  private sameEdition(job: Pick<ExportJobRef<Definition>, 'id' | 'attempt'>, g: Grant, last = false): void {
+    const key = `${job.id}:${job.attempt}`;
+    const now = g.report.run.edition;
+    const first = this.editions.get(key);
+    if (first === undefined) {
+      this.editions.set(key, now);
+      // attempts that ended without their last step: the oldest go first
+      if (this.editions.size > 1000) this.editions.delete(this.editions.keys().next().value!);
+    }
+    if (last || (first !== undefined && first !== now)) this.editions.delete(key);
+    if (first !== undefined && first !== now)
+      throw new AppError('REPORT_BUILDING', 'A week of this report was closed while its file was made', {
+        code: g.report.run.def.code,
+        reason: 'EDITION_CHANGED',
+      });
   }
 
   // ───────────────────────────── cells and texts ─────────────────────────────
@@ -389,7 +475,11 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
         Prisma.sql`SELECT name FROM hierarchy_nodes WHERE id = ${run.filters.territoryNodeId}::uuid`,
       ],
       ['teamId', run.filters.teamId, Prisma.sql`SELECT name FROM teams WHERE id = ${run.filters.teamId}::uuid`],
-      ['userId', run.filters.userId, Prisma.sql`SELECT name FROM users WHERE id = ${run.filters.userId}::uuid`],
+      [
+        'userId',
+        run.filters.userId,
+        Prisma.sql`SELECT full_name AS name FROM users WHERE id = ${run.filters.userId}::uuid`,
+      ],
       ['customerId', run.customerId, Prisma.sql`SELECT name FROM customers WHERE id = ${run.customerId}::uuid`],
       ['beatId', run.beatId, Prisma.sql`SELECT name FROM beats WHERE id = ${run.beatId}::uuid`],
     ];

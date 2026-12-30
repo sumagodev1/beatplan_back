@@ -71,6 +71,8 @@ export type PreparedRun = {
   texts: ReportTexts;
   sort: Sort;
   hiddenFields: string[];
+  /** Rows behind a row (`groupKey`): the column of the row and its value, as a file names them */
+  groupLine: { label: string; value: string } | null;
 };
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
@@ -298,7 +300,7 @@ export class ReportsService {
       throw invalid('This report has no rows behind its rows', [{ path: 'groupKey', code: 'NOT_ALLOWED' }]);
     const asked = group === null ? report.def : detailOf(report.def, report.def.detail!);
     const ds = this.datasets.get(asked.dataset)!;
-    const texts = await this.definitions.texts(tx, c.language, [asked]);
+    const texts = await this.definitions.texts(tx, c.language, group === null ? [asked] : [asked, report.def]);
     const pickers = pickersOf(asked, c.viewer);
     const chosen = Object.entries(PICKER_OF).filter(([k]) => rest[k] !== undefined);
     for (const [k, kind] of chosen)
@@ -388,6 +390,7 @@ export class ReportsService {
       texts,
       sort,
       hiddenFields: columns.filter((x) => !shown.includes(x)).map((x) => texts.text(x.labels, x.term)),
+      groupLine: group === null ? null : groupLineOf(report.def, texts, group),
     };
   }
 
@@ -601,18 +604,36 @@ export class ReportsService {
     tx: Tx,
     report: PreparedRun,
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
-  ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
+  ): Promise<{
+    rows: Answer['rows'];
+    /** Whose rows these are, as the rows are opened (`subject`): people, or customers */
+    subject: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
+    userIds: string[];
+    customerIds: string[];
+    next: ReportCursor | null;
+  }> {
     const run = { ...forFile(report).run, days: o.part ?? report.run.days };
-    await this.whole(tx, run, report.ds);
-    const rows = await this.reader.rows(tx, run, report.ds, o.q);
-    const page = await this.reader.page(tx, run, report.ds, rows, {
+    const { ds } = report;
+    await this.whole(tx, run, ds);
+    const rows = await this.reader.rows(tx, run, ds, o.q);
+    const page = await this.reader.page(tx, run, ds, rows, {
       sort: report.sort,
       limit: o.limit,
       after: o.after,
     });
+    // a row of a group is no person's: the people are those of the rows it is made of (all of this part)
+    const people = ds.groups
+      ? (
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT DISTINCT r.user_id::text AS id FROM (${await this.reader.rows(tx, run, ds.groups.of, o.q)}) r
+             WHERE r."__row" AND r.user_id IS NOT NULL`
+        ).map((r) => r.id)
+      : page.rows.flatMap((r) => r.userId ?? []);
     return {
       rows: await this.cells(tx, report, page.rows),
-      userIds: [...new Set(page.rows.flatMap((r) => r.userId ?? []))],
+      subject: subjectOf(ds),
+      userIds: [...new Set(people)],
+      customerIds: [...new Set(page.rows.flatMap((r) => r.customer?.id ?? []))],
       next: page.next,
     };
   }
@@ -776,7 +797,15 @@ const forFile = (report: PreparedRun): PreparedRun => {
   if (report.purpose !== 'EXPORT') throw new Error('This run was not prepared for a file');
   return report;
 };
-const subjectOf = (ds: ReportDataset | undefined) => (ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON'));
+/** The row a file behind a row was made from: the first column of the report and the row's value in it. */
+function groupLineOf(def: ReportDef, texts: ReportTexts, key: string): { label: string; value: string } {
+  const col = def.columns.find((x) => x.key === def.defaultColumns[0]) ?? def.columns[0];
+  if (!col) return { label: key, value: key };
+  return { label: texts.text(col.labels, col.term) || col.key, value: texts.values(col).get(key) ?? key };
+}
+
+const subjectOf = (ds: ReportDataset | undefined): 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD' =>
+  ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON');
 
 /** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */
 const detailOf = (def: ReportDef, d: DetailDef): ReportDef => ({ ...def, ...d, tiles: [], chart: null });
