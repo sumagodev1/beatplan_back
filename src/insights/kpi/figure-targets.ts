@@ -96,6 +96,9 @@ export class FigureTargets {
           ? await this.actuals(tx, p, item, id, rows, [...sides.keys()])
           : new Map([[ids[0]!, subject?.get(TOTAL)]]);
         const f = item.version.formula!;
+        // a scope with a depth ends above the last people of a node: what the caller sees is never the whole node, and
+        // saying so for every node tells nothing about who is below (§2.8)
+        const cut = kind === 'NODE' && item.opening.limit !== null;
         const add = (key: string, target: string[], actual: string[], cell: Cell | undefined, partial: boolean) => {
           const value = partial ? null : leaves.push(leafOf(f, { target, actual })) - 1;
           const terms = (list: string[]) => list.map((x) => [1, x] as const);
@@ -107,9 +110,9 @@ export class FigureTargets {
         const reasons = new Set<Cell['reason']>();
         for (const [owner, side] of sides) {
           const live = actuals.get(owner);
-          // the frozen actual of a node holds the location data of its whole team (§2.8b): everybody else gets the live
-          // one, of the people they may see. The frozen actual of a person is that person's
-          const denied = side.frozen && kind === 'NODE' && !!live?.people && !!counts;
+          // the frozen actual of a node holds its whole team, with location data (§2.8b) and below the caller's depth:
+          // they get the live one, of the people they may see. The frozen actual of a person is that person's
+          const denied = side.frozen && (cut || (kind === 'NODE' && !!live?.people && !!counts));
           const actual = side.frozen && !denied ? side.actual : (live?.value ?? null);
           const cell: Cell | undefined = live && {
             ...live,
@@ -131,7 +134,7 @@ export class FigureTargets {
             continue;
           }
           // the target is for the whole node, this actual only for a part of it: no percentage, no gap
-          const partial = kind === 'NODE' && !!cell?.people?.left;
+          const partial = cut || (kind === 'NODE' && !!cell?.people?.left);
           if (partial) reasons.add('PARTIAL');
           known.push({ target: side.target, actual });
           if (next.has(key)) add(key, [side.target], [actual], cell, partial);

@@ -301,6 +301,62 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
       expect((await figures({ codes: ['visit_adherence_pct'] }, m.s)).subject).toMatchObject({ kind: 'ME' });
     });
 
+    it('the screen for everybody and the key of a figure only for my node: without a subject my node, not only me', async () => {
+      const m = await viewer(
+        [['ORG_REPORTING', f.nodes.north]],
+        [
+          { scope: 'ORG', keys: ['portal.org.access', 'dashboard.team.view'] },
+          { scope: 'REPORTING_SUBTREE', keys: ['visit.record.view', 'plan.record.view'] },
+        ],
+      );
+      const r = await figures({ codes: ['visit_adherence_pct'] }, m.s);
+      expect(r.subject).toMatchObject({ kind: 'NODE', id: f.nodes.north });
+    });
+
+    it('what is outside the scope answers like an unknown id, also in a request that breaks a rule', async () => {
+      const m = await viewer([['ORG_REPORTING', f.nodes.north]], [{ scope: 'REPORTING_SUBTREE', keys: KEYS }]);
+      const nobody = '00000000-0000-4000-8000-000000000000';
+      const broken = {
+        filterOfPerson: { codes: ['planned_visits'], filters: { teamId: nobody } },
+        noType: { codes: ['target_achievement_pct'] },
+        unknownType: { codes: ['target_achievement_pct'], targetType: 'NO_SUCH_TYPE' },
+        coverageByDay: { codes: ['coverage_pct'], bucket: 'DAY' },
+      };
+      const at = async (body: object) => (await post(body, m.s)).status;
+      for (const [name, body] of Object.entries(broken)) {
+        const person = (id: string) => ({ ...body, subject: { kind: 'USER', id } });
+        const got = [await at(person(nobody)), await at(person(f.users.C))];
+        expect(got, name).toEqual([404, 404]);
+        if (name === 'filterOfPerson') continue;
+        const node = (id: string) => ({ ...body, subject: { kind: 'NODE', id } });
+        expect([await at(node(nobody)), await at(node(f.nodes.south))], name).toEqual([404, 404]);
+        const filter = (nodeId: string) => ({ ...body, filters: { nodeId } });
+        expect([await at(filter(nobody)), await at(filter(f.nodes.south))], name).toEqual([404, 404]);
+        // in scope the rule is said
+        expect([await at(person(f.users.A)), await at(node(f.nodes.north))], name).toEqual([400, 400]);
+      }
+      const own = {
+        codes: ['planned_visits'],
+        subject: { kind: 'USER', id: f.users.A },
+        filters: { nodeId: f.nodes.north },
+      };
+      expect(await at(own)).toBe(400);
+      const days = async (id: string) =>
+        (
+          await h
+            .http()
+            .post('/api/v1/kpis/breakdown')
+            .set(m.s.headers)
+            .send({
+              period: { from: FIX.from, to: FIX.to },
+              codes: ['coverage_pct'],
+              by: 'DAY',
+              subject: { kind: 'NODE', id },
+            })
+        ).status;
+      expect([await days(nobody), await days(f.nodes.south), await days(f.nodes.north)]).toEqual([404, 404, 400]);
+    });
+
     it('without any key: my own figures, nobody else', async () => {
       const m = await viewer([['ORG_REPORTING', f.nodes.north]], [{ scope: 'OWN', keys: ['portal.org.access'] }]);
       const r = await figures({ codes: ['planned_visits', 'distance_travelled'] }, m.s);
@@ -308,6 +364,9 @@ describeDb('Phase 11 B4a — figures of KPI-FIX over HTTP (§2.10, §8.2a)', () 
       expect(shown(r.items)).toEqual({ planned_visits: '0.00', distance_travelled: '0.00' });
       expect(await status(m.s, subjectOf('A'))).toBe(403);
       expect(await status(m.s, subjectOf('north'))).toBe(403);
+      // nor whether an id exists
+      const nobody = '00000000-0000-4000-8000-000000000000';
+      for (const kind of ['USER', 'NODE']) expect(await status(m.s, { kind, id: nobody })).toBe(403);
     });
   });
 

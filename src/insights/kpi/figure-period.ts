@@ -20,6 +20,16 @@ export type BucketKind = 'DAY' | 'WEEK' | 'MONTH';
 export const MAX_DAYS = 366;
 export const MAX_TREND_DAYS: Record<BucketKind, number> = { DAY: 92, WEEK: MAX_DAYS, MONTH: MAX_DAYS };
 
+/**
+ * Coverage of weeks and months that are not stored is calculated from the visits, one after the other, within one
+ * request: at most this many. Measured with 5 000 people on a busy machine: up to 2,5 s each, and a request is cut after
+ * 15 s (P11-K71). A calendar quarter by month needs four: its three months and the whole.
+ */
+export const MAX_CALCULATED = 4;
+/** The longest period whose steps always fit: a period can begin and end within a step. */
+export const calculatedDays = (bucket: 'WEEK' | 'MONTH', others: number): number =>
+  Math.max(1, MAX_CALCULATED - others - 1) * (bucket === 'WEEK' ? 7 : 28);
+
 export const daysIn = (d: Days): number => daysBetween(d.from, d.to) + 1;
 
 function presetDays(preset: NonNullable<FigureDays['preset']>, today: IsoDay, weekStart: number): Days {

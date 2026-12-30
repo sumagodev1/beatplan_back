@@ -72,15 +72,12 @@ export class FigureAccess {
   async candidates(tx: Tx, auth: AuthContext, surfaces: readonly string[], today: IsoDay): Promise<SubjectInput[]> {
     const scopes = new Set(surfaces.map((k) => this.scope.grantOf(k).scope));
     const out: SubjectInput[] = scopes.has('ORG') ? [{ kind: 'ORG' }] : [];
-    for (const scope of ['REPORTING_SUBTREE', 'TERRITORY_SUBTREE'] as const) {
-      if (!scopes.has(scope)) continue;
-      const [a] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT a.node_id::text AS id FROM node_user_assignments a
-         WHERE a.user_id = ${auth.userId}::uuid AND a.tree_key = ${this.scope.treeOf(scope)} AND a.is_primary
-           AND ${validOn('a', today)}
-         ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1`;
-      if (a) out.push({ kind: 'NODE', id: a.id });
-    }
+    // also when the screen is open for everybody: a figure's own key may reach only my node
+    if ([...scopes].some((x) => x !== 'OWN'))
+      for (const tree of TREES) {
+        const id = await this.myNode(tx, auth, tree, today);
+        if (id) out.push({ kind: 'NODE', id });
+      }
     return [...out, { kind: 'ME' }];
   }
 
@@ -92,16 +89,42 @@ export class FigureAccess {
     return n && !n.deletedAt && TREES.includes(n.treeKey) ? n : null;
   }
 
-  /** Filters narrow a node or the organization; a person's figures are complete (§8.2a). */
-  filters(input: FilterInput | undefined, s: NamedSubject): Filters {
-    const f = Object.fromEntries(Object.entries(input ?? {}).filter(([, v]) => v !== undefined)) as Filters;
-    const given = Object.keys(f);
-    if (given.length && s.subject.kind === 'USER')
-      throw invalid(
-        'A person’s figures cannot be filtered',
-        given.map((k) => ({ path: `filters.${k}`, code: 'NOT_ALLOWED' })),
-      );
-    return f;
+  /**
+   * Filters narrow a node or the organization; a person's figures are complete (§8.2a). The error is returned, not
+   * thrown: first comes whether the caller may know this person at all (§8.3).
+   */
+  filters(input: FilterInput | undefined, s: NamedSubject): { filters: Filters; error: AppError | null } {
+    const filters = Object.fromEntries(Object.entries(input ?? {}).filter(([, v]) => v !== undefined)) as Filters;
+    const given = Object.keys(filters);
+    const error =
+      given.length && s.subject.kind === 'USER'
+        ? invalid(
+            'A person’s figures cannot be filtered',
+            given.map((k) => ({ path: `filters.${k}`, code: 'NOT_ALLOWED' })),
+          )
+        : null;
+    return { filters, error };
+  }
+
+  /**
+   * Can figures opened by `v` be filtered at all, with the subject of a screen that names none? Not when only the
+   * caller's own figures are open, or when no node is open for all keys: a filter would always be refused.
+   */
+  async takesFilters(tx: Tx, auth: AuthContext, v: Visible, today: IsoDay): Promise<boolean> {
+    if (seesAll(v)) return true;
+    for (const tree of TREES) {
+      const id = await this.myNode(tx, auth, tree, today);
+      if (id && (await this.covers(tx, v, { kind: 'NODE', id, treeKey: tree }, {}, today))) return true;
+    }
+    return false;
+  }
+
+  private async myNode(tx: Tx, auth: AuthContext, tree: string, today: IsoDay): Promise<string | null> {
+    const [a] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT a.node_id::text AS id FROM node_user_assignments a
+       WHERE a.user_id = ${auth.userId}::uuid AND a.tree_key = ${tree} AND a.is_primary AND ${validOn('a', today)}
+       ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1`;
+    return a?.id ?? null;
   }
 
   /**

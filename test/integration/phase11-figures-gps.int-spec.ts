@@ -494,6 +494,109 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
     });
   });
 
+  describe('a node target and a scope with a depth (§2.8)', () => {
+    const ask = (id: string) => ({
+      codes: ['target_achievement_pct', 'gap'],
+      targetType: 'DEEP',
+      period: { periodId: f.periods.week },
+      subject: { kind: 'NODE', id },
+    });
+    const root = () => f.nodes.root;
+    const north = () => f.nodes.north;
+    const south = () => f.nodes.south;
+
+    beforeAll(async () => {
+      const { tenantId } = f;
+      const list = await h.owner.masterList.findFirstOrThrow({ where: { tenantId, key: 'target_type' } });
+      await h.owner.masterValue.create({
+        data: {
+          tenantId,
+          listId: list.id,
+          code: 'DEEP',
+          labels: { en: 'Visits' },
+          metadata: { kpiKey: VISITS, unit: 'COUNT' },
+        },
+      });
+      const w = await h.owner.workflowDefinition.findFirstOrThrow({
+        where: { tenantId, key: 'target', isPublished: true },
+      });
+      const common = { tenantId, periodId: f.periods.week, typeCode: 'DEEP', status: 'PUBLISHED' };
+      for (const [nodeId, value] of [
+        [root(), 120],
+        [north(), 60],
+        [south(), 40],
+        [x, 20],
+      ] as const)
+        await h.owner.target.create({ data: { ...common, nodeId, value, workflowVersion: w.version } });
+    });
+    afterAll(async () => {
+      await h.owner.kpiSnapshot.deleteMany({ where: { tenantId: f.tenantId, kpiCode: VISITS } });
+      await h.owner.role.update({ where: { id: roleId }, data: { scopeMaxDepth: null } });
+      await h.owner.userRole.deleteMany({ where: { userId: leadId, roleId: { not: roleId } } });
+      await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: x } });
+      await scope('REPORTING_SUBTREE', KEYS);
+    });
+
+    it.each(['a manager with depth 1', 'a dashboard for everybody, visits with depth 1'])(
+      '%s: no percentage, no gap and no frozen figure of the people below',
+      async (who) => {
+        await h.owner.kpiSnapshot.deleteMany({ where: { tenantId: f.tenantId, kpiCode: VISITS } });
+        await h.owner.nodeUserAssignment.updateMany({ where: { userId: leadId }, data: { nodeId: root() } });
+        await h.owner.role.update({ where: { id: roleId }, data: { scopeMaxDepth: 1 } });
+        const SURFACES = ['dashboard.team.view', 'dashboard.org.view', 'report.standard.view'];
+        const everybody = who.startsWith('a dashboard');
+        await scope('REPORTING_SUBTREE', everybody ? KEYS.filter((k) => !SURFACES.includes(k)) : KEYS);
+        if (everybody) {
+          const all = await h.owner.role.create({
+            data: {
+              tenantId: f.tenantId,
+              key: 'GPS_BOARD',
+              name: 'GPS board',
+              status: 'ACTIVE',
+              dataScope: 'ORG',
+              permissionKeys: ['dashboard.org.view'],
+              calculatedChannel: 'WEB',
+              confirmedChannel: 'WEB',
+            },
+          });
+          await h.owner.userRole.create({ data: { tenantId: f.tenantId, userId: leadId, roleId: all.id } });
+          await scope('REPORTING_SUBTREE');
+        }
+
+        const check = async (frozen: boolean) => {
+          // 17 of the 27 visits are done within the depth; 17 ÷ 120 would be a wrong 14.17 %
+          expect((await values(admin, ask(root()))).items.map(show)).toEqual(['22.50', '93.00']);
+          const mine = await values(lead, ask(root()));
+          expect(mine.items.map(show)).toEqual(['PARTIAL', 'PARTIAL']);
+          expect(mine.items[0]).toMatchObject({ numerator: '17.00', denominator: '120.00' });
+          expect(mine.items[0]!.closedValueAvailable).toBe(frozen ? false : undefined);
+          // the same for every node, also for one with nobody below it: the word itself tells nothing
+          const rows = await parts(lead, { ...ask(root()), by: 'CHILD_NODES' });
+          const all = await parts(admin, { ...ask(root()), by: 'CHILD_NODES' });
+          const having = rows.rows.filter((r) => [north(), south(), x].includes((r.key as { id: string }).id));
+          expect(having).toHaveLength(3); // the others have no target
+          for (const r of having) expect(r.values.map(show), r.key.name).toEqual(['PARTIAL', 'PARTIAL']);
+          expect(rows.totals.map(show)).toEqual(['PARTIAL', 'PARTIAL']);
+          const total = (a: typeof rows) => Number(a.totals[0]!.numerator);
+          expect([total(rows), total(all)]).toEqual([17, 27]);
+          expect(rows.totals[0]!.denominator).toBe('120.00');
+        };
+        await check(false);
+        const live = async (id: string) => Number((await values(admin, ask(id))).items[0]!.numerator);
+        const frozen = { tenantId: f.tenantId, periodId: f.periods.week, kpiCode: VISITS, subjectKind: 'NODE' };
+        await h.owner.kpiSnapshot.createMany({
+          data: [
+            { ...frozen, frozen: true, subjectId: root(), targetValue: 120, actualValue: 27 },
+            { ...frozen, frozen: true, subjectId: north(), targetValue: 60, actualValue: await live(north()) },
+            { ...frozen, frozen: true, subjectId: south(), targetValue: 40, actualValue: await live(south()) },
+            { ...frozen, frozen: true, subjectId: x, targetValue: 20, actualValue: 10 },
+          ],
+        });
+        await check(true);
+      },
+    );
+  });
+
   describe('every route shows one person the same number (§2.8b, group c)', () => {
     const formula = {
       kind: 'RATIO',

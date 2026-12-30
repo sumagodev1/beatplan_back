@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { addDays } from '../../src/common/dates.js';
+import { MAX_CALCULATED } from '../../src/insights/kpi/figure-period.js';
 import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
 import { D, figureOrg, type FigureOrg, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS } from '../fixtures/kpi-fix.js';
@@ -128,6 +130,36 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       expect(await issue('values', target)).toEqual(bad('targetType', 'REQUIRED'));
       expect(await issue('values', { ...target, targetType: 'NONE' })).toEqual(bad('targetType', 'NOT_IN_LIST'));
       expect(await issue('breakdown', { ...target, targetType: 'SALES', by: 'DAY' })).toEqual(bad('by', 'NOT_ALLOWED'));
+    });
+
+    it('coverage of weeks or months that are not stored: only a few of them in one request, and the answer says how long', async () => {
+      const end = addDays(MON, -1);
+      const back = (days: number) => ({ from: addDays(end, 1 - days), to: end });
+      const ask = (days: number, more: object) =>
+        o.ask(admin, 'values', { codes: [COVERAGE], period: back(days), ...more });
+      for (const [bucket, more] of [
+        ['WEEK', {}],
+        ['MONTH', {}],
+        ['WEEK', { compare: 'PREVIOUS' }],
+      ] as const) {
+        const r = await ask(366, { bucket, ...more });
+        expect([r.status, r.body.error?.code]).toEqual([400, 'VALIDATION_FAILED']);
+        const [d] = r.body.error.details as { path: string; code: string; params: { maxDays: number } }[];
+        expect(d).toMatchObject({ path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG' });
+        expect(d!.params.maxDays).toBe((MAX_CALCULATED - 2 - Object.keys(more).length) * (bucket === 'WEEK' ? 7 : 28));
+        // the length it names fits, wherever it begins in a week or month
+        for (let i = 0; i < 7; i++) {
+          const to = addDays(end, -i * (bucket === 'WEEK' ? 1 : 5));
+          const period = { from: addDays(to, 1 - d!.params.maxDays), to };
+          expect((await ask(1, { bucket, ...more, period })).status, JSON.stringify(period)).toBe(200);
+        }
+      }
+      // other figures come from the stored days; the period as a whole is one calculation
+      expect((await issue('values', { codes: [PLANNED], period: back(366), bucket: 'WEEK' }))[0]).toBe(200);
+      expect((await ask(366, {})).status).toBe(200);
+      // what is not in scope says nothing about its length
+      const nobody = { subject: { kind: 'USER', id: randomUUID() }, bucket: 'WEEK' };
+      expect((await ask(366, nobody)).status).toBe(404);
     });
 
     it('what a breakdown cannot combine', async () => {
@@ -415,6 +447,49 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       expect(await at([DONE], node('Other'))).toBe(mark);
       expect(await at([DONE], node('Other'), { from: THU, to: THU })).toBe('now');
       await h.owner.kpiRangeMark.delete({ where: { id: r.id } });
+    });
+
+    it('a comparison also waits for changes of the period before', async () => {
+      const ask = { codes: [DONE], subject: node('Asof'), period: { from: '2027-01-11', to: '2027-01-17' } };
+      const when = async (answer: Promise<{ asOf: string; generatedAt: string }>) => {
+        const r = await answer;
+        return r.asOf === r.generatedAt ? 'now' : r.asOf;
+      };
+      const all = async (compare: object) => [
+        await when(o.values(admin, { ...ask, ...compare })),
+        await when(o.values(admin, { ...ask, ...compare, bucket: 'DAY' })),
+        await when(o.parts(admin, { ...ask, ...compare, by: 'PEOPLE' })),
+      ];
+      const before = { compare: 'PREVIOUS' };
+      // the running week is compared with the same days of the week before: Monday 4 January
+      const m = await h.owner.kpiDirtyMark.create({
+        data: { tenantId: o.tenantId, userId: o.p.Asof!, date: D(MON), reason: 'failed:x', markedAt: new Date(mark) },
+      });
+      expect(await all(before)).toEqual([mark, mark, mark]);
+      expect(await all({})).toEqual(['now', 'now', 'now']);
+      // a day of that week that is not compared changes nothing
+      await h.owner.kpiDirtyMark.update({ where: { id: m.id }, data: { date: D('2027-01-10') } });
+      expect(await all(before)).toEqual(['now', 'now', 'now']);
+      await h.owner.kpiDirtyMark.delete({ where: { id: m.id } });
+      const r = await h.owner.kpiRangeMark.create({
+        data: {
+          tenantId: o.tenantId,
+          userId: null,
+          fromDay: D(MON),
+          toDay: D(MON),
+          reason: 'definition',
+          createdAt: new Date(mark),
+        },
+      });
+      expect(await all(before)).toEqual([mark, mark, mark]);
+      expect(await all({})).toEqual(['now', 'now', 'now']);
+      await h.owner.kpiRangeMark.delete({ where: { id: r.id } });
+      // nights without a run in the compared days
+      const state = (day: string) =>
+        h.owner.kpiFactState.updateMany({ where: { tenantId: o.tenantId }, data: { rolloverDay: D(day) } });
+      await state('2027-01-03');
+      expect(await all(before)).toEqual(Array(3).fill('2027-01-03T18:30:00.000Z'));
+      await state('2027-01-10');
     });
 
     it('the times of the job, each only where it matters', async () => {

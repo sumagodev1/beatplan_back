@@ -126,6 +126,32 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
           { scope: 'ORG', keys: [PLANS] },
         ],
       },
+      // only the own figures are open, and they take no filter
+      own: {
+        name: 'Viewer own',
+        mobile: '9000007708',
+        places: [['ORG_REPORTING', o.n.Region!]],
+        grants: [{ scope: 'OWN', keys: [...all, SURFACE, PLANS] }],
+      },
+      unplaced: {
+        name: 'Viewer unplaced',
+        mobile: '9000007709',
+        places: [],
+        grants: [{ scope: sub, keys: [...all, SURFACE, PLANS] }],
+      },
+      // people of both trees are open, but no node is: nothing that could be filtered
+      crossed: {
+        name: 'Viewer crossed',
+        mobile: '9000007710',
+        places: [
+          ['ORG_REPORTING', o.n.Region!],
+          ['TERRITORY', o.n.TerrEast!],
+        ],
+        grants: [
+          { scope: sub, keys: [...all, SURFACE] },
+          { scope: 'TERRITORY_SUBTREE', keys: [PLANS] },
+        ],
+      },
       noFigure: {
         name: 'Viewer no figure',
         mobile: '9000007706',
@@ -232,6 +258,22 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
     expect(accepted).toBeGreaterThan(20);
     expect(refused).toBeGreaterThan(40);
   }, 120_000);
+
+  it('no option where the figures take no filter: only my own figures, no place, or no node open for all keys', async () => {
+    for (const who of ['own', 'unplaced', 'crossed'])
+      for (const kind of Object.keys(KINDS) as Kind[]) {
+        const id =
+          kind === 'EMPLOYEE'
+            ? (await h.owner.user.findFirstOrThrow({ where: { name: `Viewer ${who}` } })).id
+            : o.p.Tina!;
+        expect(await options(who, kind, { ids: `${id},${o.p.Tina}` }), `${who} ${kind}`).toMatchObject({
+          available: false,
+          items: [],
+        });
+        const r = await o.ask(s[who]!, 'values', { codes: [KPI], filters: { userId: id } });
+        expect([400, 404], `${who} ${kind}`).toContain(r.status);
+      }
+  });
 
   it('a path never names a node above the scope; a person only a node the caller may see', async () => {
     const path = (r: Options, name: string) => r.items.find((i) => i.name === name)?.path;
