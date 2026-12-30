@@ -223,33 +223,56 @@ const isPlaceField = (o: Record<string, unknown>): boolean => {
 };
 
 /**
- * Any position in a stored document (event data, form values, custom fields, a hand-over payload), at any depth and in
- * lists: a place field (`isPlaceField`) becomes null as a whole; a single number under a position name inside another
- * object (`lat` of a step's evidence, `checkInLat` of a record) becomes null. `hidden`: at least one was there.
+ * The keys of the `geo` fields of a form's definition, at any depth (repeated groups and sections): with the definition
+ * at hand, a value under such a key is a place whatever else it holds (`hidePositions`).
  */
-export function hidePositions<T>(v: T): { value: T; hidden: boolean } {
+export function geoKeysOf(schema: unknown): Set<string> {
+  const out = new Set<string>();
+  const walk = (fields: unknown) => {
+    if (!Array.isArray(fields)) return;
+    for (const f of fields as { key?: unknown; type?: unknown; fields?: unknown }[]) {
+      if (f?.type === 'geo' && typeof f.key === 'string') out.add(f.key);
+      walk(f?.fields);
+    }
+  };
+  walk((schema as { fields?: unknown } | null)?.fields);
+  return out;
+}
+
+/**
+ * Any position in a stored document (event data, form values, custom fields, a hand-over payload), at any depth and in
+ * lists: a place field (`isPlaceField`, or any object under a key of `geoKeys`, the `geo` fields of the form) becomes null
+ * as a whole; a single number under a position name inside another object (`lat` of a step's evidence, `checkInLat` of a
+ * record; `long` beside a latitude) becomes null. The document itself and an object directly in a list (a row of a
+ * repeated group) are never replaced: clients read their fields. `hidden`: at least one was there.
+ */
+export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } = {}): { value: T; hidden: boolean } {
   let hidden = false;
-  const walk = (x: unknown, root: boolean): unknown => {
-    if (Array.isArray(x)) return x.map((y) => walk(y, false));
+  const walk = (x: unknown, keep: boolean, key: string | null): unknown => {
+    if (Array.isArray(x)) return x.map((y) => walk(y, true, null));
     if (!x || typeof x !== 'object' || x instanceof Date) return x;
     const o = x as Record<string, unknown>;
-    if (!root && isPlaceField(o)) {
+    if (!keep && (isPlaceField(o) || (key !== null && opts.geoKeys?.has(key) && hasPosition(o)))) {
       hidden = true;
       return null;
     }
+    const latitude = Object.keys(o).some((k) => LAT_KEY.test(k) && typeof o[k] === 'number');
     return Object.fromEntries(
       Object.entries(o).map(([k, y]) => {
-        if (isPositionName(k) && typeof y === 'number') {
+        if ((isPositionName(k) || (latitude && LNG_KEY.test(k))) && typeof y === 'number') {
           hidden = true;
           return [k, null];
         }
-        return [k, walk(y, false)];
+        return [k, walk(y, false, k)];
       }),
     );
   };
-  const value = walk(v, true) as T;
+  const value = walk(v, true, null) as T;
   return { value, hidden };
 }
+/** An object with a number under a position name (a place, whatever else it holds) */
+const hasPosition = (o: Record<string, unknown>): boolean =>
+  Object.entries(o).some(([k, y]) => (isPositionName(k) || LNG_KEY.test(k)) && typeof y === 'number');
 
 /** A file description for this caller: the position in the photo's EXIF of somebody else is null (§4.2d). */
 export function fileMetaFor<

@@ -1,4 +1,4 @@
-import { hidePositions, PositionAccess } from '../rbac/position-access.js';
+import { geoKeysOf, hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -1165,13 +1165,18 @@ export class ApprovalsService implements OnModuleInit {
             : {};
       // §4.2d: places in the record of somebody the caller may not follow are left out (null), also for an approver
       const owner = r.ownerUserId ?? r.requesterUserId;
-      const followed = !this.positions || (await this.positions.view(tx, auth, [owner])).exact(owner);
-      const cutRecord = followed ? { value: shownData, hidden: false } : hidePositions(shownData);
-      const shownRecordData = cutRecord.value;
       const ev =
         dataSource === 'HIDDEN'
           ? null
           : await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: shownVersion } });
+      const followed = !this.positions || (await this.positions.view(tx, auth, [owner])).exact(owner);
+      // the form of the record says which values are places, whatever else they hold
+      const geoKeys = geoKeysOf(ev ? asDefinition(ev.definition).schema : null);
+      const cutRecord = followed ? { value: shownData, hidden: false } : hidePositions(shownData, { geoKeys });
+      const shownRecordData = cutRecord.value;
+      // an exact place of somebody else was shown: the location access log, like form answers (P11-B179)
+      if (followed && this.positions && owner !== auth.userId && hidePositions(shownData, { geoKeys }).hidden)
+        await this.positions.logShown(tx, auth, 'FORM_ANSWER', [owner]);
       const names = await this.names(tx, [
         r.requesterUserId,
         r.ownerUserId,

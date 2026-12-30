@@ -5,6 +5,7 @@ import {
   ALL_EXACT,
   distanceLimit,
   GPS_MODULE,
+  geoKeysOf,
   hidePositions,
   limitDistance,
   limitGeofence,
@@ -131,7 +132,8 @@ describe('place of other people at check-in (§4.2d)', () => {
     expect(hidePositions(values)).toEqual({
       value: {
         shop: null,
-        route: [null],
+        // a row of a list is read field by field by the clients: never replaced
+        route: [{ latitude: null, longitude: null }],
         // other things beside the place: the single numbers only (as typed fields of the contracts)
         evidence: { fileIds: ['f1'], lat: null, lng: null, accuracyM: null },
         siteLat: null,
@@ -141,6 +143,50 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
     // the document itself is never replaced, even when it is one place
     expect(hidePositions({ lat: 1, lng: 2 }).value).toEqual({ lat: null, lng: null });
+    // rows of a repeated group with number fields lat and lng, custom data of only those: the fields, not the object
+    expect(
+      hidePositions({
+        points: [
+          { lat: 1, lng: 2 },
+          { lat: 1, lng: 2, time: '10:00' },
+        ],
+      }).value,
+    ).toEqual({
+      points: [
+        { lat: null, lng: null },
+        { lat: null, lng: null, time: '10:00' },
+      ],
+    });
+    // long is a longitude beside a latitude
+    expect(hidePositions({ g: { lat: 1, long: 2, note: 'x' } }).value).toEqual({
+      g: { lat: null, long: null, note: 'x' },
+    });
+    expect(hidePositions({ g: { long: 2, note: 'x' } })).toEqual({
+      value: { g: { long: 2, note: 'x' } },
+      hidden: false,
+    });
+    // with the form's definition at hand: a geo field is null whatever else it holds, in a row as at the top
+    const geoKeys = geoKeysOf({
+      fields: [
+        { key: 'g', type: 'geo' },
+        {
+          key: 'rows',
+          type: 'repeat',
+          fields: [
+            { key: 'at', type: 'geo' },
+            { key: 'n', type: 'number' },
+          ],
+        },
+      ],
+    });
+    expect(
+      hidePositions({ g: { lat: 1, lng: 2, altitude: 5 }, rows: [{ at: { lat: 1, lng: 2, x: 1 }, n: 3 }] }, { geoKeys })
+        .value,
+    ).toEqual({ g: null, rows: [{ at: null, n: 3 }] });
+    // without it, the numbers only
+    expect(hidePositions({ g: { lat: 1, lng: 2, altitude: 5 } }).value).toEqual({
+      g: { lat: null, lng: null, altitude: 5 },
+    });
     // without a position nothing changes
     expect(hidePositions({ shop: { lat: null, lng: null } })).toEqual({
       value: { shop: { lat: null, lng: null } },
