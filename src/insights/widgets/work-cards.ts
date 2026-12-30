@@ -25,7 +25,8 @@ import { loadPublishedWorkflow } from '../../mobile/workflow.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { seesAll } from '../../rbac/scope.service.js';
 import { permissionOff, TrackingAdminService } from '../../tracking/tracking-admin.service.js';
-import { doneSplit, visitPlannedSql } from '../../visits/visit-counts.js';
+import { sumOf, visitsOfDay } from '../facts/day-visits.js';
+import { visitInCategory } from '../../visits/visit-states.js';
 import { textIn } from '../kpi/definitions.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { Card } from './card.js';
@@ -40,7 +41,6 @@ import {
 
 type Out<T extends z.ZodType> = z.output<T>;
 type State = Out<typeof WidgetAttendance>['list'][number]['state'];
-type Category = 'OPEN' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
 /** Opens the card for the key of one of its lines; null = the scope of that key does not hold the filters. */
 type Open = (requires: string) => Promise<Card | null>;
 
@@ -137,36 +137,13 @@ export class WorkCards {
 
   // ───────────────────────────── visits ─────────────────────────────
 
-  /** `alias.status` is a state of this category in the published workflow. */
-  private async category(c: Card, workflow: string) {
-    const states = (await loadPublishedWorkflow(c.tx, workflow))?.definition.states ?? [];
-    return (cat: Category, status: Prisma.Sql) =>
-      Prisma.sql`${status} = ANY(${states.filter((s) => s.category === cat).map((s) => s.code)}::text[])`;
-  }
-
-  /** Today's visits by the definitions of the visit monitoring and of the KPIs (`visitPlannedSql`). */
+  /** Today's visits, counted as the figures and the monitoring of visits count them (P11-C78). */
   async visits(c: Card): Promise<Out<typeof WidgetVisits>> {
-    const is = await this.category(c, 'visit');
-    const s = Prisma.sql`v.status`;
-    const [r] = await c.tx.$queryRaw<
-      { planned: number; done: number; planned_done: number; in_progress: number; missed: number }[]
-    >`
-      SELECT ${n(Prisma.sql`v.source = 'PLANNED'`)} AS planned, ${n(is('DONE', s))} AS done,
-             ${n(Prisma.sql`${is('DONE', s)} AND ${visitPlannedSql(Prisma.sql`v`)}`)} AS planned_done,
-             ${n(is('IN_PROGRESS', s))} AS in_progress,
-             ${n(Prisma.sql`${is('CANCELLED', s)} AND (v.missed_reason IS NOT NULL
-                  OR EXISTS (SELECT 1 FROM plan_items pi WHERE pi.id = v.plan_item_id AND pi.state = 'MISSED'))`)} AS missed
-        FROM visits v
-       WHERE v.deleted_at IS NULL AND v.planned_date = ${c.today}::date
-         AND ${c.people(Prisma.sql`v.user_id`)} AND ${c.customer(Prisma.sql`v.customer_id`)}`;
-    return {
-      date: c.today,
-      planned: r!.planned,
-      done: r!.done,
-      ...doneSplit(r!.done, r!.planned_done),
-      inProgress: r!.in_progress,
-      missed: r!.missed,
-    };
+    const of = (row: Prisma.Sql) =>
+      Prisma.sql`${c.people(Prisma.sql`${row}.user_id`)} AND ${c.customer(Prisma.sql`${row}.customer_id`)}`;
+    const people = await visitsOfDay(c.tx, c.today, c.today, { visits: of(Prisma.sql`v`), items: of(Prisma.sql`i`) });
+    const { planned, done, plannedDone, unplannedDone, inProgress, missed } = sumOf(people.values());
+    return { date: c.today, planned, done, plannedDone, unplannedDone, inProgress, missed };
   }
 
   async myBeat(c: Card): Promise<Out<typeof WidgetMyBeat>> {
@@ -176,11 +153,10 @@ export class WorkCards {
         JOIN plan_items i ON i.id = v.plan_item_id AND i.deleted_at IS NULL
         JOIN beats b ON b.id = i.beat_id
        WHERE v.user_id = ${me}::uuid AND v.planned_date = ${c.today}::date AND v.deleted_at IS NULL ORDER BY b.name, 1`;
-    const is = await this.category(c, 'visit');
     const [next] = await c.tx.$queryRaw<{ id: string; customer: string; name: string }[]>`
       SELECT v.id::text, v.customer_id::text AS customer, cu.name FROM visits v JOIN customers cu ON cu.id = v.customer_id
        WHERE v.user_id = ${me}::uuid AND v.planned_date = ${c.today}::date AND v.deleted_at IS NULL
-         AND ${is('OPEN', Prisma.sql`v.status`)}
+         AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}
        ORDER BY v.sequence NULLS LAST, v.created_at, v.id LIMIT 1`;
     return {
       date: c.today,
@@ -193,12 +169,11 @@ export class WorkCards {
   /** Open work of the person that is due by today, and what was missed and is not decided yet. */
   async myPending(c: Card): Promise<Out<typeof WidgetMyPending>> {
     const me = c.auth.userId;
-    const is = await this.category(c, 'visit');
     const count = async (module: string, sql: Prisma.Sql) => (c.viewer.modules.has(module) ? this.count(c, sql) : 0);
     const visits = await count(
       'visits',
       Prisma.sql`visits v WHERE v.user_id = ${me}::uuid AND v.deleted_at IS NULL AND v.planned_date <= ${c.today}::date
-         AND ${is('OPEN', Prisma.sql`v.status`)}`,
+         AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}`,
     );
     const missed = await count(
       'beat_planning',

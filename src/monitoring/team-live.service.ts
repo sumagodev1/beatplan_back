@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
@@ -15,7 +14,8 @@ import type {
   TeamMemberDayQuery,
 } from '../contracts/monitoring.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { type DayVisits, sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
+import { visitStates } from '../visits/visit-states.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -182,10 +182,7 @@ export class TeamLiveService {
           directReports: r.reports,
           attendance: a,
           tracking: g ? { status: g.status, lastSeenAt: g.lastSeenAt, batteryPct: g.batteryPct } : null,
-          visits:
-            vis && inBlock.visits.has(r.id)
-              ? (vis.get(r.id) ?? { planned: 0, done: 0, plannedDone: 0, unplannedDone: 0, missed: 0, inProgress: 0 })
-              : null,
+          visits: vis && inBlock.visits.has(r.id) ? (vis.get(r.id) ?? this.shown(sumOf([]))) : null,
           tasks: overdue === null ? null : { overdue },
           exceptions: open === null ? null : { open },
           flags,
@@ -273,15 +270,7 @@ export class TeamLiveService {
       let visits: z.infer<typeof TeamLiveSummary>['visits'] = null;
       if (has(PERM.visitView, 'visits')) {
         const vis = await this.visits(tx, await within(PERM.visitView), today);
-        visits = { planned: 0, done: 0, plannedDone: 0, unplannedDone: 0, missed: 0, inProgress: 0 };
-        for (const x of vis.values()) {
-          visits.planned += x.planned;
-          visits.done += x.done;
-          visits.plannedDone += x.plannedDone;
-          visits.unplannedDone += x.unplannedDone;
-          visits.missed += x.missed;
-          visits.inProgress += x.inProgress;
-        }
+        visits = this.shown(sumOf(vis.values()));
       }
       let tasks: z.infer<typeof TeamLiveSummary>['tasks'] = null;
       if (has(PERM.taskView, 'tasks')) {
@@ -419,24 +408,23 @@ export class TeamLiveService {
       orderBy: [{ sequence: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
       take: 500,
     });
-    const [customers, wf, joined] = await Promise.all([
+    const [customers, states, joined] = await Promise.all([
       tx.customer.findMany({
         where: { id: { in: [...new Set(rows.map((r) => r.customerId))] } },
         select: { id: true, name: true },
       }),
-      loadPublishedWorkflow(tx, 'visit'),
+      visitStates(tx),
       tx.visitParticipant.findMany({
         where: { visitId: { in: rows.map((r) => r.id) }, userId: auth.userId, leftAt: null },
         select: { visitId: true },
       }),
     ]);
     const name = new Map(customers.map((c) => [c.id, c.name]));
-    const cat = new Map((wf?.definition.states ?? []).map((s) => [s.code, s.category]));
     const mine = new Set(joined.map((j) => j.visitId));
     // the join rule of sync visit ACTION join (visit-execution.service): in progress, or open on today's date
     const canJoin = authz.permissions.has(PERM.visitJoint) && userId !== auth.userId;
     return rows.map((v) => {
-      const c = cat.get(v.status);
+      const c = states.of(v)?.category;
       return {
         visitId: v.id,
         customerId: v.customerId,
@@ -512,41 +500,13 @@ export class TeamLiveService {
     );
   }
 
+  /** Today's visits of these people, counted as the figures and the monitoring of visits count them (P11-C78). */
   private async visits(tx: Tx, ids: string[], today: string) {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const by = (cat: string) => (wf?.definition.states ?? []).filter((s) => s.category === cat).map((s) => s.code);
-    const arr = (a: string[]) => (a.length ? a : ['']);
-    // review UI M16: the same definitions as visit monitoring (GET /admin/visits/summary) — counted on the day's VISITS
-    // (published plans become visits); plan items were counted twice (week + day plan items of the same visit)
-    const rows = await tx.$queryRaw<
-      { uid: string; planned: number; done: number; planned_done: number; missed: number; active: number }[]
-    >`
-      SELECT u.id::text AS uid,
-             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
-             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('CANCELLED'))}::text[])
-                AND (vv.missed_reason IS NOT NULL
-                     OR EXISTS (SELECT 1 FROM plan_items pi WHERE pi.id = vv.plan_item_id AND pi.state = 'MISSED'))) AS missed,
-             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])) AS done,
-             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('DONE'))}::text[])
-                AND ${visitPlannedSql(Prisma.sql`vv`)}) AS planned_done,
-             (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(by('IN_PROGRESS'))}::text[])) AS active
-        FROM users u WHERE u.id = ANY(${ids}::uuid[])`;
-    return new Map(
-      rows.map((r) => [
-        r.uid,
-        {
-          planned: r.planned,
-          done: r.done,
-          ...doneSplit(r.done, r.planned_done),
-          missed: r.missed,
-          inProgress: r.active,
-        },
-      ]),
-    );
+    const people = await visitsOfPeople(tx, ids, today, today);
+    return new Map([...people].map(([id, x]) => [id, this.shown(x)]));
+  }
+
+  private shown({ planned, done, plannedDone, unplannedDone, missed, inProgress }: DayVisits) {
+    return { planned, done, plannedDone, unplannedDone, missed, inProgress };
   }
 }
