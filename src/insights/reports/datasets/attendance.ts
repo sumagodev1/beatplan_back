@@ -93,6 +93,8 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     extra: ['__to', '__at'],
     filters: [],
     figures: true,
+    // a few thousand rows made of all the days of everybody: once, not again for the totals, the chart and the page
+    once: true,
     within: 'SOURCE',
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     source(run) {
