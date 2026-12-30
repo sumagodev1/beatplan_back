@@ -40927,7 +40927,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41078,7 +41079,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -45445,7 +45447,8 @@
               "EXPORT_NOT_READY",
               "EXPORT_EXPIRED",
               "EXPORT_SCOPE_CHANGED",
-              "REPORT_TIMEOUT"
+              "REPORT_TIMEOUT",
+              "REPORT_BUILDING"
             ]
           },
           "message": {
@@ -88953,6 +88956,26 @@
               "name",
               "node"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name"
+            ]
           }
         ]
       },
@@ -89055,6 +89078,15 @@
               "label"
             ]
           },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
+          },
           "columns": {
             "type": "array",
             "items": {
@@ -89081,7 +89113,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -89168,11 +89201,15 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
           "includeInactive": {
+            "type": "boolean"
+          },
+          "exportNarrower": {
             "type": "boolean"
           },
           "filters": {
@@ -89212,6 +89249,12 @@
                     ]
                   }
                 },
+                "single": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
                 "min": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -89237,6 +89280,100 @@
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             }
+          },
+          "detail": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "TEXT",
+                        "COUNT",
+                        "NUMBER",
+                        "MONEY",
+                        "PERCENT",
+                        "DISTANCE",
+                        "DURATION",
+                        "DATE",
+                        "DATETIME",
+                        "BOOLEAN",
+                        "LABEL",
+                        "LABELS",
+                        "PERSON",
+                        "CUSTOMER"
+                      ]
+                    },
+                    "sortable": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "boolean"
+                    },
+                    "helpText": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "type",
+                    "sortable",
+                    "total",
+                    "helpText"
+                  ]
+                }
+              },
+              "defaultColumns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultSort": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "dir": {
+                    "type": "string",
+                    "enum": [
+                      "ASC",
+                      "DESC"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "dir"
+                ]
+              },
+              "hiddenFields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "columns",
+              "defaultColumns",
+              "defaultSort",
+              "hiddenFields"
+            ]
           }
         },
         "required": [
@@ -89244,6 +89381,7 @@
           "title",
           "description",
           "group",
+          "subject",
           "columns",
           "defaultColumns",
           "hiddenFields",
@@ -89254,7 +89392,8 @@
           "pickers",
           "includeInactive",
           "filters",
-          "pageSizes"
+          "pageSizes",
+          "detail"
         ]
       },
       "ReportRunFilters": {
@@ -89283,6 +89422,16 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "beatId": {
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -89363,6 +89512,11 @@
             "minLength": 1,
             "maxLength": 80
           },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "page": {
             "default": 1,
             "type": "integer",
@@ -89403,6 +89557,15 @@
           },
           "title": {
             "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
           },
           "period": {
             "type": "object",
@@ -89448,7 +89611,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -89497,6 +89661,12 @@
                       "NO_BASE"
                     ]
                   }
+                },
+                "changedSinceClosure": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -89525,6 +89695,12 @@
                     "NO_BASE"
                   ]
                 }
+              },
+              "changedSinceClosure": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -89535,6 +89711,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/KpiValue"
+            }
+          },
+          "tilesIgnore": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "chart": {
@@ -89575,7 +89758,8 @@
                         "BOOLEAN",
                         "LABEL",
                         "LABELS",
-                        "PERSON"
+                        "PERSON",
+                        "CUSTOMER"
                       ]
                     }
                   },
@@ -89673,6 +89857,12 @@
               "type": "string"
             }
           },
+          "structureChangedSinceClosure": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "incomplete": {
             "type": "string",
             "enum": [
@@ -89684,6 +89874,7 @@
         "required": [
           "code",
           "title",
+          "subject",
           "period",
           "currency",
           "columns",
