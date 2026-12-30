@@ -7,6 +7,9 @@ import { createHarness, describeDb, type Harness, seedTestTenant } from '../supp
 
 const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
 const PEOPLE = 300;
+/** Everything of a stored row but its id and time */
+const COLUMNS = Prisma.sql`tenant_id::text, period_id::text, user_id::text, customer_territory_node_id::text, edition,
+  org_node_id::text, coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency`;
 const TABLES = ['customers', 'customer_history', 'customer_assignments', 'visits', 'node_user_assignments'];
 type Plan = {
   'Relation Name'?: string;
@@ -186,5 +189,20 @@ describeDb('Phase 11 — coverage of many people without statistics', () => {
       where: { periodId: per.id, userId: { in: [...place.keys()] } },
     });
     expect(new Map(stored.map((f) => [f.userId, f.orgNodeId]))).toEqual(place);
+
+    // the preview of an open week calculates the same rows into a table of its own
+    const people = [...place.keys()].sort();
+    const preview = await inTx(async (tx) => {
+      await tx.$executeRaw`CREATE TEMP TABLE preview_rows (LIKE public.kpi_period_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
+      const n = await h.app.get(PeriodFactsService).blockInto(tx, T, p, to, people, 'pg_temp.preview_rows');
+      expect(n).toBe(people.length);
+      return tx.$queryRaw<object[]>`SELECT ${COLUMNS} FROM pg_temp.preview_rows ORDER BY user_id`;
+    });
+    const written = await inTx(
+      (tx) => tx.$queryRaw<object[]>`SELECT ${COLUMNS} FROM kpi_period_facts
+         WHERE period_id = ${per.id}::uuid AND edition = 'LIVE' AND user_id = ANY(${people}::uuid[]) ORDER BY user_id`,
+    );
+    expect(preview).toEqual(written);
+    expect(preview[0]).toMatchObject({ coverage_due: 2 });
   });
 });

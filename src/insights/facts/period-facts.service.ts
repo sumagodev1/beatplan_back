@@ -164,14 +164,15 @@ export class PeriodFactsService {
     for (;;) {
       const n = await inTx(async (tx) => {
         const rows = await tx.$queryRaw<{ id: string }[]>`
-          WITH freq AS (
+          -- the short lists are read once, as in blockCte
+          WITH freq AS MATERIALIZED (
             SELECT mv.code, (mv.metadata ->> 'everyNDays')::int AS days FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
              WHERE ml.key = 'visit_frequency' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
                AND (mv.metadata ->> 'everyNDays') ~ '^[0-9]+$'),
-          cls AS (
+          cls AS MATERIALIZED (
             SELECT mv.code, mv.metadata ->> 'visitFrequency' AS freq FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
              WHERE ml.key = 'customer_class' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL),
-          active AS (
+          active AS MATERIALIZED (
             SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
              WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
                AND (mv.metadata ->> 'active')::boolean IS TRUE),
@@ -453,6 +454,30 @@ export class PeriodFactsService {
     return tx.$executeRaw`
       ${cte}
       INSERT INTO kpi_period_facts (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
+        coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
+      SELECT ${tenantId}::uuid, ${p.id}::uuid, g.user_id, g.customer_territory_node_id, 'LIVE', po.node_id,
+             g.coverage_due, g.coverage_visited, g.coverage_planned, g.visited_not_due, g.no_frequency, clock_timestamp()
+        FROM ${this.countedSql(tenantId, last)}`;
+  }
+
+  /**
+   * The LIVE rows of these people for one period, calculated and not written (the preview of an open week, B4b): the
+   * same statement as {@link writeBlock} into a table of the caller's (`into`, a temporary table with the columns of
+   * kpi_period_facts). Takes no lock: it changes no stored fact.
+   */
+  async blockInto(
+    tx: Tx,
+    tenantId: string,
+    p: PeriodRow,
+    last: IsoDay,
+    people: string[],
+    into: string,
+  ): Promise<number> {
+    if (!people.length) return 0;
+    const cte = await this.blockCte(tx, tenantId, p, last, people, false, null, 'COUNTED');
+    return tx.$executeRaw`
+      ${cte}
+      INSERT INTO ${Prisma.raw(into)} (tenant_id, period_id, user_id, customer_territory_node_id, edition, org_node_id,
         coverage_due, coverage_visited, coverage_planned, visited_not_due, no_frequency, computed_at)
       SELECT ${tenantId}::uuid, ${p.id}::uuid, g.user_id, g.customer_territory_node_id, 'LIVE', po.node_id,
              g.coverage_due, g.coverage_visited, g.coverage_planned, g.visited_not_due, g.no_frequency, clock_timestamp()

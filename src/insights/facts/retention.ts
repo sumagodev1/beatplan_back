@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { addDays, addMonths, daysBetween, type IsoDay } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { InsightsFactsJob } from '../../jobs/insights-jobs.js';
 import type { StepRound, StepTx } from '../../jobs/tenant-steps.job.js';
@@ -78,7 +79,7 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  * {@link RETENTION.at}:
  *   1. the GPS sums of every whole month that is about to lose days, per reporting node that stood still all month,
  *      without a person, into `kpi_node_months` (§2.6 v2.5, {@link nodeMonths});
- *   2. `distance_km`, `expected_minutes`, `tracked_minutes` and `tracking_rule` of the LIVE days before
+ *   2. `distance_km`, `expected_minutes`, `tracked_minutes`, `tracking_rule` and `tracking_gaps` of the LIVE days before
  *      `gps.summaryRetentionMonths` set to NULL (never 0; CLOSED rows never hold them);
  *   3. `actual_value`, `gap` and `achievement_pct` of the GPS KPI codes in `kpi_snapshots` of periods that ended before
  *      that cut set to NULL (people and nodes, frozen or not); a guard on the table keeps them NULL for every writer;
@@ -89,6 +90,9 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  * Each part works in short transactions; when the budget runs out the next run goes on, and the night counts as done
  * only after the last part. The counts go to the job log; no audit row per value.
  */
+/** Every column of the LIVE facts that comes from positions: all of them are emptied together (part 2) */
+export const GPS_COLUMNS = [...GPS_MEASURES, 'tracking_rule', 'tracking_gaps'] as const;
+
 /** a day after every real one: the backfill has not begun, so it has filled nothing */
 const MAX_DAY = '9999-12-31';
 
@@ -327,20 +331,19 @@ export class FactsRetention implements OnModuleInit {
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
+    const any = Prisma.raw(GPS_COLUMNS.map((x) => `f.${x} IS NOT NULL`).join(' OR '));
     for (;;) {
       const n = await inTx(async (tx) => {
         const [d] = await tx.$queryRaw<{ d: string | null }[]>`
           SELECT min(f.date)::text AS d FROM kpi_daily_facts f
            WHERE f.edition = 'LIVE' AND f.date < ${gpsCut}::date
-             AND (f.distance_km IS NOT NULL OR f.expected_minutes IS NOT NULL OR f.tracked_minutes IS NOT NULL
-                  OR f.tracking_rule IS NOT NULL)`;
+             AND (${any})`;
         if (!d?.d) return null;
         return tx.$executeRaw`
           UPDATE kpi_daily_facts f
-             SET distance_km = NULL, expected_minutes = NULL, tracked_minutes = NULL, tracking_rule = NULL
+             SET ${Prisma.raw(GPS_COLUMNS.map((x) => `${x} = NULL`).join(', '))}
            WHERE f.edition = 'LIVE' AND f.date = ${d.d}::date
-             AND (f.distance_km IS NOT NULL OR f.expected_minutes IS NOT NULL OR f.tracked_minutes IS NOT NULL
-                  OR f.tracking_rule IS NOT NULL)`;
+             AND (${any})`;
       });
       if (n === null) return true;
       add('gpsDaysEmptied', n);

@@ -247,7 +247,7 @@ export class FigureCards {
   async myTarget(c: FigureCall): Promise<z.output<typeof WidgetMyTarget>> {
     const last = c.days.to > c.today && c.days.from <= c.today ? c.today : c.days.to;
     const periodKind = c.days.kind === 'WEEK' ? ('WEEK' as const) : ('MONTH' as const);
-    const r = await this.targets.mine(c.auth, { periodKind, date: last });
+    const r = await this.targets.mine(c, { periodKind, date: last });
     return {
       periodKind,
       from: r.periodStart,
@@ -276,8 +276,7 @@ export class FigureCards {
       c.authz,
       c.modules,
       { ...input, ...(Object.keys(filters).length ? { filters } : {}) },
-      c.surfaces,
-      c.storedOnly,
+      { card: true, surfaces: c.surfaces, storedOnly: c.storedOnly },
     );
     return { data, ignored: data.subject.kind === 'ME' ? given : [] };
   }
