@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
 import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
+import { D, figureOrg, type FigureOrg, type Figures, type Parts, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS, grantFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
@@ -442,6 +442,50 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect((await o.ask(s.head as WebSession, 'values', body)).status).toBe(400);
     });
 
+    it('figures about targets on every card that can have them: about the first type, and calm without any type', async () => {
+      const codes = ['target_achievement_pct', 'gap'];
+      const cards = [
+        ['my_kpis', 'EMPLOYEE', 'worker', { codes }],
+        ['ranking', 'BUSINESS_HEAD', 'head', { code: codes[0], minBase: 0 }],
+        ['node_comparison', 'BUSINESS_HEAD', 'head', { codes, tree: 'ORG_REPORTING' }],
+        ['kpi_row', 'BUSINESS_HEAD', 'head', { codes, targetType: null }],
+      ] as const;
+      const types = await h.owner.masterValue.findMany({
+        where: { tenantId: o.tenantId, list: { key: 'target_type' }, deletedAt: null, active: true },
+        orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+      });
+      const first = types[0]!;
+      const where = { id: { in: types.map((x) => x.id) } };
+      const without = async <T>(run: () => Promise<T>) => {
+        await h.owner.masterValue.updateMany({ where, data: { active: false } });
+        try {
+          return await run();
+        } finally {
+          await h.owner.masterValue.updateMany({ where, data: { active: true } });
+        }
+      };
+      type Answer = Partial<Parts & Figures> & { rows?: unknown[] };
+      const shown = (d: Answer) => (d.items ?? d.totals!).map((x) => x.code);
+      for (const [widget, key, who, config] of cards) {
+        const w = await stored(key, widget);
+        const before = (await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: w.id } })).config as object;
+        await with_(w.id, { config: { ...before, ...config, period: null } }, async () => {
+          for (const preset of ['THIS_WEEK', 'THIS_MONTH', 'TODAY']) {
+            const r = await data<Answer>(who, w.id, { period: { preset } });
+            expect(shown(r.data), `${widget} ${preset}`).toContain(codes[0]);
+            expect(r).toMatchObject({ targetType: { code: first.code, label: (first.labels as { en: string }).en } });
+          }
+          const r = await without(() => data<Answer>(who, w.id, { period: { preset: 'THIS_WEEK' } }));
+          expect(r, widget).toMatchObject({ targetType: null });
+          expect(shown(r.data), widget).toEqual([]);
+          if (widget === 'ranking') expect(r.data.rows).toEqual([]);
+        });
+      }
+      // a card without such a figure says nothing about targets
+      const other = await stored('MANAGER', 'visit_trend');
+      expect(await data('head', other.id, { period: { preset: 'THIS_WEEK' } })).not.toHaveProperty('targetType');
+    });
+
     it('comparison starts below the only top node, or at my own node', async () => {
       const w = await stored('ORG_ADMIN', 'node_comparison');
       const rows = async (who: string, cardId: string) => {
@@ -566,6 +610,30 @@ describeDb('Phase 11 B5 — dashboards', () => {
   describe('cards about work', () => {
     const now = new Date(FIX.now);
     const minutes = (n: number) => new Date(now.getTime() + n * 60_000);
+    /** Planned work of today: the item of a plan in force and its visit (planned is counted from the plan, P11-C78). */
+    const planned = async (userId: string, customerId: string, state: string, status: string, more: object = {}) => {
+      const { tenantId } = o;
+      const {
+        periodId,
+        status: live,
+        workflowVersion,
+      } = await h.owner.plan.findUniqueOrThrow({
+        where: { id: o.f.plans.A },
+      });
+      const own = { tenantId, periodId, kind: 'WEEK', ownerUserId: userId };
+      const plan =
+        (await h.owner.plan.findFirst({ where: own })) ??
+        (await h.owner.plan.create({ data: { ...own, status: live, workflowVersion } }));
+      const [id, itemId, date] = [randomUUID(), randomUUID(), D(FIX.today)];
+      const work = { tenantId, userId, customerId };
+      const visit = await h.owner.visit.create({
+        data: { id, ...work, plannedDate: date, status, planItemId: itemId, ...more },
+      });
+      await h.owner.planItem.create({
+        data: { id: itemId, ...work, planId: plan.id, itemType: 'VISIT', date, state, visitId: id },
+      });
+      return visit;
+    };
 
     beforeAll(async () => {
       const { owner } = h;
@@ -582,11 +650,11 @@ describeDb('Phase 11 B5 — dashboards', () => {
         owner.visit.create({
           data: { id: randomUUID(), tenantId, userId, customerId, plannedDate: today, status, ...more },
         });
-      await visit(Tina, cTina, 'COMPLETED');
+      await planned(Tina, cTina, 'EXECUTED', 'COMPLETED');
       await visit(Tina, cTina, 'COMPLETED', { source: 'UNPLANNED', flags: ['OUTSIDE_RADIUS'] });
-      await visit(Tina, cTina, 'IN_PROGRESS');
-      await visit(Uma, cTina, 'CANCELLED', { missedReason: 'OTHER' });
-      await visit(Uma, cOmar, 'PLANNED');
+      await planned(Tina, cTina, 'PLANNED', 'IN_PROGRESS');
+      await planned(Uma, cTina, 'MISSED', 'CANCELLED', { missedReason: 'OTHER' });
+      await planned(Uma, cOmar, 'PLANNED', 'PLANNED');
       await visit(Omar, cOmar, 'COMPLETED', { flags: ['OUTSIDE_RADIUS'] });
       const exception = (userId: string, kind: string, date: string, more: object = {}) =>
         owner.exceptionEvent.create({ data: { tenantId, userId, kind, date: D(date), source: 'JOB', ...more } });
@@ -745,8 +813,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
     });
 
     it('my day is about me alone', async () => {
-      const visit = { tenantId: o.tenantId, userId: id.worker!, customerId: customer['Cust Tina']!, status: 'PLANNED' };
-      const mine = await h.owner.visit.create({ data: { id: randomUUID(), plannedDate: D(FIX.today), ...visit } });
+      const mine = await planned(id.worker!, customer['Cust Tina']!, 'PLANNED', 'PLANNED');
       expect(await of('worker', 'EMPLOYEE', 'my_visits')).toMatchObject({ planned: 1, done: 0 });
       expect(await of('worker', 'EMPLOYEE', 'my_beat_today')).toMatchObject({
         next: { visitId: mine.id, customerName: 'Cust Tina' },
