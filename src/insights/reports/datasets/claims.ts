@@ -15,8 +15,9 @@ export const MIXED = 'MIXED';
  * CANCELLED (the rule of `expense_approved`, work-sql.ts): an item without its own approved amount counts with the
  * claimed one. GPS distance is the distance of the day that the server stored with a distance-based item; the column
  * needs `gps.timeline.view` (its definition), and the frame writes the location log.
- * Receipt of a claim: every item has one. Pending: submitted and not decided (claims only; their sum is the number of
- * pending claims).
+ * Receipt of a claim: every item has one. Pending: submitted, not decided and in a state of the category IN_PROGRESS
+ * (claims only; their sum is the number of pending claims). A claim withdrawn or returned is a draft again: it keeps its
+ * `submitted_at`, has no decision and is not pending.
  */
 const claims = (): ReportDataset => ({
   key: 'expenses.claims',
@@ -73,7 +74,8 @@ const claims = (): ReportDataset => ({
              x.first AS item_date, CASE WHEN x.types = 1 THEN x.type WHEN x.types > 1 THEN ${MIXED} END AS type,
              cl.total_amount AS claimed, CASE WHEN ${decided} THEN cl.approved_amount END AS approved,
              x.distance, x.gps_km, cl.violation_count > 0 AS violation, x.receipt, cl.status AS state,
-             cl.paid_at AS paid_on, (cl.submitted_at IS NOT NULL AND cl.decided_at IS NULL)::int AS pending,
+             cl.paid_at AS paid_on, (cl.submitted_at IS NOT NULL AND cl.decided_at IS NULL
+               AND COALESCE(${cat}, '') = 'IN_PROGRESS')::int AS pending,
              cl.id::text AS "__claim"
         FROM (${claimsOf}) cl JOIN (${one}) x ON x.id = cl.id
        WHERE ${inDays(run, Prisma.sql`COALESCE(x.first, cl.period_from)`)}

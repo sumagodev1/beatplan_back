@@ -27,6 +27,8 @@ type Run = {
 const STANDARD = ['portal.org.access', 'report.standard.view'];
 /** The week of the records of this spec, before the week of KPI-FIX */
 const OWN = { from: '2026-12-14', to: '2026-12-20' };
+/** The week of the clock of KPI-FIX (Mon 11 Jan 2027): today and days after it, after the records of KPI-FIX */
+const JAN = { from: '2027-01-11', to: '2027-01-17' };
 const [MON, TUE, WED, THU, FRI] = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'] as const;
 const ist = (day: string, hhmm: string) => new Date(`${day}T${hhmm}:00+05:30`);
 
@@ -53,6 +55,10 @@ const total = (r: Run, keys: string[]) => keys.map((k) => shown(r.totals, k)).jo
  *   Audit   Tia updated a customer (Mon); the admin changed Tom (Tue); a job of the system (Wed)
  *   Claims  C1 Tia: Mon 100 (10 km, GPS 12, approved 90), Tue 50 (no own approved amount); approved 140
  *           C2 Tom: Wed 30, submitted, not decided
+ *   In January, around the clock of KPI-FIX (Mon 11 Jan 2027 10:00):
+ *   Tasks   t6 Tia due Wed 13 Jan, closed already on Sun 10 Jan · t7 Tom due 11 Jan 06:00, open (overdue since earlier
+ *           today) · t8 Tom due 11 Jan 18:00, open (not due yet)
+ *   Claims  C3 Tia: Mon 11 Jan 20, submitted and withdrawn again (a draft that keeps its submitted_at)
  */
 describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and expense claims', () => {
   let h: Harness;
@@ -60,6 +66,8 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
   const s: Record<string, WebSession> = {};
   const ids: Record<string, string> = {};
   const code = { task: { open: '', done: '', cancelled: '' } };
+  /** Codes of the master list ageing_bucket of the organization, in its order */
+  let ageing: string[] = [];
 
   beforeAll(async () => {
     h = await createHarness();
@@ -104,6 +112,9 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     await task('t3', Tom, ist(WED, '18:00'), code.task.cancelled);
     await task('t4', Tom, ist(THU, '18:00'), code.task.done, ist(FRI, '10:00'));
     await task('t5', Tom, ist('2026-12-21', '18:00'), code.task.open);
+    await task('t6', Tia, ist('2027-01-13', '18:00'), code.task.done, ist('2027-01-10', '12:00'));
+    await task('t7', Tom, ist(FIX.today, '06:00'), code.task.open);
+    await task('t8', Tom, ist(FIX.today, '18:00'), code.task.open);
 
     // approval requests
     const request = async (who: string, at: Date, status: string, decidedAt: Date | null, stepDue: Date) => {
@@ -192,6 +203,12 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       take: 2,
     });
     [ids.type1, ids.type2] = [types[0]!.code, types[1]!.code];
+    ageing = (
+      await o.masterValue.findMany({
+        where: { tenantId, list: { key: 'ageing_bucket' }, deletedAt: null },
+        orderBy: { sortOrder: 'asc' },
+      })
+    ).map((v) => v.code);
     const claim = (who: string, number: string, status: string, x: object) =>
       o.expenseClaim.create({
         data: {
@@ -218,6 +235,17 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     await item(c1.id, ids.type1, MON, 100, { distanceKm: 10, autoDistanceKm: 12, approvedAmount: 90 });
     await item(c1.id, ids.type2, TUE, 50);
     await item(c2.id, ids.type1, WED, 30);
+    // withdrawn: a draft again, with its submitted_at and without a decision
+    const draft = (
+      await o.workflowDefinition.findFirstOrThrow({ where: { key: 'expense_claim', version: cw.version } })
+    ).definition as { states: { code: string; category: string }[] };
+    const c3 = await claim(Tia, 'C3', draft.states.find((x) => x.category === 'OPEN')!.code, {
+      totalAmount: 20,
+      periodFrom: D(JAN.from),
+      periodTo: D(JAN.to),
+      submittedAt: ist(JAN.from, '09:00'),
+    });
+    await item(c3.id, ids.type1, JAN.from, 20);
     await o.expenseClaimHistory.create({
       data: {
         tenantId,
@@ -303,12 +331,49 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       const { open, done, cancelled } = code.task;
       expect(table(r, KEYS)).toEqual([
         `t1 | Tia | ${done} | true | 0 | - | 1 | 1 | 100.00`,
-        `t2 | Tia | ${open} | false | 27 | DAYS_8_30 | 1 | 0 | 0.00`,
+        `t2 | Tia | ${open} | false | 27 | ${ageing[1]} | 1 | 0 | 0.00`,
         `t3 | Tom | ${cancelled} | - | - | - | 0 | 0 | -`,
         `t4 | Tom | ${done} | false | 1 | - | 1 | 1 | 100.00`,
       ]);
       // a cancelled task is a row, but in neither number: 2 closed of 3 due
       expect(total(r, ['is_due', 'is_closed', 'completion'])).toBe('3 | 2 | 66.67');
+    });
+
+    it('due and closed only up to today: a task due after today is in neither, also when it is closed already', async () => {
+      const r = await run('RPT-15', { columns: KEYS, filters: { period: JAN }, sort: { key: 'due', dir: 'ASC' } });
+      const { open, done } = code.task;
+      expect(table(r, KEYS)).toEqual([
+        // overdue since earlier today: 0 days late, in the first group of the master list (from 0 days)
+        `t7 | Tom | ${open} | false | 0 | ${ageing[0]} | 1 | 0 | 0.00`,
+        `t8 | Tom | ${open} | - | 0 | NOT_DUE | 0 | 0 | -`,
+        `t6 | Tia | ${done} | true | 0 | - | 0 | 0 | -`,
+      ]);
+      expect(total(r, ['is_due', 'is_closed', 'completion'])).toBe('1 | 0 | 0.00');
+    });
+
+    it('ageing: the groups of the master list ageing_bucket of the organization, by fromDays and toDays', async () => {
+      const r = await run('RPT-15', { columns: ['task', 'days_late', 'ageing'], filters: { state: ['OVERDUE'] } });
+      // t2: 27 days late (Tue 15 Dec to Mon 11 Jan), the group of 8 to 30 days
+      expect(table(r, ['task', 'days_late', 'ageing'])).toEqual([`t2 | 27 | ${ageing[1]}`]);
+      // the organization changes its groups: 0–30 days is one group now
+      const { tenantId } = org;
+      const list = await h.owner.masterList.findFirstOrThrow({ where: { tenantId, key: 'ageing_bucket' } });
+      const one = await h.owner.masterValue.create({
+        data: {
+          tenantId,
+          listId: list.id,
+          code: 'D0_30_TEST',
+          labels: { en: '0–30 days' },
+          sortOrder: 0,
+          metadata: { fromDays: 0, toDays: 30 },
+        },
+      });
+      try {
+        const again = await run('RPT-15', { columns: ['task', 'ageing'], filters: { state: ['OVERDUE'] } });
+        expect(table(again, ['task', 'ageing'])).toEqual(['t2 | D0_30_TEST']);
+      } finally {
+        await h.owner.masterValue.delete({ where: { id: one.id } });
+      }
     });
 
     it('state OVERDUE: not closed and past its due time; states of the workflow by their code', async () => {
@@ -509,6 +574,12 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       ]);
       const typed = await run('RPT-24', { columns: ['claim'], filters: { type: [ids.type2] } });
       expect(table(typed, ['claim'])).toEqual(['C1']);
+    });
+
+    it('pending: submitted, not decided and in a state of the category IN_PROGRESS; a withdrawn claim is not', async () => {
+      const r = await run('RPT-24', { columns: ['claim', 'person', 'pending'], filters: { period: JAN } });
+      expect(table(r, ['claim', 'person', 'pending'])).toEqual(['C3 | Tia | 0']);
+      expect(total(r, ['pending'])).toBe('0');
     });
   });
 });

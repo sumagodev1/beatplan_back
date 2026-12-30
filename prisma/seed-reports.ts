@@ -760,11 +760,9 @@ const B6A_B6B_REPORTS: readonly SeedReport[] = [
 
 /* ───────────── B6c: RPT-15, RPT-18, RPT-21, RPT-24 (§4.2, §4.2c) ───────────── */
 const OVERDUE = coded({ OVERDUE: L('Overdue', 'समय से पीछे', 'मुदत संपलेले') });
+// the groups of a late task are the organization's master list ageing_bucket (§1.4); "not due yet" is a code of its own
 const AGEING = coded({
   NOT_DUE: L('Not due yet', 'अभी देय नहीं', 'अजून मुदत आहे'),
-  DAYS_1_7: L('1 to 7 days late', '1 से 7 दिन देर', '1 ते 7 दिवस उशीर'),
-  DAYS_8_30: L('8 to 30 days late', '8 से 30 दिन देर', '8 ते 30 दिवस उशीर'),
-  DAYS_31_PLUS: L('More than 30 days late', '30 दिन से अधिक देर', '30 दिवसांपेक्षा जास्त उशीर'),
 });
 const RESULTS = coded({
   PENDING: L('Open', 'खुला', 'खुले'),
@@ -907,7 +905,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
       col('closed_on', 'DATETIME', L('Closed on', 'बंद होने की तारीख', 'बंद केल्याची तारीख')),
       col('on_time', 'BOOLEAN', L('On time', 'समय पर', 'वेळेत')),
       col('days_late', 'COUNT', L('Days late', 'कितने दिन देर', 'किती दिवस उशीर')),
-      col('ageing', 'LABEL', L('Ageing', 'कितनी पुरानी', 'किती जुने'), { values: AGEING }),
+      col('ageing', 'LABEL', L('Ageing', 'कितनी पुरानी', 'किती जुने'), { list: 'ageing_bucket', values: AGEING }),
       col('is_due', 'COUNT', L('Due', 'देय', 'देय'), { ...SUM, ...HIDDEN }),
       col('is_closed', 'COUNT', L('Closed', 'बंद', 'बंद'), { ...SUM, ...HIDDEN }),
       col('completion', 'PERCENT', L('Completion %', 'पूर्णता %', 'पूर्णता %'), { total: 'OWN', ...HIDDEN }),

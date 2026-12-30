@@ -6,8 +6,13 @@ import { dayIn, momentIn, stateCategory } from './records-sql.js';
 
 /** Code of the own filter `state` of RPT-15 that is no state of the workflow: not closed and past its due time */
 export const OVERDUE = 'OVERDUE';
-/** Ageing of a task that is not closed, by the days since its due day */
-export const AGEING = ['NOT_DUE', 'DAYS_1_7', 'DAYS_8_30', 'DAYS_31_PLUS'] as const;
+/**
+ * Ageing of a task that is not closed: NOT_DUE before its due time, else the group of the organization's master list
+ * `ageing_bucket` (§1.4: `metadata.fromDays`, `toDays`, null = no upper end) that holds the days since its due day — a
+ * task overdue since earlier today is 0 days late, in the group that begins at 0
+ */
+export const NOT_DUE = 'NOT_DUE';
+export const AGEING_LIST = 'ageing_bucket';
 
 /**
  * RPT-15 Task Completion (§4.2, §4.2c): one row per task whose due day (organization day of `due_at`) lies in the period;
@@ -54,8 +59,10 @@ const tasks = (): ReportDataset => ({
          ${among(run, Prisma.sql`t.assignee_user_id`)}
          ${category ? Prisma.sql`AND t.category_code = ANY(${category}::text[])` : Prisma.empty}
          ${priority ? Prisma.sql`AND t.priority_code = ANY(${priority}::text[])` : Prisma.empty}`;
-    // the rule of tasks_due: not cancelled, due day before today, or closed, or due_at already passed (v2.3)
-    const isDue = Prisma.sql`(x.cat <> 'CANCELLED' AND (x.due_day < ${today} OR x.cat = 'DONE' OR x.due_at <= ${now}))`;
+    // the rule of tasks_due (work-sql.ts): not cancelled, due day not after today; today only when closed or due_at has
+    // passed (v2.3). A task due after today is a row but in neither number, also when it is closed already (§2.4)
+    const isDue = Prisma.sql`(x.cat <> 'CANCELLED' AND x.due_day <= ${today}
+      AND (x.due_day < ${today} OR x.cat = 'DONE' OR x.due_at <= ${now}))`;
     const late = Prisma.sql`GREATEST(0, ${today} - x.due_day)`;
     return Prisma.sql`
       SELECT x.id::text AS key, x.assignee_user_id AS user_id, x.due_day AS day, x.title AS task,
@@ -66,8 +73,12 @@ const tasks = (): ReportDataset => ({
              CASE WHEN x.cat = 'DONE' THEN GREATEST(0, ${dayIn(tz, Prisma.sql`x.closed_at`)} - x.due_day)
                   WHEN x.cat = 'CANCELLED' THEN NULL ELSE ${late} END AS days_late,
              CASE WHEN x.cat IN ('DONE', 'CANCELLED') THEN NULL
-                  WHEN NOT ${overdue} THEN 'NOT_DUE'
-                  WHEN ${late} <= 7 THEN 'DAYS_1_7' WHEN ${late} <= 30 THEN 'DAYS_8_30' ELSE 'DAYS_31_PLUS' END AS ageing,
+                  WHEN NOT ${overdue} THEN ${NOT_DUE}
+                  ELSE (SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
+                         WHERE l.key = ${AGEING_LIST} AND v.deleted_at IS NULL AND v.active
+                           AND (v.metadata ->> 'fromDays')::int <= ${late}
+                           AND (v.metadata ->> 'toDays' IS NULL OR ${late} <= (v.metadata ->> 'toDays')::int)
+                         ORDER BY v.sort_order, v.code LIMIT 1) END AS ageing,
              (${isDue})::int AS is_due, (${isDue} AND x.cat = 'DONE')::int AS is_closed,
              CASE WHEN ${isDue} THEN CASE WHEN x.cat = 'DONE' THEN 100 ELSE 0 END END AS completion,
              x.assigned_by_user_id::text AS "__by"
