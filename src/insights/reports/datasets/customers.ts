@@ -48,6 +48,8 @@ const coverage = (periods: PeriodFactsService, access: ReportAccess): ReportData
   ],
   extra: ['__due', '__covered'],
   filters: ['state', 'class', 'type'],
+  // "visited" or "not visited" is read from the visits, by what of them is open to the caller (`visitsOpen`)
+  filterUses: { state: 'visits' },
   figures: true,
   async source(run, tx) {
     const [state, cls, type] = ['state', 'class', 'type'].map((k) => codesOf(run, k));

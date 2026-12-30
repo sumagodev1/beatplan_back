@@ -108,6 +108,17 @@ const NUMBERS: ReadonlySet<ColumnType> = new Set([
 const CAST: Partial<Record<ColumnType, string>> = { DATE: 'date', DATETIME: 'timestamptz', BOOLEAN: 'boolean' };
 const castOf = (t: ColumnType) => (NUMBERS.has(t) ? 'numeric' : (CAST[t] ?? 'text'));
 
+/**
+ * The columns that an answer tells about: those it shows, those that order its rows and those that chose them (own
+ * filters by the value of a column, `filterColumns`). `filterUses` and `presence.also` are not in it: they choose only by
+ * what is open to the caller, which a file must keep all the same (`openingsOfColumns`).
+ */
+export function usedColumnsOf(run: ReportRun, ds: ReportDataset, sort: Sort): ColumnDef[] {
+  const by = Object.keys(run.own).flatMap((k) => ds.filterColumns?.[k] ?? []);
+  const keys = new Set([sort.key, run.def.defaultSort.key, ...by]);
+  return [...run.columns, ...run.def.columns.filter((c) => keys.has(c.key) && !run.columns.includes(c))];
+}
+
 /** Primary place of a person on a day (§2.8), for a row with `user_id` and `day`. */
 export const placeOn = (alias: string, tree: string): Prisma.Sql => {
   const r = Prisma.raw(alias);
@@ -309,9 +320,7 @@ export class ReportReader {
 
   /** The columns that an answer tells about: those it shows, those that order its rows and those that chose them. */
   usedColumns(run: ReportRun, ds: ReportDataset, sort: Sort): ColumnDef[] {
-    const by = Object.keys(run.own).flatMap((k) => ds.filterColumns?.[k] ?? []);
-    const keys = new Set([sort.key, run.def.defaultSort.key, ...by]);
-    return [...run.columns, ...run.def.columns.filter((c) => keys.has(c.key) && !run.columns.includes(c))];
+    return usedColumnsOf(run, ds, sort);
   }
 
   /** Those of these people whose values in a column with keys of its own are open to the caller. */

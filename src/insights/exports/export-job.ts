@@ -43,6 +43,8 @@ export function fileRefOf(j: ExportJob, s: ExportJobSubject | null): ExportFileR
   if (!s || !j.scopeType || !j.startedAt) return null;
   const { userIds, customerIds, nodeIds } = s;
   const subjects = withBits({ userIds, customerIds, nodeIds }, s.openBits);
+  // bits that do not match the lists: whose records are in it with which openings is not known
+  if (!subjects) return null;
   return {
     ...refOf(j),
     subjects,

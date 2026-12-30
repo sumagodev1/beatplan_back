@@ -9,6 +9,15 @@ ALTER TABLE "export_jobs" ADD COLUMN IF NOT EXISTS "building_attempts" INTEGER N
 -- Without bits the file is held against the hash of its scopes (too many subjects for lists: then the lists are empty).
 ALTER TABLE "export_job_subjects" ADD COLUMN IF NOT EXISTS "open_bits" INTEGER[] NOT NULL DEFAULT ARRAY[]::INTEGER[];
 ALTER TABLE "export_job_subjects" DROP CONSTRAINT IF EXISTS "export_job_subjects_bits_length";
+-- Files made before (B7a: lists of customers, people) had only the rows: one 1 per subject, the opening of the rows.
+-- The table has FORCE RLS: without it for this statement the owner that runs the migration would see no row at all.
+-- All in the one transaction of the migration, so the table is never without FORCE once committed.
+ALTER TABLE "export_job_subjects" NO FORCE ROW LEVEL SECURITY;
+UPDATE "export_job_subjects"
+   SET "open_bits" = array_fill(1, ARRAY[cardinality("user_ids") + cardinality("customer_ids") + cardinality("node_ids")])
+ WHERE "scope_hash" IS NULL AND cardinality("open_bits") = 0
+   AND cardinality("user_ids") + cardinality("customer_ids") + cardinality("node_ids") > 0;
+ALTER TABLE "export_job_subjects" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "export_job_subjects" ADD CONSTRAINT "export_job_subjects_bits_length" CHECK (
   cardinality("open_bits") = cardinality("user_ids") + cardinality("customer_ids") + cardinality("node_ids")
   OR (cardinality("open_bits") = 0 AND "scope_hash" IS NOT NULL));

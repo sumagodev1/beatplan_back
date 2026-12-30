@@ -97,14 +97,17 @@ export class SubjectSet {
  * that the lists and the bits have the same length (a constraint of the table).
  */
 export const storedBits = (s: ExportSubjects): number[] => KINDS.flatMap((k) => s[k].map((id) => bitsOf(s, id)));
-/** The subjects of a stored row with their bits; a row without bits (held against the hash) means the rows only */
-export function withBits(s: Omit<ExportSubjects, 'bits'>, stored: readonly number[]): ExportSubjects {
+/**
+ * The subjects of a stored row with their bits. A file held against the hash has neither lists nor bits. Bits of another
+ * length than the lists can say nothing for sure: null, and nobody gets the file (closed rather than open).
+ */
+export function withBits(s: Omit<ExportSubjects, 'bits'>, stored: readonly number[]): ExportSubjects | null {
   const ids = KINDS.flatMap((k) => s[k]);
+  if (stored.length !== ids.length) return null;
   const bits: OpeningBits = {};
-  if (stored.length === ids.length)
-    ids.forEach((id, i) => {
-      if (stored[i] !== 1) bits[id] = stored[i]!;
-    });
+  ids.forEach((id, i) => {
+    if (stored[i] !== 1) bits[id] = stored[i]!;
+  });
   return { ...s, bits };
 }
 

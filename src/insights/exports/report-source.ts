@@ -13,7 +13,7 @@ import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { Days } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
 import { exportKeys, ReportAccess } from '../reports/report-access.js';
-import { type ReportCursor, ReportReader } from '../reports/report-reader.js';
+import { type ReportCursor, ReportReader, usedColumnsOf } from '../reports/report-reader.js';
 import type { ColumnDef } from '../reports/report-types.js';
 import { type PreparedRun, ReportsService, subjectOf } from '../reports/reports.service.js';
 import { fileText, REASON_TEXT } from './report-texts.js';
@@ -30,7 +30,7 @@ import {
   MAX_OPENINGS,
   type OpeningBits,
 } from './source.js';
-import { customersStillOpen, scopeHashOf } from './subjects.js';
+import { customersStillOpen, scopeHashOf, withoutNestedLoops } from './subjects.js';
 import type { ExportCell, ExportColumn } from './table.js';
 
 const ASKED = ExportReportRequest.omit({ format: true, locale: true });
@@ -87,23 +87,31 @@ export function figuresFollowExportKeys(report: PreparedRun): boolean {
   const also = (report.run.c as { alsoKeys?: unknown }).alsoKeys;
   return Array.isArray(also) && also.length > 0;
 }
+/** The opening of the exact places of other people (§4.2d) in `Definition.openings`: never a column key */
+export const POSITIONS_OPENING = '@positions';
 /**
  * The openings of a file (§6.6), once each: the rows (no columns), then every set of keys of columns of their own, by the
  * column's definition (`requires`, and `report.data.view` where it opens the column too), in the order of the columns.
  */
-/** The opening of the exact places of other people (§4.2d) in `Definition.openings`: never a column key */
-export const POSITIONS_OPENING = '@positions';
 export function openingsOfColumns(report: PreparedRun): string[][] {
-  const { run } = report;
+  const { run, ds, sort } = report;
+  // not only the columns shown: those that order or choose the rows, and those through which a row exists at all
+  const used = new Set([
+    ...usedColumnsOf(run, ds, sort).map((c) => c.key),
+    ...Object.keys(run.own).flatMap((k) => ds.filterUses?.[k] ?? []),
+    ...Object.keys(ds.presence?.also ?? {}),
+  ]);
   const by = new Map<string, string[]>();
-  for (const c of run.columns) {
-    if (!run.columnOpen.has(c.key)) continue;
+  for (const c of run.def.columns) {
+    if (!used.has(c.key) || !run.columnOpen.has(c.key)) continue;
     const id = JSON.stringify([[...(c.requires ?? [])].sort(), !!c.byDataView]);
     by.set(id, [...(by.get(id) ?? []), c.key]);
   }
   const out = [[], ...by.values()];
   // §4.2d: exact distances of other people are open by gps.timeline.view; the file must keep that right for them
-  if (run.positions && run.columns.some((c) => c.type === 'METERS')) out.push([POSITIONS_OPENING]);
+  // also when it only orders or chooses the rows: the order of exact distances tells them
+  if (run.positions && run.def.columns.some((c) => c.type === 'METERS' && used.has(c.key)))
+    out.push([POSITIONS_OPENING]);
   // one bit each in an integer
   if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
   return out;
@@ -374,6 +382,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const openings = this.openingsOf(g, d);
     for (let i = 1; i < openings.length; i++) {
       if (!rows.length) break;
+      if (!openings[i]!.length) continue;
       for (const x of await this.openFor(tx, g, openings[i]!, rows, byCustomer))
         if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
     }
@@ -393,12 +402,15 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const { run } = g.report;
     return [
       run.open,
-      ...(d.openings ?? [[]]).slice(1).map((cols) => {
+      ...(d.openings ?? [[]]).slice(1).map((cols): readonly Visible[] => {
         // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
         if (cols[0] === POSITIONS_OPENING) return run.positions ? [run.positions.visible] : run.open;
         const now = cols.map((k) => run.columnOpen.get(k)).find((v) => v !== undefined);
-        // a column without keys of its own now is open as far as the rows are
-        return now ?? run.open;
+        if (now) return now;
+        // a column without keys of its own now is open as far as the rows are; one whose keys the person lost (only
+        // used, not shown: `grantOf` ends a file whose shown columns closed) is open to nobody
+        const keyed = run.def.columns.some((c) => cols.includes(c.key) && (c.requires?.length ?? 0) > 0);
+        return keyed ? [] : run.open;
       }),
     ];
   }
@@ -413,6 +425,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     g: Grant,
   ): Promise<boolean> {
     const d = file.definition;
+    // a report file of before the openings: which of its values were open by what is not known (closed, not open)
+    if (!d.openings) return false;
     const openings = this.openingsOf(g, d);
     // rows of nobody (a list of records) can be checked by nobody: only the whole organization keeps such a file, by
     // every opening (§4.3: records need a person before anything narrower is allowed)
@@ -421,6 +435,13 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const byCustomer = d.subject === 'CUSTOMER';
     for (const [i, open] of openings.entries()) {
       if (open.some((v) => seesAll(v))) continue;
+      // open to nobody now: only a file without anybody it was open to keeps it
+      if (!open.length) {
+        if (file.hashed) return false;
+        const s = file.subjects;
+        if ([...s.userIds, ...s.customerIds].some((id) => (bitsOf(s, id) & (1 << i)) !== 0)) return false;
+        continue;
+      }
       // the rows of a file of the whole organization: more than its subjects can say (people who left, records of nobody)
       if (i === 0 && file.scopeType === 'ORG') return false;
       if (file.hashed) {
@@ -436,7 +457,9 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       const of = (ids: readonly string[]) => ids.filter((id) => (bitsOf(s, id) & bit) !== 0);
       const [users, customers, nodes] = [of(s.userIds), of(s.customerIds), i === 0 ? s.nodeIds : []];
       if (!users.length && !customers.length && !nodes.length) continue;
-      const [r] = await tx.$queryRaw<{ gone: boolean }[]>`
+      const [r] = await withoutNestedLoops(
+        tx,
+        () => tx.$queryRaw<{ gone: boolean }[]>`
         SELECT EXISTS (
             SELECT 1 FROM unnest(${users}::uuid[]) f(id) LEFT JOIN users u ON u.id = f.id
              WHERE u.id IS NULL OR (${this.reportAccess.person(open, Prisma.sql`f.id`, today)}) IS NOT TRUE)
@@ -449,7 +472,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
                 OR (n.tree_key = ${REPORTING_TREE}
                     AND (${this.reportAccess.node(open, REPORTING_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)
                 OR (n.tree_key = ${TERRITORY_TREE}
-                    AND (${this.reportAccess.node(open, TERRITORY_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)) AS gone`;
+                    AND (${this.reportAccess.node(open, TERRITORY_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)) AS gone`,
+      );
       if (r?.gone !== false) return false;
     }
     return true;
@@ -458,13 +482,15 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   /** Is each of these people (customers) open by one of these ways in today? */
   private async openFor(tx: Tx, g: Grant, open: readonly Visible[], ids: readonly string[], byCustomer: boolean) {
     const today = g.report.run.c.today;
-    return byCustomer
-      ? tx.$queryRaw<{ id: string; open: boolean }[]>`
+    return withoutNestedLoops(tx, () =>
+      byCustomer
+        ? tx.$queryRaw<{ id: string; open: boolean }[]>`
           SELECT f.id::text AS id, (c.id IS NOT NULL AND (${this.reportAccess.customer(open, 'c')}) IS TRUE) AS open
             FROM unnest(${[...ids]}::uuid[]) f(id) LEFT JOIN customers c ON c.id = f.id`
-      : tx.$queryRaw<{ id: string; open: boolean }[]>`
+        : tx.$queryRaw<{ id: string; open: boolean }[]>`
           SELECT f.id::text AS id, (u.id IS NOT NULL AND (${this.reportAccess.person(open, Prisma.sql`f.id`, today)}) IS TRUE) AS open
-            FROM unnest(${[...ids]}::uuid[]) f(id) LEFT JOIN users u ON u.id = f.id`;
+            FROM unnest(${[...ids]}::uuid[]) f(id) LEFT JOIN users u ON u.id = f.id`,
+    );
   }
 
   /**
