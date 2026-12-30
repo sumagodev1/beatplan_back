@@ -75615,6 +75615,28 @@
           "achievementPct": {
             "nullable": true,
             "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL"
+            ]
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "closedValueAvailable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
           }
         },
         "required": [
@@ -78315,6 +78337,11 @@
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
               },
+              "plannedToDate": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
               "completed": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -78384,6 +78411,7 @@
             "required": [
               "employees",
               "planned",
+              "plannedToDate",
               "completed",
               "missed",
               "pending",
@@ -78412,6 +78440,11 @@
                   "maximum": 9007199254740991
                 },
                 "planned": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "plannedToDate": {
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
@@ -78491,6 +78524,7 @@
               "required": [
                 "employees",
                 "planned",
+                "plannedToDate",
                 "completed",
                 "missed",
                 "pending",
@@ -78522,6 +78556,11 @@
                   "maximum": 9007199254740991
                 },
                 "planned": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "plannedToDate": {
                   "type": "integer",
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
@@ -78609,6 +78648,7 @@
               "required": [
                 "employees",
                 "planned",
+                "plannedToDate",
                 "completed",
                 "missed",
                 "pending",
