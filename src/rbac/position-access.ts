@@ -127,3 +127,40 @@ export function distanceOverSql(d: Prisma.Sql, result: Prisma.Sql, exact: Prisma
   return Prisma.sql`(${d} IS NOT NULL AND NOT (${exact}) AND ${result} IS DISTINCT FROM 'INSIDE'
       AND (${d})::numeric > ${limitM}::numeric)`;
 }
+
+/** A name that holds a position or its accuracy: lat, lng, lon, latitude, longitude, accuracy(M), and …Lat / …Lng. */
+const POSITION_NAME =
+  /^(lat|lng|lon|latitude|longitude|accuracy|accuracyM|accuracy_m)$|(Lat|Lng|Lon|Latitude|Longitude|AccuracyM|_lat|_lng|_accuracy_m)$/;
+export const isPositionName = (k: string): boolean => POSITION_NAME.test(k);
+
+/**
+ * Any position in a stored document (event data, form values, custom fields, a hand-over payload): numbers under a
+ * position name become null, at any depth and in lists. `hidden`: at least one was there.
+ */
+export function hidePositions<T>(v: T): { value: T; hidden: boolean } {
+  let hidden = false;
+  const walk = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (!x || typeof x !== 'object' || x instanceof Date) return x;
+    return Object.fromEntries(
+      Object.entries(x).map(([k, y]) => {
+        if (isPositionName(k) && typeof y === 'number') {
+          hidden = true;
+          return [k, null];
+        }
+        return [k, walk(y)];
+      }),
+    );
+  };
+  const value = walk(v) as T;
+  return { value, hidden };
+}
+
+/** A file description for this caller: the position in the photo's EXIF of somebody else is null (§4.2d). */
+export function fileMetaFor<
+  M extends { ownerUserId: string | null; exif: { lat: number | null; lng: number | null } | null },
+>(m: M, pos: PositionView): { meta: M; hidden: boolean } {
+  if (!m.exif || pos.exact(m.ownerUserId) || (m.exif.lat === null && m.exif.lng === null))
+    return { meta: m, hidden: false };
+  return { meta: { ...m, exif: { ...m.exif, lat: null, lng: null } }, hidden: true };
+}

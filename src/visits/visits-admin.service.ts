@@ -13,6 +13,13 @@ import { ExceptionsService } from '../planning/exceptions.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import {
+  fileMetaFor,
+  hidePositions,
+  limitDistance,
+  PositionAccess,
+  type PositionView,
+} from '../rbac/position-access.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -35,6 +42,7 @@ export class VisitsAdminService {
     private readonly files: FilesService,
     private readonly exceptions: ExceptionsService,
     private readonly tracking: TrackingAdminService,
+    private readonly positions: PositionAccess,
   ) {}
 
   /** Owner or a participant in the caller's scope (own visits always). */
@@ -126,16 +134,22 @@ export class VisitsAdminService {
          LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`;
       const list = ids.length ? await tx.visit.findMany({ where: { id: { in: ids.map((r) => r.id) } } }) : [];
       const by = new Map(list.map((x) => [x.id, x]));
+      const pos = await this.positions.view(
+        tx,
+        auth,
+        list.map((x) => x.userId),
+      );
       const rows = await this.rows(
         tx,
         ids.map((r) => by.get(r.id)!),
         states,
+        pos,
       );
       return paged(rows, q.page, q.pageSize, cnt?.n ?? 0);
     });
   }
 
-  private async rows(tx: Tx, list: Visit[], states: States): Promise<Out<typeof VisitRow>[]> {
+  private async rows(tx: Tx, list: Visit[], states: States, pos: PositionView): Promise<Out<typeof VisitRow>[]> {
     if (!list.length) return [];
     const ids = list.map((v) => v.id);
     const st = new Map(states.map((s) => [s.code, s]));
@@ -203,7 +217,7 @@ export class VisitsAdminService {
         productive: v.productive,
         radiusResult: v.radiusResult,
         noFixReason: v.noFixReason,
-        checkInDistanceM: v.checkInDistanceM,
+        ...this.distance(v, pos),
         flags: v.flags,
         participantCount: pn.get(v.id) ?? 0,
         planItemId: v.planItemId,
@@ -291,6 +305,17 @@ export class VisitsAdminService {
     });
   }
 
+  /** §4.2d: the check-in distance as this caller may see it (exact, or rounded up and limited, with the markers). */
+  private distance(v: Visit, pos: PositionView) {
+    if (pos.exact(v.userId)) return { checkInDistanceM: v.checkInDistanceM };
+    const d = limitDistance(v.checkInDistanceM, v.radiusResult, pos.limitM);
+    return {
+      checkInDistanceM: d.value,
+      ...(d.rounded ? { checkInDistanceRounded: true as const } : {}),
+      ...(d.over ? { checkInDistanceOver: true as const } : {}),
+    };
+  }
+
   async detail(auth: AuthContext, id: string): Promise<Out<typeof VisitDetail>> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const v = this.scope.visible(auth, PERM.visitView);
@@ -299,8 +324,7 @@ export class VisitsAdminService {
       if (!ok) throw notFound();
       const visit = await tx.visit.findUniqueOrThrow({ where: { id } });
       const states = await this.states(tx);
-      const [row] = await this.rows(tx, [visit], states);
-      const [customer, events, outcomes, parts, evidence, followUps, exception] = await Promise.all([
+      const [customer, events, outcomes, parts, files, followUps, exception] = await Promise.all([
         tx.customer.findUniqueOrThrow({
           where: { id: visit.customerId },
           select: { id: true, code: true, name: true, lat: true, lng: true, address: true },
@@ -315,6 +339,11 @@ export class VisitsAdminService {
         }),
         tx.exceptionEvent.findFirst({ where: { visitId: id }, orderBy: { createdAt: 'desc' } }),
       ]);
+      // §4.2d: the person of the visit, and the people whose photos are on it
+      const pos = await this.positions.view(tx, auth, [visit.userId, ...files.map((f) => f.ownerUserId)]);
+      const [row] = await this.rows(tx, [visit], states, pos);
+      const limited = !pos.exact(visit.userId);
+      const evidence = files.map((f) => fileMetaFor(f, pos));
       const names = new Map(
         (
           await tx.user.findMany({
@@ -398,37 +427,58 @@ export class VisitsAdminService {
         });
         if (r) unplannedApproval = { status: r.status, requestId: r.id };
       }
-      // positions of an employee were shown → location access audit (§5.4)
-      await this.tracking.access(tx, auth, 'VISIT_DETAIL', visit.userId, {
-        from: dateToDay(visit.plannedDate),
-        to: dateToDay(visit.plannedDate),
-      });
+      // §4.2d: positions of somebody else the caller may not see are left out, wherever they are stored
+      const hide = <T>(x: T) => (limited ? hidePositions(x) : { value: x, hidden: false });
+      const own = [visit.checkInLat, visit.checkInLng, visit.checkInAccuracyM, visit.checkOutLat, visit.checkOutLng];
+      const shownEvents = events.map((e) => ({
+        e,
+        data: hide(obj(e.data)),
+        hidden: limited && [e.lat, e.lng, e.accuracyM].some((x) => x !== null),
+      }));
+      const formValues = form ? hide(form.values) : null;
+      const custom = hide(obj(visit.customData));
+      const hiddenAny =
+        (limited && own.some((x) => x !== null)) ||
+        shownEvents.some((x) => x.hidden || x.data.hidden) ||
+        !!formValues?.hidden ||
+        custom.hidden ||
+        evidence.some((x) => x.hidden);
+      const sent =
+        (!limited && (own.some((x) => x !== null) || events.some((e) => e.lat !== null))) ||
+        evidence.some((x) => !x.hidden && x.meta.exif?.lat != null);
+      // positions of an employee were shown → location access audit (§5.4); none sent, nobody's place shown (§4.2d)
+      if (sent)
+        await this.tracking.access(tx, auth, 'VISIT_DETAIL', visit.userId, {
+          from: dateToDay(visit.plannedDate),
+          to: dateToDay(visit.plannedDate),
+        });
       return {
         ...row!,
+        ...(hiddenAny ? { positionsHidden: true as const } : {}),
         notes: visit.notes,
         missedReason: visit.missedReason,
-        checkInLat: visit.checkInLat,
-        checkInLng: visit.checkInLng,
-        checkInAccuracyM: visit.checkInAccuracyM,
-        checkOutLat: visit.checkOutLat,
-        checkOutLng: visit.checkOutLng,
+        checkInLat: limited ? null : visit.checkInLat,
+        checkInLng: limited ? null : visit.checkInLng,
+        checkInAccuracyM: limited ? null : visit.checkInAccuracyM,
+        checkOutLat: limited ? null : visit.checkOutLat,
+        checkOutLng: limited ? null : visit.checkOutLng,
         clientCheckInAt: iso(visit.clientCheckInAt),
         clientCheckOutAt: iso(visit.clientCheckOutAt),
         customer,
-        events: events.map((e) => ({
+        events: shownEvents.map(({ e, data }) => ({
           id: e.id,
           kind: e.kind,
           at: e.at.toISOString(),
           clientAt: iso(e.clientAt),
-          lat: e.lat,
-          lng: e.lng,
-          accuracyM: e.accuracyM,
+          lat: limited ? null : e.lat,
+          lng: limited ? null : e.lng,
+          accuracyM: limited ? null : e.accuracyM,
           fromState: e.fromState,
           toState: e.toState,
           actorUserId: e.actorUserId,
           actorName: e.actorUserId ? (names.get(e.actorUserId) ?? null) : null,
           source: e.source,
-          data: obj(e.data),
+          data: data.value,
         })),
         outcomes: outcomes.map((o) => ({
           code: o.code,
@@ -436,8 +486,8 @@ export class VisitsAdminService {
           value: o.value === null ? null : Number(o.value),
           note: o.note,
         })),
-        form,
-        evidence,
+        form: form && formValues ? { ...form, values: formValues.value } : form,
+        evidence: evidence.map((x) => x.meta),
         participants: parts.map((p) => ({
           userId: p.userId,
           name: names.get(p.userId) ?? null,
@@ -457,7 +507,7 @@ export class VisitsAdminService {
         planItem,
         exception: exception ? ((await this.exceptions.rows(tx, [exception]))[0] as never) : null,
         unplannedApproval,
-        customData: obj(visit.customData),
+        customData: custom.value,
       };
     });
   }

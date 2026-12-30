@@ -59,6 +59,13 @@ export const VisitRow = z
     /** Phase 10 (§11.8): PERMISSION_DENIED | UNAVAILABLE | SKIPPED when the check-in had no position (flag NO_FIX) */
     noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable(),
+    /**
+     * §4.2d: the distance is rounded up to 100 m and limited, because the caller may not see this person's positions;
+     * sent only when true
+     */
+    checkInDistanceRounded: z.literal(true).optional(),
+    /** §4.2d: the real distance is more than `checkInDistanceM` (the organization's limit); sent only when true */
+    checkInDistanceOver: z.literal(true).optional(),
     flags: z.array(z.string()),
     participantCount: z.number().int(),
     planItemId: z.uuid().nullable(),
@@ -151,6 +158,8 @@ export const VisitParticipantRow = z
   .meta({ id: 'VisitParticipantRow' });
 
 export const VisitDetail = VisitRow.extend({
+  /** §4.2d: at least one stored position of this visit was left out (no pin; "the place is not shown to you") */
+  positionsHidden: z.literal(true).optional(),
   notes: z.string().nullable(),
   missedReason: z.string().nullable(),
   checkInLat: z.number().nullable(),
