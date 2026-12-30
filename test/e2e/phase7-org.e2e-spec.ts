@@ -172,14 +172,15 @@ describeDb('E2E: Phase 7 exit — customers, beats, transfer history, authorizat
     expect(eh[0]).toMatchObject({ type: 'TRANSFER', reason: 'Moved to the state desk' });
     for (const cid of custs) {
       const ch = (await get(`/admin/customers/${cid}/history`).expect(200)).body.data;
-      expect(ch[0]).toMatchObject({ action: 'REASSIGNED', reason: 'Moved to the state desk' });
+      // what the office typed about the person stays in the person's history (P11-C65)
+      expect(ch[0]).toMatchObject({ action: 'REASSIGNED', reason: null, systemReason: 'HANDED_OVER' });
       const c360 = (await get(`/admin/customers/${cid}/360`).expect(200)).body.data;
       const users = (c360.assignments as { userId: string | null }[]).map((a) => a.userId);
       expect(users).toEqual(expect.arrayContaining([A.userId, A.managerId]));
     }
     const bd = (await get(`/admin/beats/${beat.id}`).expect(200)).body.data;
     expect(bd.assignees.map((x: { targetId: string }) => x.targetId)).toEqual([A.managerId]);
-    expect(bd.history[0]).toMatchObject({ action: 'REASSIGNED' });
+    expect(bd.history[0]).toMatchObject({ action: 'REASSIGNED', reason: null, systemReason: 'HANDED_OVER' });
     expect((bd.assignmentHistory as { targetId: string }[]).map((x) => x.targetId).sort()).toEqual(
       [A.userId, A.managerId].sort(),
     );

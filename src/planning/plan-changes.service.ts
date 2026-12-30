@@ -359,9 +359,9 @@ export class PlanChangesService implements OnModuleInit {
           { skipCheck: true, createdBy: cr.requestedBy },
         );
       if (plan.kind !== 'MONTH') await this.plans.checkLoad(tx, c, plan, before);
-      // SEC8-M2: added work of a submitted / approved week still fits the approved monthly commitments
+      // SEC8-M2: added work of a submitted / approved week still fits the approved commitments of its month(s)
       if (plan.kind === 'WEEK' && (plan.submittedAt || plan.approvedAt))
-        warnings = await this.plans.checkWithinCommitments(tx, plan, [cr.requestedBy]);
+        warnings = await this.plans.checkWithinCommitments(tx, plan, [cr.requestedBy], before);
     } catch (e) {
       if (e instanceof AppError && (e.code === 'VALIDATION_FAILED' || e.code === 'CONFLICT'))
         throw new AppError('CONFLICT', 'The plan changed since the request; it cannot be applied as is', {
