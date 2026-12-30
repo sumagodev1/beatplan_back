@@ -134,6 +134,8 @@ export type ReportRun = {
    * fast and decides nothing: who may see a row is checked by the reader all the same.
    */
   only?: readonly string[] | null;
+  /** Column that the rows are ordered by */
+  by: string;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */
   ready: boolean;
   /**
@@ -231,7 +233,10 @@ type DatasetBase = {
    * true when its value alone would make the row. Such a value counts only for whoever may see it.
    */
   presence?: { always: string; also: Readonly<Record<string, string>> };
-  /** Columns that are only made for the rows of a page or a batch, by `late` */
+  /**
+   * Columns that are only made for the rows of a page or a batch, by `late`. One that is also in `columns` is delivered
+   * by `source` too, but only when the rows are ordered by it (`ReportRun.by`)
+   */
   lateColumns?: readonly string[];
   /** Further columns of `source` that only `late` and `daysOf` read; they never reach an answer */
   extra?: readonly Extra[] | ((run: ReportRun) => readonly Extra[]);

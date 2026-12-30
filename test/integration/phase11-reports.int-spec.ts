@@ -919,6 +919,35 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     });
   });
 
+  it('RPT-05 shows the same of a row, whatever orders the rows: start, end, status and stops are read late', async () => {
+    const LATE = ['first_at', 'last_at', 'status', 'stops'];
+    const columns = ['day', 'person', ...LATE, 'distance'];
+    for (const who of ['admin', 'narrow', 'auditor']) {
+      const by = async (key: string) => {
+        const all: Run['rows'] = [];
+        for (let page = 1; ; page++) {
+          const r = await run('RPT-05', { columns, sort: { key, dir: 'ASC' }, filters: { period: BOTH }, page }, who);
+          all.push(...r.rows);
+          if (all.length >= r.pagination.total) break;
+        }
+        return all.sort((a, b) => (a.key < b.key ? -1 : 1));
+      };
+      const rows = await by('day');
+      expect(rows.length, who).toBeGreaterThan(0);
+      for (const key of LATE) {
+        const open = await post('RPT-05', { columns, sort: { key, dir: 'ASC' }, filters: { period: BOTH } }, who);
+        if (open.status === 403) expect([who, key]).toEqual(['auditor', 'stops']);
+        else expect(await by(key), `${who} by ${key}`).toEqual(rows);
+      }
+      // something is really there to compare
+      const filled = (k: string) => rows.some((r) => r.cells[k] !== null && r.cells[k] !== undefined);
+      expect(
+        LATE.filter((k) => !filled(k)),
+        who,
+      ).toEqual(who === 'auditor' ? ['stops'] : []);
+    }
+  });
+
   it('the rights of the file are those of the screen', async () => {
     const body = {
       columns: ['person', 'distance'],
