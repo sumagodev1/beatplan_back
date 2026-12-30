@@ -234,6 +234,11 @@ export class FactsService implements OnModuleInit {
    * none (its mark stays: the live value then differs, "changed since the closure"). The moment of a mark
    * (`marked_at`) is not used: it is the start of the writing transaction, which can lie before the first slice although
    * it commits after it.
+   * This holds for changes of visits, plans and items, which mark their people. A move of many people between nodes is
+   * no such change: it can be read half before and half after, but each person counts exactly once, so the total of the
+   * organization stays right. The last statement is one, not sliced: a bulk import during a closure makes it large.
+   * The week closure holds the organization EXCLUSIVE, so no job deletes a mark in between; the preview of an open week
+   * does not (see WeekClosureService.preview).
    */
   async writeSourcesSteady(tx: Tx, c: FactContext, pairs: FactPairs, from: IsoDay, to: IsoDay): Promise<number> {
     if (!pairs.userIds.length) return 0;
