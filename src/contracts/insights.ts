@@ -456,6 +456,217 @@ export const FilterOptions = z
   })
   .meta({ id: 'FilterOptions' });
 
+// ───────────────────────────── Standard reports (§4, §8.2, B6a) ─────────────────────────────
+
+export const ReportCode = z.string().regex(/^RPT-[0-9]{2}$/, 'a report code, e.g. "RPT-01"');
+/**
+ * How to read a cell: TEXT string; NUMBER, MONEY, PERCENT, DISTANCE (km) a decimal string with two places; COUNT and
+ * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON
+ */
+export const REPORT_COLUMN_TYPES = [
+  'TEXT',
+  'COUNT',
+  'NUMBER',
+  'MONEY',
+  'PERCENT',
+  'DISTANCE',
+  'DURATION',
+  'DATE',
+  'DATETIME',
+  'BOOLEAN',
+  'LABEL',
+  'LABELS',
+  'PERSON',
+] as const;
+const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
+const CodedValue = z.object({ code: z.string(), label: z.string() });
+export const ReportCell = z
+  .union([
+    z.string(),
+    z.boolean(),
+    z.null(),
+    CodedValue,
+    z.array(CodedValue),
+    z.object({
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+      /** Name of the node of that day, when I may see the node */
+      node: z.string().nullable(),
+      inactive: z.literal(true).optional(),
+    }),
+  ])
+  .meta({ id: 'ReportCell' });
+const ReportColumn = z.object({
+  key: z.string(),
+  /** In the person's language, with the organization's terms */
+  label: z.string(),
+  type: ReportColumnType,
+  sortable: z.boolean(),
+  /** Has a value in the line of totals */
+  total: z.boolean(),
+});
+const ReportFilterField = z.object({
+  /** Name of the field in `filters` of the run */
+  key: z.string(),
+  label: z.string(),
+  /** SELECT: some of `options` (an array); NUMBER: a whole number from `min` to `max`; BOOLEAN: true or false */
+  kind: z.enum(['SELECT', 'NUMBER', 'BOOLEAN']),
+  options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
+  min: z.number().int().optional(),
+  max: z.number().int().optional(),
+});
+const ReportHead = {
+  code: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  /** Heading of the list */
+  group: z.object({ code: z.string(), label: z.string() }),
+};
+export const ReportList = z
+  .object({
+    /** In the order to show, only what I may open now */
+    reports: z.array(z.object(ReportHead)),
+    /** Shared and system views (B8) */
+    views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
+  })
+  .meta({ id: 'ReportList' });
+export const ReportDefinition = z
+  .object({
+    ...ReportHead,
+    /** Only columns I may see; the others are in `hiddenFields` */
+    columns: z.array(ReportColumn),
+    defaultColumns: z.array(z.string()),
+    /** Labels of the columns I may not see */
+    hiddenFields: z.array(z.string()),
+    /** The order without `sort` */
+    defaultSort: z.object({ key: z.string(), dir: z.enum(['ASC', 'DESC']) }),
+    defaultPeriod: PeriodPreset,
+    /** Longest period of a run, in days */
+    maxDays: z.number().int(),
+    /** Common filters of this report; the choices come from /insights/filter-options?for=REPORT&key=<code> */
+    pickers: z.array(z.enum(FILTER_KINDS)),
+    /** May I ask for people who are not active any more? */
+    includeInactive: z.boolean(),
+    filters: z.array(ReportFilterField),
+    pageSizes: z.array(z.number().int()),
+  })
+  .meta({ id: 'ReportDefinition' });
+
+const ReportFilterValue = z.union([
+  z.boolean(),
+  z.number().int(),
+  z.string().max(64),
+  z.array(z.string().max(64)).min(1).max(50),
+]);
+export const ReportRunFilters = z
+  .object({
+    /** Left out: the default period of the report */
+    period: FigurePeriod.optional(),
+    ...FigureFilters.shape,
+    includeInactive: z.boolean().optional(),
+  })
+  /** The own filters of the report, by their `key`; an unknown one answers 400 */
+  .catchall(ReportFilterValue)
+  .meta({ id: 'ReportRunFilters' });
+export const ReportRunRequest = z
+  .object({
+    filters: ReportRunFilters.default({}),
+    /** Left out: the default columns */
+    columns: z
+      .array(z.string().max(64))
+      .min(1)
+      .max(60)
+      .refine(unique, 'a column can be asked for only once')
+      .optional(),
+    sort: z
+      .object({ key: z.string().max(64), dir: z.enum(['ASC', 'DESC']) })
+      .strict()
+      .optional(),
+    /** Only names and codes are searched */
+    q: z.string().trim().min(1).max(80).optional(),
+    page: z.number().int().min(1).max(100_000).default(1),
+    pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
+  })
+  .strict()
+  .meta({ id: 'ReportRunRequest' });
+export const HIDDEN_WHY = ['LEFT', 'NOT_VISIBLE'] as const;
+/** Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing */
+const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE']);
+const ReportCells = z.record(z.string(), ReportCell);
+export const ReportResult = z
+  .object({
+    code: z.string(),
+    title: z.string(),
+    period: Days,
+    currency: z.string(),
+    /** The columns of this answer, in the order asked for */
+    columns: z.array(ReportColumn),
+    rows: z.array(z.object({ key: z.string(), cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() })),
+    /** Of all rows that match, not only of this page; only columns with `total` */
+    totals: z.object({ cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() }),
+    /** Figures of the same people, period and filters, as POST /kpis/values gives them */
+    tiles: z.array(KpiValue),
+    chart: z
+      .object({
+        kind: z.enum(['BAR', 'LINE', 'SHARE']),
+        /** The columns whose values the points have */
+        series: z.array(z.object({ key: z.string(), label: z.string(), type: ReportColumnType })),
+        /** One value per series, written as a cell of that type */
+        points: z.array(z.object({ key: z.string(), label: z.string(), values: z.array(z.string().nullable()) })),
+      })
+      .nullable(),
+    pagination: z.object({
+      page: z.number().int(),
+      pageSize: z.number().int(),
+      total: z.number().int(),
+    }),
+    generatedAt: z.string(),
+    /** Older than generatedAt when changes are still waiting to be calculated */
+    asOf: z.string(),
+    /** Work of somebody is missing in the list or in a value; never who or how much */
+    hiddenPeople: z.literal(true).optional(),
+    /**
+     * Whose work is in the figures but not in the list (P11-C64): people I may see who are not active any more, people I
+     * can't see here, or both. Not sent when only a value leaves somebody out (then `hiddenPeople` is on that value).
+     */
+    hiddenPeopleWhy: z.array(z.enum(HIDDEN_WHY)).min(1).optional(),
+    /** Labels of columns I asked for (or default ones) that I may not see */
+    hiddenFields: z.array(z.string()).optional(),
+  })
+  .meta({ id: 'ReportResult' });
+
+/** PATCH /admin/reports/:code — null = back to the value of the platform. */
+export const ReportSettingsRequest = z
+  .object({
+    /** 0 = never saved */
+    version: z.number().int().min(0),
+    hidden: z.boolean().optional(),
+    defaultColumns: z
+      .array(z.string().max(64))
+      .min(1)
+      .max(60)
+      .refine(unique, 'a column can be named only once')
+      .nullish(),
+    defaultPeriod: PeriodPreset.nullish(),
+  })
+  .strict()
+  .meta({ id: 'ReportSettingsRequest' });
+export const ReportSettings = z
+  .object({
+    code: z.string(),
+    title: z.string(),
+    hidden: z.boolean(),
+    columns: z.array(z.object({ key: z.string(), label: z.string() })),
+    defaultColumns: z.array(z.string()),
+    defaultPeriod: PeriodPreset,
+    /** Differs from the platform */
+    changed: z.boolean(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'ReportSettings' });
+export const ReportSettingsList = z.array(ReportSettings).meta({ id: 'ReportSettingsList' });
+
 // ───────────────────────────── Exports as background jobs (§6, §13.B7b) ─────────────────────────────
 
 const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);

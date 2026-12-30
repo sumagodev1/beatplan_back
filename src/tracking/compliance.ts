@@ -1,5 +1,6 @@
 import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import { addDays, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
+import { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { expectedIntervalSec, type TrackingMode, type TrackPolicy } from './tracking-policy.js';
 
@@ -14,6 +15,14 @@ export const complianceRuleOf = (p: TrackPolicy): ComplianceRule => ({
   intervalSec: expectedIntervalSec(p),
   fieldWorkStep: p.fieldWorkStep,
 });
+/**
+ * No position for longer than this is a gap: three times the expected interval, at least a quarter of an hour. The
+ * timeline of a day (§5.2 of phase 9) and report RPT-07 use the same rule.
+ */
+const GAP = { intervals: 3, leastSec: 15 * 60 };
+export const gapLimitSec = (intervalSec: number): number => Math.max(GAP.intervals * intervalSec, GAP.leastSec);
+export const gapLimitSql = (intervalSec: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`GREATEST(${GAP.intervals}::int * ${intervalSec}, ${GAP.leastSec}::int)`;
 export type ComplianceInput = { userId: string; day: IsoDay; rule: ComplianceRule };
 export type Compliance = { expected: number; tracked: number };
 
