@@ -191,11 +191,9 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
   });
 
   it('a level names nodes only; a search finds a subject by name', async () => {
-    const levels = await h.owner.hierarchyNode.findUniqueOrThrow({
-      where: { id: o.f.nodes.north },
-      select: { level: { select: { key: true } } },
-    });
-    const r = await run({ filters: { level: [levels.level.key] } });
+    const { levelId } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: o.f.nodes.north } });
+    const level = await h.owner.hierarchyLevel.findUniqueOrThrow({ where: { id: levelId } });
+    const r = await run({ filters: { level: [level.key] } });
     expect(r.rows.length).toBeGreaterThan(0);
     expect(r.rows.every((x) => (x.cells.subject as Subject).kind === 'NODE')).toBe(true);
     const found = await run({ q: 'Nort' });

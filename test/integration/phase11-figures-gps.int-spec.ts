@@ -583,7 +583,7 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         });
 
         // RPT-23 says the same: rows of the achievement route, the file with the export key as a key of every figure
-        const input = {
+        const input: object = {
           filters: { period: { from: FIX.from, to: FIX.to }, nodeId: x, target_type: ['KM'] },
           columns: ['subject', 'target', 'actual', 'gap', 'achievement_pct', 'frozen'],
         };
