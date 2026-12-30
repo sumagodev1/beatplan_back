@@ -538,8 +538,8 @@ export const ReportList = z
     views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
   })
   .meta({ id: 'ReportList' });
-/** What a row is: work of a person, a customer, or a group of either */
-export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP'] as const;
+/** What a row is: work of a person, a customer, a group of either, or a record that belongs to nobody (no such cell) */
+export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP', 'RECORD'] as const;
 export const ReportDefinition = z
   .object({
     ...ReportHead,

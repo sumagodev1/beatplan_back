@@ -114,7 +114,7 @@ export class ReportsService {
         defaultPeriod: report.defaultPeriod,
         maxDays: def.maxDays,
         pickers: pickersOf(def, v),
-        includeInactive: this.access.all(open) && ds?.subject !== 'CUSTOMER',
+        includeInactive: this.access.all(open) && subjectOf(ds) !== 'CUSTOMER' && subjectOf(ds) !== 'RECORD',
         // a filter by the value of a column only for whoever may see it
         filters: def.filters
           .filter((f) => !ds?.filterColumns?.[f.key] || has.has(ds.filterColumns[f.key]!))
@@ -246,7 +246,7 @@ export class ReportsService {
     const sorted = byKey.get(sort.key);
     if (!sorted?.sortable) issues.push({ path: 'sort.key', code: 'NOT_IN_LIST', params: { list: 'columns' } });
     const own = this.own(def, texts, rest, issues);
-    if (includeInactive && (!this.access.all(open) || ds.subject === 'CUSTOMER'))
+    if (includeInactive && (!this.access.all(open) || ds.subject === 'CUSTOMER' || ds.subject === 'RECORD'))
       issues.push({ path: 'filters.includeInactive', code: 'NOT_ALLOWED' });
     if (issues.length) throw invalid('This report cannot be run like this', issues);
 

@@ -158,14 +158,26 @@ export type Extra = string | { key: string; of: string };
  * period and the own filters of the report, and NOTHING about who may see a row: that is the frame's, for every report.
  * Every table that is read for a period also gets `among`, so that a small team does not wait for the whole organization.
  */
-export type ReportDataset = {
+export type ReportDataset = DatasetBase & (PeopleRows | RecordRows);
+/**
+ * PERSON: work of `user_id` on `day`. CUSTOMER: the customer in the column of that type; `user_id` is the person it was
+ * assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is decided by the
+ * customer, not by the person.
+ */
+type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined };
+/**
+ * Rows that belong to no person of the hierarchy (the audit list): the frame checks nobody, so the dataset has to say
+ * which rows `s` the caller may see; `source` delivers no `user_id`. Such a report can have no location data and no column with keys of its own: both
+ * are decided by the person of a row.
+ */
+type RecordRows = {
+  subject: 'RECORD';
+  open(run: ReportRun): Prisma.Sql;
+  /** Columns that are searched */
+  search: readonly string[];
+};
+type DatasetBase = {
   key: string;
-  /**
-   * What a row is (§4.2a). PERSON: work of `user_id` on `day`. CUSTOMER: the customer in the column of that type; `user_id`
-   * is the person it was assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is
-   * decided by the customer, not by the person.
-   */
-  subject?: 'PERSON' | 'CUSTOMER';
   /**
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).

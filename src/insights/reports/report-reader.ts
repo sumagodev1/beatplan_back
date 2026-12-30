@@ -87,6 +87,7 @@ export class ReportReader {
         SELECT g.*, NULL::uuid AS user_id, g.key AS "__name", NULL::text AS "__code", FALSE AS "__inactive", TRUE AS "__row"
           FROM (${ds.groups.sql(run, single)}) g`;
     }
+    if (ds.subject === 'RECORD') return this.records(tx, run, ds, ds, q);
     const today = run.c.today;
     const like = pattern(q);
     const byCustomer = ds.subject === 'CUSTOMER';
@@ -167,6 +168,24 @@ export class ReportReader {
          ${run.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}`;
     const after = ds.after?.(run);
     return after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows;
+  }
+
+  /** Rows that belong to no person: the dataset itself says which of them are open to the caller. */
+  private async records(
+    tx: Tx,
+    run: ReportRun,
+    ds: ReportDataset,
+    { open, search }: Extract<ReportDataset, { subject: 'RECORD' }>,
+    q: string | undefined,
+  ): Promise<Prisma.Sql> {
+    if (run.columnOpen.size || run.def.columns.some((c) => this.isLocation(run, c)))
+      throw new Error(`Report dataset ${ds.key} has no person who could open a column`);
+    const like = pattern(q);
+    const found = [Prisma.sql`FALSE`, ...search.map((key) => Prisma.sql`${at('s', key)} ILIKE ${like}`)];
+    return Prisma.sql`
+      SELECT s.*, NULL::uuid AS user_id, NULL::text AS "__name", NULL::text AS "__code", FALSE AS "__inactive", TRUE AS "__row"
+        FROM (${await this.source(tx, run, ds)}) s
+       WHERE ${open(run)} ${like ? Prisma.sql`AND (${Prisma.join(found, ' OR ')})` : Prisma.empty}`;
   }
 
   /** The source of the rows, of the asked customer only. */
@@ -598,6 +617,7 @@ export class ReportReader {
    */
   async hiddenPeople(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<HiddenWhy[]> {
     if (ds.groups) return this.hiddenPeople(tx, run, ds.groups.of);
+    if (ds.subject === 'RECORD') return [];
     if (run.includeInactive && this.access.all(run.open)) return [];
     const visible = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
     const why = new Set<HiddenWhy>();
