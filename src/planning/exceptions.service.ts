@@ -17,7 +17,12 @@ import type {
   PlanItemsMoveRequest,
 } from '../contracts/planning.js';
 import { HANDED_OVER, reasonOf } from '../contracts/system-reason.js';
-import { EXCEPTION_KINDS, PENDING_MOVE_ACTIONS, type PendingAction } from '../contracts/planning.js';
+import {
+  EXCEPTION_KINDS,
+  PENDING_MOVE_ACTIONS,
+  type PendingAction,
+  type PlanLoadWarning,
+} from '../contracts/planning.js';
 import {
   type ApprovalRequest,
   type CarryForwardRecord,
@@ -54,7 +59,7 @@ import {
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { countedItemSql } from './kpi-engine.js';
 import { masterValues } from './planning-masters.js';
-import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
+import { LIVE_ITEM_STATES, type PlacedVisit, PlansService } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ActionInput = Omit<In<typeof ExceptionActionRequest>, 'version'>;
@@ -68,6 +73,12 @@ export type EscalationListener = (
 ) => Promise<void>;
 
 type MoveAction = 'RESCHEDULE' | 'REASSIGN' | 'CARRY_FORWARD';
+/**
+ * What a move leaves for its answer (P11-C75). With `later` the months are not counted per visit: the visits are
+ * collected and `warnOf` counts once after the last one (a count over a whole company takes a while, and a move of
+ * hundreds of visits must not fail for a warning).
+ */
+type MoveNotes = { warnings: PlanLoadWarning[]; later?: PlacedVisit[] };
 /** P11-C48: an open visit about to be handed over, and its planned item or the record its work waits as */
 type HandOverItem = {
   visitId: string;
@@ -136,6 +147,27 @@ function loadWarnings(toUserId: string, load: ReturnType<typeof loadIssues>): Mo
       params: { ...base, date, count: ids.length, customerIds: [...new Set(ids)] },
     })),
   ];
+}
+
+const commitmentMoveWarnings = (toUserId: string, list: PlanLoadWarning[]): MoveWarning[] =>
+  list.map((w) => ({
+    code: w.code,
+    params: { group: VISITS_GROUP.key, toUserId, date: w.date, planned: w.planned, max: w.max },
+  }));
+
+/**
+ * Warnings of several receiving weeks in one answer: each month once, with everybody moved into it. A draft week counts
+ * only for itself, so the highest number stands.
+ */
+export function mergeWarnings(list: readonly PlanLoadWarning[]): PlanLoadWarning[] {
+  const by = new Map<string, PlanLoadWarning>();
+  for (const w of list) {
+    const key = [w.code, w.date, w.max].join('|');
+    const customers = new Map([...(by.get(key)?.customers ?? []), ...w.customers].map((x) => [x.id, x]));
+    const planned = Math.max(by.get(key)?.planned ?? 0, w.planned ?? 0);
+    by.set(key, { ...w, planned, customers: [...customers.values()] });
+  }
+  return [...by.values()].sort((a, b) => a.date.localeCompare(b.date) || (a.max ?? 0) - (b.max ?? 0));
 }
 
 /**
@@ -737,8 +769,16 @@ export class ExceptionsService implements OnModuleInit {
     actorId: string | null,
     shift: number,
     today: IsoDay,
-  ): Promise<{ carried: number; kept: number; overCapacity: number; duplicates: number; visitsCancelled: number }> {
-    const none = { carried: 0, kept: 0, overCapacity: 0, duplicates: 0, visitsCancelled: 0 };
+  ): Promise<{
+    carried: number;
+    kept: number;
+    overCapacity: number;
+    duplicates: number;
+    /** weekly plans with a month beyond its approved commitment (P11-C75) */
+    overCommitment: number;
+    visitsCancelled: number;
+  }> {
+    const none = { carried: 0, kept: 0, overCapacity: 0, duplicates: 0, overCommitment: 0, visitsCancelled: 0 };
     // open work of the week; inactive customers / employees keep their exception OPEN for a person to decide (H2)
     // (so does work that moved on, was done or cancelled meanwhile: it is not carried a second time)
     const open = await tx.$queryRaw<{ id: string; user_id: string; d: Date; work: string; movable: boolean }[]>`
@@ -906,10 +946,22 @@ export class ExceptionsService implements OnModuleInit {
     );
     // versions + trail of every plan the closure added work to
     const touched = [...weekPlans, ...dayPlans];
+    const added = await tx.$queryRaw<PlacedVisit[]>`
+      SELECT plan_id::text AS "planId", date::text AS date, customer_id::text AS "customerId"
+        FROM plan_items WHERE id = ANY(${newItems}::uuid[])`;
+    const beyond = await this.plans.commitmentWarnings(tx, added);
     if (touched.length) {
       await tx.$executeRaw`
         UPDATE plans SET version = version + 1, updated_at = now() WHERE id = ANY(${touched}::uuid[])`;
-      await this.generation.bulkTrail(tx, tenantId, touched, 'CARRY_FORWARD_IN', actorId, 'Week closure carry-forward');
+      await this.generation.bulkTrail(
+        tx,
+        tenantId,
+        touched,
+        'CARRY_FORWARD_IN',
+        actorId,
+        'Week closure carry-forward',
+        beyond,
+      );
     }
     // capacity / duplicates are warnings (never skip carried work)
     const [w] = weekPlans.length
@@ -941,6 +993,7 @@ export class ExceptionsService implements OnModuleInit {
       kept,
       overCapacity: w?.over ?? 0,
       duplicates: pol.allowDuplicateVisits ? 0 : (w?.dup ?? 0),
+      overCommitment: beyond.size,
       visitsCancelled,
     };
   }
@@ -1421,7 +1474,9 @@ export class ExceptionsService implements OnModuleInit {
         const ex = await this.load(tx, c, id, true);
         if (ex.version !== input.version) throw versionConflict(ex.version, 'exception');
         const { version: _v, ...rest } = input;
-        return this.detailOf(tx, await this.actIn(tx, c, ex, rest));
+        const notes: MoveNotes = { warnings: [] };
+        const saved = await this.actIn(tx, c, ex, rest, notes);
+        return { ...(await this.detailOf(tx, saved)), warnings: notes.warnings };
       },
       { timeoutMs: 60_000 },
     );
@@ -1465,6 +1520,7 @@ export class ExceptionsService implements OnModuleInit {
           );
         if (!items.length) throw invalid('Nothing planned to move', [{ path: 'itemIds', code: 'NOTHING_TO_MOVE' }]);
         const moved: ExceptionEvent[] = [];
+        const later: PlacedVisit[] = [];
         for (const it of items) {
           // the canonical work is the weekly item (a daily copy points at it)
           const canon = it.sourceItemId ? await tx.planItem.findUniqueOrThrow({ where: { id: it.sourceItemId } }) : it;
@@ -1487,15 +1543,22 @@ export class ExceptionsService implements OnModuleInit {
               itemId: it.id,
             });
           moved.push(
-            await this.moveIn(tx, c, ex, {
-              action: input.action,
-              date: input.date,
-              userId: input.userId,
-              reason: input.reason,
-              remark: input.remark,
-            }),
+            await this.moveIn(
+              tx,
+              c,
+              ex,
+              {
+                action: input.action,
+                date: input.date,
+                userId: input.userId,
+                reason: input.reason,
+                remark: input.remark,
+              },
+              { warnings: [], later },
+            ),
           );
         }
+        const warnings = [...(await this.warnOf(tx, c.actorId, later, input.action)).values()].flat();
         // the follow-up may have landed in this same plan (reschedule in the week): continue from the stored version
         const now = await tx.plan.findUniqueOrThrow({ where: { id: plan.id } });
         const saved = await this.store.bump(tx, now, now.version, { updatedBy: c.actorId });
@@ -1508,6 +1571,7 @@ export class ExceptionsService implements OnModuleInit {
         return {
           moved: await this.rows(tx, moved),
           plan: await this.plans.detailOf(tx, c, authz, { ...saved, period: plan.period }),
+          warnings: mergeWarnings(warnings),
         };
       },
       { timeoutMs: 120_000 },
@@ -1562,25 +1626,29 @@ export class ExceptionsService implements OnModuleInit {
       ok: boolean;
       exception: unknown;
       error: { code: string; message: string; details?: unknown } | null;
+      warnings?: PlanLoadWarning[];
     }[] = [];
     const { items, ...action } = input;
+    const later = new Map<string, PlacedVisit[]>();
     for (const it of items) {
       try {
         // each item is its own transaction: one that lost a deadlock runs again, the others stand
-        const ex = await retryOnSerializationFailure(() =>
+        const done = await retryOnSerializationFailure(() =>
           this.prisma.withTenant(
             auth.tenantId,
             async (tx) => {
               const c = await this.store.ctx(tx, auth, PERM.planReassign);
               const e = await this.load(tx, c, it.id, true);
               if (e.version !== it.version) throw versionConflict(e.version, 'exception');
-              const saved = await this.actIn(tx, c, e, action);
-              return (await this.rows(tx, [saved]))[0]!;
+              const placed: PlacedVisit[] = [];
+              const saved = await this.actIn(tx, c, e, action, { warnings: [], later: placed });
+              return { exception: (await this.rows(tx, [saved]))[0]!, placed };
             },
             { timeoutMs: 60_000 },
           ),
         );
-        out.push({ id: it.id, ok: true, exception: ex, error: null });
+        later.set(it.id, done.placed);
+        out.push({ id: it.id, ok: true, exception: done.exception, error: null });
       } catch (err) {
         // every item answers (review M10): earlier items are committed, so an unexpected error never turns the
         // whole request into a 500 — it is that item's INTERNAL_ERROR (logged)
@@ -1601,10 +1669,65 @@ export class ExceptionsService implements OnModuleInit {
         });
       }
     }
+    await this.warnBulk(auth, action.action, later, out);
     return out;
   }
 
-  async actIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
+  /** The moves stand already: without a count they only lack their warning. */
+  private async warnBulk(
+    auth: AuthContext,
+    action: string,
+    later: Map<string, PlacedVisit[]>,
+    out: { id: string; warnings?: PlanLoadWarning[] }[],
+  ): Promise<void> {
+    const placed = [...later.values()].flat();
+    if (!placed.length) return;
+    try {
+      const beyond = await retryOnSerializationFailure(() =>
+        this.prisma.withTenant(auth.tenantId, (tx) => this.warnOf(tx, auth.userId, placed, action), {
+          timeoutMs: 60_000,
+        }),
+      );
+      for (const o of out) {
+        // each visit with the months it was moved into
+        const mine = (later.get(o.id) ?? []).flatMap((v) =>
+          (beyond.get(v.planId) ?? [])
+            .filter((w) => w.date.slice(0, 7) === v.date.slice(0, 7))
+            .map((w) => ({ ...w, customers: w.customers.filter((x) => x.id === v.customerId) })),
+        );
+        if (mine.length) o.warnings = mine;
+      }
+    } catch (err) {
+      logger.error({ err }, 'monthly commitment of moved visits could not be counted');
+    }
+  }
+
+  /** The months these moves took beyond their commitment, per receiving week, each with an entry in its history. */
+  private async warnOf(
+    tx: Tx,
+    actorId: string | null,
+    placed: PlacedVisit[],
+    action: string,
+  ): Promise<Map<string, PlanLoadWarning[]>> {
+    const beyond = await this.plans.commitmentWarnings(tx, placed);
+    for (const id of [...beyond.keys()].sort()) {
+      const saved = await tx.plan.update({
+        where: { id },
+        data: { version: { increment: 1 }, updatedAt: new Date() },
+      });
+      await this.store.trail(tx, actorId, saved, 'EXCEPTION_ACTION', action, null, { warnings: beyond.get(id) });
+    }
+    return beyond;
+  }
+
+  /** `notes` receives what a move of the work warns about (P11-C75); a move never fails for it. */
+  async actIn(
+    tx: Tx,
+    c: PlanCtx,
+    ex: ExceptionEvent,
+    a: ActionInput,
+    notes: MoveNotes = { warnings: [] },
+  ): Promise<ExceptionEvent> {
     if (ex.status !== 'OPEN')
       throw new AppError('INVALID_TRANSITION', 'The exception is not open', { from: ex.status, action: a.action });
     // the action must be an active value of master exception_action enabled for this kind (review M9)
@@ -1656,11 +1779,17 @@ export class ExceptionsService implements OnModuleInit {
       await this.logAction(tx, saved, a.action, {}, { reason: a.reason, remark: a.remark ?? null }, c.actorId);
       return saved;
     }
-    return this.moveIn(tx, c, ex, a);
+    return this.moveIn(tx, c, ex, a, notes);
   }
 
   /** Moves (RESCHEDULE / REASSIGN / CARRY_FORWARD) of an exception's work: approval routing, then applyMove. */
-  private async moveIn(tx: Tx, c: PlanCtx, ex: ExceptionEvent, a: ActionInput): Promise<ExceptionEvent> {
+  private async moveIn(
+    tx: Tx,
+    c: PlanCtx,
+    ex: ExceptionEvent,
+    a: ActionInput,
+    notes: MoveNotes,
+  ): Promise<ExceptionEvent> {
     // moves: RESCHEDULE / REASSIGN / CARRY_FORWARD
     const move = a.action as MoveAction;
     const work = (await this.workOf(tx, [ex.id])).get(ex.id);
@@ -1732,7 +1861,7 @@ export class ExceptionsService implements OnModuleInit {
         return saved;
       }
     }
-    const moved = await this.applyMove(tx, c, ex, move, date, userId, a.reason ?? null, a.remark ?? null);
+    const moved = await this.applyMove(tx, c, ex, move, date, userId, a.reason ?? null, a.remark ?? null, notes);
     if (!moved) throw workMoved();
     return moved;
   }
@@ -1788,6 +1917,7 @@ export class ExceptionsService implements OnModuleInit {
     userId: string,
     reason: string | null,
     remark: string | null,
+    notes: MoveNotes = { warnings: [] },
   ): Promise<ExceptionEvent | null> {
     const planned = (await this.workOf(tx, [ex.id])).get(ex.id);
     if (planned) await this.lockVisits(tx, [planned.itemId]);
@@ -1801,7 +1931,10 @@ export class ExceptionsService implements OnModuleInit {
     await this.cancelOpenVisit(tx, ex, c.actorId, `Moved: ${move}`);
     await this.settleOthers(tx, c, ex, 'WORK_MOVED', reason, { userId, date });
     // follow-up item in the target employee's weekly plan of that week (+ the daily plan of that day)
-    const placed = await this.placeFollowUp(tx, c, item, root, move, date, userId);
+    // work that waited had no item of its own: nothing left a plan
+    const from = !work.recordId && item.date ? { planId: item.planId, date: dateToDay(item.date) } : undefined;
+    const placed = await this.placeFollowUp(tx, c, item, root, move, date, userId, from, notes.later);
+    notes.warnings.push(...placed.warnings);
     const week = await this.periods.ensure(tx, c.tenantId, 'WEEK', date, c.settings.weekStart);
     const prior = await tx.carryForwardRecord.count({ where: { originItemId: root } });
     const rec = await tx.carryForwardRecord.create({
@@ -1846,7 +1979,13 @@ export class ExceptionsService implements OnModuleInit {
         tenantId: c.tenantId,
         exceptionId: ex.id,
         action: move,
-        params: { date, userId, carryForwardRecordId: rec.id, chainCount: rec.chainCount },
+        params: {
+          date,
+          userId,
+          carryForwardRecordId: rec.id,
+          chainCount: rec.chainCount,
+          ...(placed.warnings.length ? { warnings: placed.warnings } : {}),
+        },
         newPlanItemId: placed.dayItemId ?? placed.weekItemId,
         newVisitId: placed.visitId,
         newUserId: userId,
@@ -1902,7 +2041,10 @@ export class ExceptionsService implements OnModuleInit {
     return saved;
   }
 
-  /** Adds the moved work to the target plans; returns the new items (week item null = waits as next-week input). */
+  /**
+   * Adds the moved work to the target plans; returns the new items (week item null = waits as next-week input) and the
+   * months it takes beyond their approved commitment (P11-C75), which also stand in the weekly plan's history.
+   */
   private async placeFollowUp(
     tx: Tx,
     c: PlanCtx,
@@ -1911,7 +2053,16 @@ export class ExceptionsService implements OnModuleInit {
     move: MoveAction | 'FOLLOW_UP',
     date: IsoDay,
     userId: string,
-  ): Promise<{ weekItemId: string | null; dayItemId: string | null; visitId: string | null }> {
+    /** the planned visit this one continues, when it ended with the move */
+    from?: PlacedVisit['from'],
+    /** collects the visit instead of counting its month now */
+    later?: PlacedVisit[],
+  ): Promise<{
+    weekItemId: string | null;
+    dayItemId: string | null;
+    visitId: string | null;
+    warnings: PlanLoadWarning[];
+  }> {
     const b = periodBounds('WEEK', date, c.settings.weekStart);
     const findPlan = async (kind: 'WEEK' | 'DAY', start: IsoDay) => {
       const [p] = await tx.$queryRaw<{ id: string }[]>`
@@ -1924,7 +2075,7 @@ export class ExceptionsService implements OnModuleInit {
       return p ? await tx.plan.findUniqueOrThrow({ where: { id: p.id } }) : null;
     };
     const week = await findPlan('WEEK', b.start);
-    if (!week) return { weekItemId: null, dayItemId: null, visitId: null };
+    if (!week) return { weekItemId: null, dayItemId: null, visitId: null, warnings: [] };
     const base = {
       itemType: 'VISIT' as const,
       customerId: item.customerId,
@@ -1948,7 +2099,13 @@ export class ExceptionsService implements OnModuleInit {
       where: { id: week.id },
       data: { version: { increment: 1 }, updatedAt: new Date() },
     });
-    await this.store.trail(tx, c.actorId, wsaved, 'EXCEPTION_ACTION', move, null, { itemId: wi!.id });
+    const placed: PlacedVisit = { planId: week.id, date, customerId: item.customerId, from };
+    if (later) later.push(placed);
+    const warnings = later ? [] : ((await this.plans.commitmentWarnings(tx, [placed])).get(week.id) ?? []);
+    await this.store.trail(tx, c.actorId, wsaved, 'EXCEPTION_ACTION', move, null, {
+      itemId: wi!.id,
+      ...(warnings.length ? { warnings } : {}),
+    });
     let dayItemId: string | null = null;
     let visitId: string | null = null;
     const day = await findPlan('DAY', date);
@@ -1968,7 +2125,7 @@ export class ExceptionsService implements OnModuleInit {
         visitId = (await tx.planItem.findUnique({ where: { id: di!.id }, select: { visitId: true } }))?.visitId ?? null;
       }
     }
-    return { weekItemId: wi!.id, dayItemId, visitId };
+    return { weekItemId: wi!.id, dayItemId, visitId, warnings };
   }
 
   /**
@@ -2173,12 +2330,15 @@ export class ExceptionsService implements OnModuleInit {
       originItemId: root,
       userId: toUserId,
     });
-    const bump = async (p: { id: string }, n: number) => {
+    const bump = async (p: { id: string }, n: number, beyond: PlanLoadWarning[] = []) => {
       const saved = await tx.plan.update({
         where: { id: p.id },
         data: { version: { increment: 1 }, updatedAt: new Date() },
       });
-      await this.store.trail(tx, c.actorId, saved, 'EXCEPTION_ACTION', 'REASSIGN', null, { handedOver: n });
+      await this.store.trail(tx, c.actorId, saved, 'EXCEPTION_ACTION', 'REASSIGN', null, {
+        handedOver: n,
+        ...(beyond.length ? { warnings: beyond } : {}),
+      });
     };
     const weekItem = new Map<string, string>();
     for (const [start, plan] of weeks) {
@@ -2186,9 +2346,19 @@ export class ExceptionsService implements OnModuleInit {
       const load = await this.plans.loadOf(tx, plan);
       const made = await this.plans.addItemsIn(tx, c, plan, ms.map(base), 'REASSIGNED', { skipCheck: true });
       made.forEach((it, k) => weekItem.set(ms[k]!.visitId, it.id));
-      await bump(plan, ms.length);
       warnings.push(...loadWarnings(toUserId, loadIssues(await this.plans.loadOf(tx, plan), rules, load)));
     }
+    // P11-C75: the months these weeks take beyond their approved commitment, once all of the work is in
+    const beyond = await this.plans.commitmentWarnings(
+      tx,
+      list.flatMap((m) => {
+        const plan = weekItem.has(m.visitId) && weeks.get(weekOf(m.date));
+        return plan ? [{ planId: plan.id, date: m.date, customerId: m.item.customerId }] : [];
+      }),
+    );
+    for (const [start, plan] of weeks)
+      await bump(plan, list.filter((m) => weekOf(m.date) === start).length, beyond.get(plan.id));
+    warnings.push(...commitmentMoveWarnings(toUserId, mergeWarnings([...beyond.values()].flat())));
     const dayItem = new Map<string, string>();
     for (const [date, plan] of days) {
       const ms = list.filter((m) => m.date === date && weekItem.has(m.visitId));

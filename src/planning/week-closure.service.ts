@@ -301,6 +301,7 @@ export class WeekClosureService implements OnModuleInit {
       carryKept: carried.kept,
       carryOverCapacity: carried.overCapacity,
       carryDuplicates: carried.duplicates,
+      carryOverCommitment: carried.overCommitment,
       visitsCancelled: carried.visitsCancelled,
       closedFacts: copied.days,
       closedPeriodFacts: copied.periods,

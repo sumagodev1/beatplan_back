@@ -86,6 +86,32 @@ const ITEM_KINDS_BY_PLAN: Record<PeriodKind, readonly string[]> = {
 };
 /** Item states that still count as planned work (capacity, duplicates, commitments). */
 export const LIVE_ITEM_STATES = ['PLANNED', 'EXECUTED', 'MISSED', 'PENDING'];
+/** A visit put into a weekly plan; `from` = the planned visit it continues, when that one ended with the move. */
+export type PlacedVisit = {
+  planId: string;
+  date: IsoDay;
+  customerId: string | null;
+  from?: { planId: string; date: IsoDay };
+};
+/** Commitments of a VISIT-counting target type on approved / running monthly plans (`mp`, item `i`, period `pp`) */
+const VISIT_COMMITMENTS = Prisma.sql`
+        FROM plans mp JOIN planning_periods pp ON pp.id = mp.period_id
+        JOIN plan_items i ON i.plan_id = mp.id AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
+                          AND i.state <> 'CANCELLED'
+        JOIN master_values mv ON mv.code = i.metric_code AND mv.deleted_at IS NULL
+        JOIN master_lists ml ON ml.id = mv.list_id AND ml.key = 'target_type' AND ml.deleted_at IS NULL
+        JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = mp.workflow_version
+       WHERE mp.kind = 'MONTH' AND mp.deleted_at IS NULL AND mp.node_id IS NOT NULL
+         AND mv.metadata ->> 'kpiKey' = 'completed_visits'
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                      WHERE s ->> 'code' = mp.status AND s ->> 'category' = 'IN_PROGRESS')`;
+/** Weekly plans (`p`) that count for a commitment: waiting for a decision (an `approve` action), approved, running, done */
+const COUNTS_FOR_COMMITMENT = Prisma.sql`(p.live AND EXISTS (
+                  SELECT 1 FROM workflow_definitions wd WHERE wd.key = 'plan' AND wd.version = p.workflow_version
+                     AND (EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
+                                   WHERE s ->> 'code' = p.status AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
+                          OR EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'transitions') t
+                                      WHERE t ->> 'from' = p.status AND t ->> 'action' = 'approve'))))`;
 /** Plans sync window (days after a period ended that the phone still receives it; §11.7). */
 
 /** Origin (carry-forward / reassign history) provider: registered by the exceptions module (PHASE8 §5). */
@@ -1990,20 +2016,11 @@ export class PlansService implements OnModuleInit {
     const commitments = await tx.$queryRaw<
       { plan_id: string; node_id: string; metric_code: string; value: number; start_date: Date; end_date: Date }[]
     >`SELECT mp.id::text AS plan_id, mp.node_id::text, i.metric_code, sum(i.value)::float8 AS value, pp.start_date, pp.end_date
-        FROM plans mp JOIN planning_periods pp ON pp.id = mp.period_id
-        JOIN plan_items i ON i.plan_id = mp.id AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
-                          AND i.state <> 'CANCELLED'
-        JOIN master_values mv ON mv.code = i.metric_code AND mv.deleted_at IS NULL
-        JOIN master_lists ml ON ml.id = mv.list_id AND ml.key = 'target_type' AND ml.deleted_at IS NULL
-        JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = mp.workflow_version
-       WHERE mp.kind = 'MONTH' AND mp.deleted_at IS NULL AND mp.node_id IS NOT NULL
-         AND mv.metadata ->> 'kpiKey' = 'completed_visits'
+        ${VISIT_COMMITMENTS}
          AND (${weekStart}::date BETWEEN pp.start_date AND pp.end_date
               OR EXISTS (SELECT 1 FROM plan_items v
                           WHERE v.plan_id = ${plan.id}::uuid AND v.deleted_at IS NULL AND v.item_type = 'VISIT'
                             AND v.state = ANY(${LIVE_ITEM_STATES}::text[]) AND v.date BETWEEN pp.start_date AND pp.end_date))
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
-                      WHERE s ->> 'code' = mp.status AND s ->> 'category' = 'IN_PROGRESS')
          AND mp.node_id IN (SELECT hc.ancestor_id FROM hierarchy_closure hc
                               JOIN node_user_assignments a ON a.node_id = hc.descendant_id
                              WHERE a.user_id = ${plan.ownerUserId}::uuid AND a.tree_key = ${REPORTING_TREE}
@@ -2032,12 +2049,7 @@ export class PlansService implements OnModuleInit {
          WHERE p.kind = 'WEEK' AND p.deleted_at IS NULL AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
            AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
            AND i.date BETWEEN ${cm.start_date}::date AND ${cm.end_date}::date
-           AND (p.id = ${plan.id}::uuid OR (p.live AND EXISTS (
-                  SELECT 1 FROM workflow_definitions wd WHERE wd.key = 'plan' AND wd.version = p.workflow_version
-                     AND (EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
-                                   WHERE s ->> 'code' = p.status AND s ->> 'category' IN ('IN_PROGRESS', 'DONE'))
-                          OR EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'transitions') t
-                                      WHERE t ->> 'from' = p.status AND t ->> 'action' = 'approve')))))
+           AND (p.id = ${plan.id}::uuid OR ${COUNTS_FOR_COMMITMENT})
            AND p.owner_user_id IN (SELECT a.user_id FROM node_user_assignments a JOIN hierarchy_closure hc
                                      ON hc.descendant_id = a.node_id
                                    WHERE hc.ancestor_id = ${cm.node_id}::uuid AND a.tree_key = ${REPORTING_TREE}
@@ -2070,6 +2082,81 @@ export class PlansService implements OnModuleInit {
         });
     }
     return warnings;
+  }
+
+  /**
+   * P11-C75: visits that were just moved into weekly plans, against the approved monthly commitments of the months they
+   * lie in (the rule of `checkWithinCommitments`, every month for itself). Never a refusal, work must always be movable,
+   * so nothing is locked either. Per plan the months beyond their commitment, with the visits of everyone under it
+   * after the move; `customers` = the moved ones. Set-based: a week closure moves work into every plan at once.
+   */
+  async commitmentWarnings(tx: Tx, placed: readonly PlacedVisit[]): Promise<Map<string, PlanLoadWarning[]>> {
+    const out = new Map<string, PlanLoadWarning[]>();
+    // work that stays in its plan and month adds nothing to either
+    const added = placed.filter((v) => v.from?.planId !== v.planId || v.from.date.slice(0, 7) !== v.date.slice(0, 7));
+    if (!added.length) return out;
+    const dates = added.map((v) => v.date).sort();
+    const rows = await tx.$queryRaw<
+      { plan_id: string; first: string; value: number; planned: number; customers: string[] | null }[]
+    >`
+      WITH added AS (
+        SELECT x.plan_id, x.date, x.customer_id, p.owner_user_id, w.start_date AS week, ${COUNTS_FOR_COMMITMENT} AS counts
+          FROM unnest(${added.map((v) => v.planId)}::uuid[], ${added.map((v) => v.date)}::date[],
+                      ${added.map((v) => v.customerId)}::uuid[]) AS x(plan_id, date, customer_id)
+          JOIN plans p ON p.id = x.plan_id AND p.kind = 'WEEK' JOIN planning_periods w ON w.id = p.period_id),
+      commitments AS MATERIALIZED (
+        SELECT mp.id, mp.node_id, i.metric_code, sum(i.value)::float8 AS value, pp.start_date, pp.end_date
+          ${VISIT_COMMITMENTS}
+           AND pp.start_date <= ${dates.at(-1)}::date AND pp.end_date >= ${dates[0]}::date
+         GROUP BY mp.id, mp.node_id, i.metric_code, pp.start_date, pp.end_date),
+      hit AS MATERIALIZED (
+        SELECT a.plan_id, a.week, a.counts, c.id, c.node_id, c.metric_code, c.value, c.start_date, c.end_date,
+               array_agg(DISTINCT a.customer_id::text) FILTER (WHERE a.customer_id IS NOT NULL) AS customers
+          FROM added a JOIN commitments c ON a.date BETWEEN c.start_date AND c.end_date
+         WHERE EXISTS (SELECT 1 FROM node_user_assignments n JOIN hierarchy_closure hc ON hc.descendant_id = n.node_id
+                        WHERE n.user_id = a.owner_user_id AND n.tree_key = ${REPORTING_TREE} AND n.is_primary
+                          AND n.effective_from <= a.week AND (n.effective_to IS NULL OR n.effective_to >= a.week)
+                          AND hc.ancestor_id = c.node_id)
+         GROUP BY a.plan_id, a.week, a.counts, c.id, c.node_id, c.metric_code, c.value, c.start_date, c.end_date),
+      total AS MATERIALIZED (
+        SELECT k.*, (
+          SELECT count(*) FROM plan_items i JOIN plans p ON p.id = i.plan_id
+           WHERE p.kind = 'WEEK' AND p.deleted_at IS NULL AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+             AND i.state = ANY(${LIVE_ITEM_STATES}::text[]) AND i.date BETWEEN k.start_date AND k.end_date
+             AND ${COUNTS_FOR_COMMITMENT}
+             AND p.owner_user_id IN (
+               SELECT n.user_id FROM node_user_assignments n JOIN hierarchy_closure hc ON hc.descendant_id = n.node_id
+                WHERE hc.ancestor_id = k.node_id AND n.tree_key = ${REPORTING_TREE} AND n.is_primary
+                  AND n.effective_from <= k.week AND (n.effective_to IS NULL OR n.effective_to >= k.week))) AS n
+          FROM (SELECT DISTINCT node_id, start_date, end_date, week FROM hit) k),
+      -- the receiving plan counts in any state, also as a draft
+      load AS (
+        SELECT h.*, (t.n + CASE WHEN h.counts THEN 0 ELSE (
+                 SELECT count(*) FROM plan_items i
+                  WHERE i.plan_id = h.plan_id AND i.deleted_at IS NULL AND i.item_type = 'VISIT'
+                    AND i.state = ANY(${LIVE_ITEM_STATES}::text[])
+                    AND i.date BETWEEN h.start_date AND h.end_date) END)::int AS planned
+          FROM hit h JOIN total t USING (node_id, start_date, end_date, week))
+      SELECT plan_id::text, start_date::text AS first, value, planned, customers FROM load
+       WHERE planned > value ORDER BY plan_id, start_date, id, metric_code`;
+    const names = await this.customerNames(
+      tx,
+      rows.flatMap((r) => r.customers ?? []),
+    );
+    for (const r of rows)
+      out.set(r.plan_id, [
+        ...(out.get(r.plan_id) ?? []),
+        {
+          code: 'EXCEEDS_PARENT',
+          date: r.first,
+          planned: r.planned,
+          max: r.value,
+          customers: (r.customers ?? [])
+            .map((id) => ({ id, name: names.get(id) ?? null }))
+            .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '') || a.id.localeCompare(b.id)),
+        },
+      ]);
+    return out;
   }
 
   // ───────────────────────────── helpers for other planning services ─────────────────────────────

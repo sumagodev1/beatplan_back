@@ -11,6 +11,7 @@ import {
 
 const api = '/api/v1';
 const N = Number(process.env.PERF_HANDOVER_VISITS ?? 500);
+const PEOPLE = Number(process.env.PERF_HANDOVER_TEAM ?? 300);
 const CEILING_MS = 2_000;
 const D = (d: string) => new Date(`${d}T00:00:00.000Z`);
 const shift = (d: string, n: number) => {
@@ -137,6 +138,65 @@ describeDb(`Phase 11 stress — hand-over of ${N} open visits with plan items (P
     await o.planItem.createMany({ data: weekItems });
     await o.visit.createMany({ data: visits });
     await o.planItem.createMany({ data: dayItems });
+    // P11-C75: the month of every day is beyond its commitment, counted over a team of PEOPLE with a running week each
+    const colleagues = Array.from({ length: PEOPLE }, (_, i) => ({
+      id: randomUUID(),
+      tenantId,
+      name: `Colleague ${i}`,
+      mobile: `97${String(10_000_000 + i)}`,
+      employeeCode: `HP-${i}`,
+    }));
+    await o.user.createMany({ data: colleagues });
+    await o.nodeUserAssignment.createMany({
+      data: colleagues.map((u) => ({
+        tenantId,
+        treeKey: 'ORG_REPORTING',
+        nodeId: A.nodeIds.ORG_REPORTING!.mgr!,
+        userId: u.id,
+        isPrimary: true,
+        effectiveFrom: D('2020-01-01'),
+      })),
+    });
+    const weeks = colleagues.map((u) => ({ id: randomUUID(), owner: u.id }));
+    await o.plan.createMany({
+      data: weeks.map((w) => ({
+        id: w.id,
+        tenantId,
+        periodId: week,
+        kind: 'WEEK',
+        ownerUserId: w.owner,
+        nodeId: A.nodeIds.ORG_REPORTING!.mgr,
+        ...planLive,
+      })),
+    });
+    await o.planItem.createMany({
+      data: weeks.flatMap((w) =>
+        Array.from({ length: 40 }, (_, i) => ({
+          tenantId,
+          planId: w.id,
+          userId: w.owner,
+          date: D(days[i % days.length]!),
+          itemType: 'VISIT',
+          state: 'PLANNED',
+          customerId: customers[i % customers.length]!,
+        })),
+      ),
+    });
+    for (const month of new Set(days.map((d) => d.slice(0, 7)))) {
+      const end = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).toISOString().slice(0, 10);
+      const m = await o.plan.create({
+        data: {
+          tenantId,
+          periodId: await period('MONTH', `${month}-01`, end),
+          kind: 'MONTH',
+          nodeId: A.nodeIds.ORG_REPORTING!.mgr,
+          ...planLive,
+        },
+      });
+      await o.planItem.create({
+        data: { tenantId, planId: m.id, itemType: 'COMMITMENT', metricCode: 'VISIT', value: 1 },
+      });
+    }
     await o.$executeRawUnsafe('ANALYZE');
 
     const t0 = Date.now();
@@ -147,6 +207,10 @@ describeDb(`Phase 11 stress — hand-over of ${N} open visits with plan items (P
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const ms = Date.now() - t0;
     process.stdout.write(`[perf] hand-over of ${N} visits with plan items: ${ms} ms (one transaction)\n`);
+    const { warnings } = r.body.data as { warnings: { code: string }[] };
+    expect(warnings.filter((w) => w.code === 'EXCEEDS_PARENT')).toHaveLength(
+      new Set(days.map((d) => d.slice(0, 7))).size,
+    );
     expect(await o.carryForwardRecord.count({ where: { tenantId, newUserId: taker, decision: 'REASSIGN' } })).toBe(N);
     expect(
       await o.planItem.count({ where: { tenantId, userId: taker, source: 'REASSIGNED', visitId: { not: null } } }),

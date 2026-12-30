@@ -81586,6 +81586,12 @@
             "required": [
               "carryForwardEscalateAfter"
             ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanLoadWarning"
+            }
           }
         },
         "required": [
@@ -81831,6 +81837,12 @@
           },
           "plan": {
             "$ref": "#/components/schemas/WorkPlanDetail"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanLoadWarning"
+            }
           }
         },
         "required": [
@@ -81873,6 +81885,12 @@
                 "code",
                 "message"
               ]
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/PlanLoadWarning"
+              }
             }
           },
           "required": [

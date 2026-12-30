@@ -237,7 +237,8 @@ export const PlanAction = z
  * commitment, only because of work others put into it (handed over, carried forward, rescheduled or added by somebody
  * else). Never a refusal; the approver sees it. `customers`: the visits others put in (CAPACITY_EXCEEDED,
  * EXCEEDS_PARENT) or the customers planned more than once (DUPLICATE_VISIT, planned / max null). EXCEEDS_PARENT: `date`
- * = first day of the month, `planned` = visits of everyone under the commitment.
+ * = first day of the month, `planned` = visits of everyone under the commitment. P11-C75: a move of visits into a week
+ * (reschedule, reassign, carry forward, hand-over, week closure) answers with it too, `customers` = the moved visits.
  */
 export const PlanLoadWarning = z
   .object({
@@ -262,7 +263,10 @@ export const PlanVersionEntry = z
     actorName: z.string().nullable(),
     at: z.string(),
     itemCount: z.number().int(),
-    /** Phase 11 (P11-C50): what this submission warned about; also in `record.data.warnings` of its approval request */
+    /**
+     * Phase 11 (P11-C50, P11-C75): what this submission, change or move warned about; a submission's also in
+     * `record.data.warnings` of its approval request
+     */
     warnings: z.array(PlanLoadWarning).optional(),
   })
   .meta({ id: 'PlanVersionEntry' });
@@ -1223,6 +1227,8 @@ export const ExceptionDetail = ExceptionRow.extend({
   actions: z.array(ExceptionActionEntry),
   chain: z.array(CarryForwardRecordRow),
   policy: z.object({ carryForwardEscalateAfter: z.number().int() }),
+  /** Answer of an action that moved the work: months the receiving week takes beyond their approved commitment */
+  warnings: z.array(PlanLoadWarning).optional(),
 }).meta({ id: 'ExceptionDetail' });
 export const ExceptionCountsQuery = z.object({ status: z.enum(EXCEPTION_STATUSES).optional() });
 export const ExceptionCounts = z
@@ -1303,6 +1309,8 @@ export const PlanItemsMoveResult = z
     /** one PLANNED_MOVE exception per moved item (ACTIONED, or OPEN with approvalRequestId while approval waits) */
     moved: z.array(ExceptionRow),
     plan: WorkPlanDetail,
+    /** months the receiving weeks take beyond their approved commitment, after the last move (never a refusal) */
+    warnings: z.array(PlanLoadWarning).optional(),
   })
   .meta({ id: 'PlanItemsMoveResult' });
 
@@ -1313,6 +1321,8 @@ export const ExceptionBulkActionResult = z
       ok: z.boolean(),
       exception: ExceptionRow.nullable(),
       error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }).nullable(),
+      /** a move done: months the receiving week takes beyond their approved commitment (never a refusal) */
+      warnings: z.array(PlanLoadWarning).optional(),
     }),
   )
   .meta({ id: 'ExceptionBulkActionResult' });

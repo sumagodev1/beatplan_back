@@ -7,7 +7,12 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, dayToDate, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
-import type { DailyGenerateRequest, DailyPublishRequest, PlanGenerateRequest } from '../contracts/planning.js';
+import type {
+  DailyGenerateRequest,
+  DailyPublishRequest,
+  PlanGenerateRequest,
+  PlanLoadWarning,
+} from '../contracts/planning.js';
 import { customerActiveSql, onUsersBeatSql, userOnBeatSql } from '../beats/beat-records.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
@@ -877,7 +882,17 @@ export class PlanGenerationService implements OnModuleInit {
   }
 
   /** plan_versions rows for many plans at once (snapshot built in SQL). */
-  async bulkTrail(tx: Tx, tenantId: string, ids: string[], action: string, actorId: string | null, reason: string) {
+  async bulkTrail(
+    tx: Tx,
+    tenantId: string,
+    ids: string[],
+    action: string,
+    actorId: string | null,
+    reason: string,
+    /** what the change warns about, per plan (as `PlanStore.trail` writes it) */
+    warnings: ReadonlyMap<string, PlanLoadWarning[]> = new Map(),
+  ) {
+    const warned = [...warnings.keys()];
     await tx.$executeRaw`
       INSERT INTO plan_versions (id, tenant_id, plan_id, version, action, status, snapshot, reason, actor_user_id)
       SELECT gen_random_uuid(), ${tenantId}::uuid, p.id, p.version, ${action}, p.status,
@@ -886,7 +901,10 @@ export class PlanGenerationService implements OnModuleInit {
                  SELECT jsonb_agg(jsonb_build_object('id', i.id, 'itemType', i.item_type, 'customerId', i.customer_id,
                           'date', i.date, 'sequence', i.sequence, 'source', i.source, 'state', i.state,
                           'originItemId', i.origin_item_id, 'visitId', i.visit_id) ORDER BY i.date, i.sequence)
-                   FROM plan_items i WHERE i.plan_id = p.id AND i.deleted_at IS NULL), '[]'::jsonb)),
+                   FROM plan_items i WHERE i.plan_id = p.id AND i.deleted_at IS NULL), '[]'::jsonb))
+             || COALESCE((SELECT jsonb_build_object('warnings', w.list)
+                  FROM unnest(${warned}::uuid[], ${warned.map((id) => JSON.stringify(warnings.get(id)))}::jsonb[]) AS w(id, list)
+                 WHERE w.id = p.id), '{}'::jsonb),
              ${reason}, ${actorId}::uuid
         FROM plans p WHERE p.id = ANY(${ids}::uuid[])`;
   }
