@@ -61,7 +61,11 @@ describeDb('Phase 11 — triggers that compare rows before and after a change', 
     for (const f of fns)
       for (const sql of statements(f.src)) {
         const wanted = (sql.match(/JOIN\s+new_rows/g) ?? []).length;
-        if (!wanted) continue;
+        if (!wanted) {
+          // compared in another way (a comma, EXISTS, old_rows joined to new_rows): nothing here keeps it from a nested loop
+          wrong.push(`${f.name}: compares without FULL JOIN new_rows`);
+          continue;
+        }
         checked += wanted;
         const found = await planOf(f.table, sql);
         if (found !== wanted) wrong.push(`${f.name}: ${found} of ${wanted}`);

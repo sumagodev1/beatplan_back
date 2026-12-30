@@ -2,7 +2,7 @@
 -- change with a join. PL/pgSQL keeps the plan of its first run for the connection: made for one row, it compared every
 -- row with every row later (publishing 10,000 items: 100 million comparisons, 44 of 47 seconds).
 -- A FULL JOIN can only be a hash or merge join, whatever number of rows was expected; an UPDATE has every id on both
--- sides, so the result is the same. A condition or join on one side alone would turn it back into an ordinary join:
+-- sides, so the result is the same (only an UPDATE that changes an id would differ; nothing does that). A condition or join on one side alone would turn it back into an ordinary join:
 -- such statements compare in a materialized step first. Test: phase11-mark-triggers-linear.
 -- Generated from the last definition of each function; nothing else is changed. CREATE OR REPLACE forgets the
 -- search_path that 20270220100000 gave them, so each one carries it here (P11-B81).
