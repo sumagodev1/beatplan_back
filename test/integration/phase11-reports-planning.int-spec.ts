@@ -861,7 +861,8 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       expect(table(await run('RPT-10', mine, 'data')).sort()).toEqual(['c3', 'c7', 'c9']);
       const open = await run('RPT-10', { columns: all, filters: { userId: org.f.users.A } }, 'data');
       const own = await run('RPT-10', { columns: all, filters: { userId: org.f.users.A } });
-      expect([open.hiddenFields, table(open)]).toEqual([[], table(own)]);
+      // nothing is closed: the answer then has no list of hidden columns
+      expect([open.hiddenFields, table(open)]).toEqual([undefined, table(own)]);
 
       // both keys, but the visits only of a part of the customers: the others keep their row without them
       const r = await run('RPT-10', { columns: all, pageSize: 100 }, 'half');
@@ -872,6 +873,41 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       expect(shown(part.get('c1')!, 'visits')).toBe(shown(full.get('c1')!, 'visits'));
       for (const key of VISITS) expect(shown(part.get('One')!, key), key).toBe('(SCOPE)');
       expect(shown(part.get('One')!, 'due')).toBe(shown(full.get('One')!, 'due'));
+    });
+
+    it('a customer that nobody is assigned to any more: the cell says why it is empty, and the list that one is missing', async () => {
+      const [c1, one] = [org.f.customers.c1!, ids.One!];
+      const mine = { columns: ['customer'], filters: { userId: org.f.users.A } };
+      const visits = async () => {
+        const r = await run('RPT-10', { columns: ['customer', 'visits'], filters: { customerId: one } }, 'half');
+        return [table(r), r.totals.reasons?.visits];
+      };
+      const before = await visits();
+      expect((await run('RPT-10', mine, 'north')).hiddenPeopleWhy).toBeUndefined();
+      const were = await h.owner.customer.findMany({ where: { id: { in: [c1, one] } } });
+      // since this morning, after the week: its rows still go by the person of its last day
+      const since = ist(FIX.today, '09:00');
+      const history = were.flatMap((c) => {
+        const x = { tenantId: org.tenantId, customerId: c.id, territoryNodeId: c.territoryNodeId };
+        return [
+          { ...x, id: randomUUID(), userId: c.assignedUserId, validFrom: ist('2026-10-01', '09:00'), validTo: since },
+          { ...x, id: randomUUID(), userId: null, validFrom: since, validTo: null },
+        ];
+      });
+      await h.owner.customer.updateMany({ where: { id: { in: [c1, one] } }, data: { assignedUserId: null } });
+      await h.owner.customerAssignment.createMany({ data: history });
+      try {
+        expect([before, await visits()]).toEqual([
+          [['One | (SCOPE)'], 'SCOPE'],
+          [['One | (SCOPE)'], 'SCOPE'],
+        ]);
+        const r = await run('RPT-10', mine, 'north');
+        expect([table(r).includes('c1'), r.hiddenPeopleWhy]).toEqual([false, ['NOT_VISIBLE']]);
+      } finally {
+        await h.owner.customerAssignment.deleteMany({ where: { id: { in: history.map((x) => x.id) } } });
+        for (const { id, assignedUserId } of were)
+          await h.owner.customer.update({ where: { id }, data: { assignedUserId } });
+      }
     });
 
     it('pages of the same calculation fit together, also with a search', async () => {
@@ -1107,4 +1143,92 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     expect(await options('CUSTOMER', 'admin')).toContain(ids.One);
     expect(await options('CUSTOMER', 'north')).not.toContain(ids.One);
   });
+
+  // the last one: it closes both weeks and leaves them closed
+  it('every report with each of its filters over exactly one closed week: the same values as before it was closed', async () => {
+    const { tenantId } = org;
+    type Def = {
+      code: string;
+      pickers: string[];
+      filters: { key: string; kind: string; single?: true; min?: number; options?: { value: string }[] }[];
+    };
+    const get = async <T>(path: string) =>
+      (await h.http().get(`/api/v1/${path}`).set(s.admin!.headers).expect(200)).body.data as T;
+    const codes = (await get<{ reports: { code: string }[] }>('reports')).reports.map((x) => x.code).sort();
+    expect(codes).toEqual(expect.arrayContaining(['RPT-01', 'RPT-08', 'RPT-13', 'RPT-22']));
+    const ID: Record<string, [string, string]> = {
+      NODE: ['nodeId', org.n.Root!],
+      TERRITORY_NODE: ['territoryNodeId', org.f.nodes.t2],
+      EMPLOYEE: ['userId', org.p.Bea!],
+      CUSTOMER: ['customerId', ids.One!],
+      BEAT: ['beatId', ids.beat!],
+    };
+    const asked: [string, object][] = [];
+    for (const code of codes) {
+      const d = await get<Def>(`reports/${code}`);
+      const own = d.filters.flatMap((f): object[] =>
+        f.kind === 'BOOLEAN'
+          ? [{ [f.key]: true }]
+          : f.kind === 'NUMBER'
+            ? [{ [f.key]: f.min ?? 1 }]
+            : (f.options ?? []).map((x) => ({ [f.key]: [x.value] })),
+      );
+      const picked = d.pickers.flatMap((k) => (ID[k] ? [{ [ID[k][0]]: ID[k][1] }] : []));
+      // a beat also together with each of the others: it decides alone where the values come from
+      const beat = d.pickers.includes('BEAT') ? own.map((x) => ({ ...x, beatId: ids.beat })) : [];
+      for (const period of [WEEK, OWN])
+        for (const x of [{}, ...own, ...picked, ...beat]) asked.push([code, { ...x, period }]);
+    }
+    const answers = async () => {
+      const out: Record<string, unknown> = {};
+      for (const [code, filters] of asked) {
+        const name = `${code} ${JSON.stringify(filters)}`;
+        const x = await post(code, { filters });
+        expect(x.status, `${name} ${JSON.stringify(x.body.error)}`).toBe(200);
+        const { rows, totals, pagination } = x.body.data as Run;
+        // a reason says why there is no value
+        for (const line of [...rows, totals])
+          for (const [key, why] of Object.entries(line.reasons ?? {}))
+            expect([line.cells[key] ?? null, why], `${name} ${key}`).toEqual([null, why]);
+        // `changedSinceClosure` stays in: nothing has changed
+        out[name] = { rows, totals, total: pagination.total };
+      }
+      return out;
+    };
+    const open = await answers();
+    for (const w of [WEEK, OWN]) {
+      const closed = { status: 'CLOSED', closedAt: new Date(FIX.now) };
+      await h.owner.planningPeriod.upsert({
+        where: { tenantId_kind_startDate: { tenantId, kind: 'WEEK', startDate: D(w.from) } },
+        create: { tenantId, kind: 'WEEK', startDate: D(w.from), endDate: D(w.to), ...closed },
+        update: closed,
+      });
+      // the copy that a closure keeps, without its paths and without the gaps, which only a living row has
+      const n = await h.owner.$executeRaw`
+        INSERT INTO kpi_daily_facts SELECT c.* FROM kpi_daily_facts f
+          CROSS JOIN LATERAL jsonb_populate_record(f, '{"edition": "CLOSED", "tracking_gaps": null}'::jsonb) c
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${w.from}::date AND ${w.to}::date`;
+      expect(n).toBeGreaterThan(0);
+      await h.owner.$executeRaw`
+        INSERT INTO kpi_period_facts SELECT c.* FROM kpi_period_facts f
+          CROSS JOIN LATERAL jsonb_populate_record(f, jsonb_build_object('edition', 'CLOSED', 'id', gen_random_uuid())) c
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE'
+           AND f.period_id = (SELECT p.id FROM planning_periods p WHERE p.tenant_id = ${tenantId}::uuid AND p.kind = 'WEEK'
+                                 AND p.start_date = ${w.from}::date)`;
+    }
+    const after = await answers();
+    for (const [name, x] of Object.entries(open)) expect(after[name], name).toEqual(x);
+
+    // and as a file, by week and by day
+    const admin = await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } });
+    for (const by of ['WEEK', 'DAY']) {
+      const body = { filters: { period: OWN, beatId: ids.beat, by: [by] } };
+      const [screen, out] = [
+        await run('RPT-08', body),
+        await reportFile(h, { tenantId, userId: admin.id }, 'RPT-08', body as object, 5),
+      ];
+      expect(screen.rows.length, by).toBeGreaterThan(0);
+      expect([out.rows, out.totals.cells], by).toEqual([screen.rows, screen.totals.cells]);
+    }
+  }, 300_000);
 });
