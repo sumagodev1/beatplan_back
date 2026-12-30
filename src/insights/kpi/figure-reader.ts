@@ -99,6 +99,18 @@ export const inSubtree = (treeKey: string, ancestor: string, node: Prisma.Sql, d
      WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${ancestor}::uuid AND h.descendant_id = ${node}
        AND h.valid_from <= ${day} AND (h.valid_to IS NULL OR h.valid_to > ${day}))`;
 
+/**
+ * Every person's primary place in a tree on `day`, one row per person (`user_id`, `node_id`): the latest assignment, as
+ * a lookup per person picks it (effective_from, then created_at). Read once for all people; looked up person by person,
+ * PostgreSQL takes the GiST index of node_user_assignments (node before user) and reads about 115 pages each time
+ * (B9 speed review, a24b0e4d3719ed4d7's plans).
+ */
+export const placedOn = (treeKey: string, day: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a
+     WHERE a.tree_key = ${treeKey} AND a.is_primary AND a.effective_from <= ${day}
+       AND (a.effective_to IS NULL OR a.effective_to >= ${day})
+     ORDER BY a.user_id, a.effective_from DESC, a.created_at DESC`;
+
 /** Row `a` of the closure history counts on `day`. */
 const onDay = (a: string, day: Prisma.Sql) => {
   const t = Prisma.raw(a);
@@ -217,6 +229,50 @@ export class FigureReader {
          WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
            AND lh.descendant_id = ${place(l.treeKey)} AND lh.depth <= ${l.maxDepth}
            AND lh.valid_from <= ${f.day} AND (lh.valid_to IS NULL OR lh.valid_to > ${f.day}))`);
+    }
+    return andAll(parts);
+  }
+
+  /**
+   * The rule of `within` for a person with their primary places of `day` (`placedOn`), as a condition on the person
+   * alone: for records that carry no place of their own (tasks, plans, beats). Each part is one set of people, read once
+   * for the whole statement; never the place looked up again for every row (B9 speed review).
+   * Keep the form `(user IN (SELECT …)) IS TRUE`: it stays a hashed subplan. Written as a JOIN or a plain IN, PostgreSQL
+   * may turn it into a join, and with a wrong estimate (one row expected, 30 000 read — the day condition on a due time)
+   * it compares every row with every person (150 million comparisons, 12 s). Do not "tidy" it into a join.
+   */
+  personWithin(s: Scoped, today: IsoDay, user: Prisma.Sql, day: Prisma.Sql = Prisma.sql`${today}::date`): Prisma.Sql {
+    const among = (people: Prisma.Sql) => Prisma.sql`(${user} IN (${people})) IS TRUE`;
+    const placedIn = (tree: string, inside: (node: Prisma.Sql) => Prisma.Sql) =>
+      among(Prisma.sql`SELECT p.user_id FROM (${placedOn(tree, day)}) p WHERE ${inside(Prisma.sql`p.node_id`)}`);
+    const parts: Prisma.Sql[] = [];
+    if (s.subject.kind === 'NODE') {
+      const { treeKey, id } = s.subject;
+      parts.push(placedIn(treeKey, (n) => inSubtree(treeKey, id, n, day)));
+    } else if (s.subject.kind === 'USER') parts.push(Prisma.sql`${user} = ${s.subject.id}::uuid`);
+    const { nodeId, territoryNodeId, teamId, userId } = s.filters;
+    if (nodeId) parts.push(placedIn(REPORTING_TREE, (n) => inSubtree(REPORTING_TREE, nodeId, n, day)));
+    if (territoryNodeId)
+      parts.push(placedIn(TERRITORY_TREE, (n) => inSubtree(TERRITORY_TREE, territoryNodeId, n, day)));
+    if (teamId)
+      parts.push(
+        among(Prisma.sql`SELECT tm.user_id FROM team_memberships tm
+          WHERE tm.team_id = ${teamId}::uuid AND tm.effective_from <= ${day}
+            AND (tm.effective_to IS NULL OR tm.effective_to >= ${day})`),
+      );
+    if (userId) parts.push(Prisma.sql`${user} = ${userId}::uuid`);
+    if (s.limit && s.subject.kind !== 'USER') {
+      const l = s.limit;
+      parts.push(
+        placedIn(
+          l.treeKey,
+          (n) => Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
+               ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
+               AND lh.descendant_id = ${n} AND lh.depth <= ${l.maxDepth}
+               AND lh.valid_from <= ${day} AND (lh.valid_to IS NULL OR lh.valid_to > ${day}))`,
+        ),
+      );
     }
     return andAll(parts);
   }
