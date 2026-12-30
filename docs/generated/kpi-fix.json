@@ -3438,6 +3438,7 @@
        "level": "WARN",
        "definitionVersion": 1,
        "previous": null,
+       "previousReason": "NO_BASE",
        "previousPeriod": {
         "from": "2026-12-28",
         "to": "2027-01-03"
@@ -9474,6 +9475,7 @@
        "level": "WARN",
        "definitionVersion": 1,
        "previous": null,
+       "previousReason": "NO_BASE",
        "previousPeriod": {
         "from": "2026-12-28",
         "to": "2027-01-03"

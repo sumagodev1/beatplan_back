@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { customerActiveSql } from '../../beats/beat-records.js';
+import { RequestContext } from '../../common/context/request-context.js';
 import { type IsoDay, todayIn } from '../../common/dates.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { invalid } from '../../common/errors/app-error.js';
@@ -48,23 +49,27 @@ export class FilterOptionsService {
         surfaces: this.access.surfaces(authz.permissions),
         definitions: this.definitions,
         reports: this.reports,
+        grantOf: (key) => this.access.scope.grantOf(key),
+        authz,
+        channel: RequestContext.get()?.channel === 'MOBILE' ? 'MOBILE' : 'WEB',
+        kind: q.kind,
       };
-      const sets = await surface.sets(context, q.key);
-      const visible = this.different(sets.map((keys) => this.access.scope.visible(auth, keys, 'all')));
-      if (q.includeInactive && !visible.every((v) => seesAll(v)))
+      const opened = (await surface.sets(context, q.key)).map((s) => ('direct' in s ? s : { keys: s, direct: false }));
+      const scopes = (direct: boolean) =>
+        this.different(
+          opened.filter((s) => s.direct === direct).map(({ keys }) => this.access.scope.visible(auth, keys, 'all')),
+        );
+      const [figures, cards] = [scopes(false), scopes(true)];
+      if (q.includeInactive && ![...figures, ...cards].every((v) => seesAll(v)))
         throw invalid('People who left are only offered with the whole organization in scope', [
           { path: 'includeInactive', code: 'NOT_ALLOWED' },
         ]);
       const none = { available: false, items: [], page: q.page, hasMore: false };
       if (!(await surface.kinds(context, q.key)).includes(q.kind)) return none;
       const tree = TREE_OF[q.kind];
-      const able: Visible[] = [];
-      for (const v of visible)
-        if (
-          (!tree || this.opensTree(v, tree)) &&
-          (surface.subject || (await this.access.takesFilters(tx, auth, v, today)))
-        )
-          able.push(v);
+      const opens = (v: Visible) => !tree || this.opensTree(v, tree);
+      const open = figures.filter(opens);
+      const able = [...cards.filter(opens), ...(await this.access.takesFilters(tx, auth, open, today))];
       if (!able.length) return none;
       const rows = await this.rows(tx, q, able, today);
       // the ids of a choice are answered completely: at most 50, never a page

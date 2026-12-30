@@ -26,6 +26,7 @@ export * from './beats.js';
 export * from './planning.js';
 export * from './insights.js';
 export * from './builder.js';
+export * from './dashboards.js';
 export * from './files.js';
 export * from './notifications.js';
 export * from './attendance.js';

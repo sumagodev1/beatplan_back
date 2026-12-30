@@ -283,6 +283,22 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
     expect(Number(north.denominator)).toBeGreaterThan(0);
   });
 
+  it('coverage of one person in days that are not stored: read from their customers, the same as their row', async () => {
+    const period = { from: MON, to: WED };
+    const parts = (v: object) => {
+      const { numerator, denominator } = v as { numerator?: string; denominator?: string };
+      return [numerator, denominator];
+    };
+    const all = await o.parts(admin, { by: 'PEOPLE', codes: [COVERAGE], subject: { kind: 'ORG' }, period });
+    const rows = all.rows.map((r) => [r.key.id!, parts(r.values[0]!)] as const);
+    expect(rows.filter(([, [, due]]) => Number(due) > 0).length).toBeGreaterThan(1);
+    for (const [id, row] of rows) {
+      const own = await o.values(admin, { codes: [COVERAGE], subject: { kind: 'USER', id }, period });
+      const chosen = await o.values(admin, { codes: [COVERAGE], filters: { userId: id }, period });
+      expect([parts(own.items[0]!), parts(chosen.items[0]!)]).toEqual([row, row]);
+    }
+  });
+
   // ───────────────────────────── compare ─────────────────────────────
 
   describe('compare', () => {
@@ -878,6 +894,20 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
     expect((await ask({ from: '2025-11-03', to: '2025-11-09' })).items.map(show)).toEqual(['RETENTION', 'RETENTION']);
     const before = await ask({ from: '2026-12-01', to: '2026-12-31' });
     expect(before.items.map(show)).toEqual(['BUILDING', 'BUILDING']);
+    // days that are still calculated and a day whose positions were deleted: gone for good is said first (§2.2 v2.3)
+    const km = 'distance_travelled';
+    const mixed = async (name: string) =>
+      (
+        await o.values(admin, {
+          codes: [km, DONE],
+          subject: node(name),
+          period: { from: '2026-12-01', to: '2026-12-31' },
+        })
+      ).items.map(show);
+    expect(await mixed('Closed')).toEqual(['BUILDING', 'BUILDING']);
+    await o.fact('c1', 'Closed', '2026-12-03', { completedVisits: 1, distanceKm: null });
+    expect(await mixed('Closed')).toEqual(['RETENTION', 'BUILDING']);
+    expect(await mixed('Q2')).toEqual(['BUILDING', 'BUILDING']);
     // from the day before the upgrade on everything is there
     const since = await ask({ from: TUE, to: TUE });
     expect(since.items.map((x) => x.reason)).toEqual([undefined, undefined]);

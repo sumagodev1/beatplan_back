@@ -70,8 +70,7 @@ export class ReportAccess {
   async assertFilters(tx: Tx, auth: AuthContext, open: readonly Visible[], f: Filters, today: IsoDay): Promise<void> {
     const ids = Object.entries(f).filter(([, id]) => id !== undefined);
     if (!ids.length) return;
-    const able: Visible[] = [];
-    for (const v of open) if (await this.figures.takesFilters(tx, auth, v, today)) able.push(v);
+    const able = await this.figures.takesFilters(tx, auth, open, today);
     for (const [key, id] of ids) {
       let ok = false;
       for (const v of able) ok ||= await this.figures.offers(tx, v, { [key]: id }, today);

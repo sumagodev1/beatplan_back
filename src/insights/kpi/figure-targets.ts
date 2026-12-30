@@ -141,7 +141,7 @@ export class FigureTargets {
         }
         if (!rows || !next.has(TOTAL)) continue;
         // the parts of the rows that have a target; averages cannot be added, an unknown part makes the sum unknown
-        const reason = (['RETENTION', 'BUILDING', 'SCOPE'] as const).find((x) => reasons.has(x));
+        const reason = (['RETENTION', 'BUILDING', 'WEB_ONLY', 'SCOPE'] as const).find((x) => reasons.has(x));
         if (reason) next.set(TOTAL, { ...sumOf(behind), reason });
         else if (known.length && type.additive)
           add(

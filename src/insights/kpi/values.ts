@@ -24,6 +24,14 @@ type Answer = z.output<typeof KpiValues>;
 /** Codes of a request with a trend: each point is a calculation of its own (§8.2a). */
 const MAX_TREND_CODES = 10;
 
+/** What a card of a dashboard needs on top of `FigureOptions`. */
+export type ValuesOptions = FigureOptions & {
+  /** The rules of a card (`PlanOptions.card`) */
+  card?: true;
+  /** An answer that may not wait for coverage of many people (the phone's page) */
+  storedOnly?: boolean;
+};
+
 /** POST /kpis/values (PHASE11_CONTRACT §8.2a): the figures of one subject and period. */
 @Injectable()
 export class KpiValuesService {
@@ -32,13 +40,13 @@ export class KpiValuesService {
     private readonly definitions: KpiDefinitionsService,
   ) {}
 
-  /** `opts`: as for the breakdown (`FigureOptions`), e.g. the export keys of a file */
+  /** `opts`: as for the breakdown, e.g. the export keys of a file, or a card with the keys of its dashboard */
   values(
     auth: AuthContext,
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     input: Input,
-    opts: FigureOptions = {},
+    opts: ValuesOptions = {},
   ): Promise<Answer> {
     return this.answer(auth, authz, modules, () => Promise.resolve(input), opts);
   }
@@ -63,10 +71,11 @@ export class KpiValuesService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     ask: (tx: Tx, c: FigureContext) => Promise<Input>,
-    opts: FigureOptions = {},
+    opts: ValuesOptions = {},
   ): Promise<Answer> {
     const f = this.figures;
     const make = async (tx: Tx, c: FigureContext) => {
+      c.storedOnly = opts.storedOnly;
       const input = await ask(tx, c);
       const { bucket } = input;
       if (bucket && input.codes.length > MAX_TREND_CODES)
@@ -74,6 +83,7 @@ export class KpiValuesService {
           { path: 'codes', code: 'OUT_OF_RANGE', params: { max: MAX_TREND_CODES } },
         ]);
       const plan = await f.plan(tx, c, input, {
+        ...(opts.card ? { card: 'VALUES' as const } : {}),
         ...(bucket ? { trend: (d: FigureDays) => this.trend(d, bucket, c.today, c.weekStart) } : {}),
         ...(bucket === 'DAY' ? { noPeriods: 'bucket' } : {}),
       });
@@ -106,7 +116,7 @@ export class KpiValuesService {
     const steps = plan.items.map((i) => ({ ...i, trend: [] }));
     const maxDays = calculatedDays(bucket, await this.figures.toCalculate(tx, { ...plan, items: steps }));
     throw invalid('Too many steps of coverage that is not stored', [
-      { path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG', params: { maxDays } },
+      { path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG', ...(maxDays ? { params: { maxDays } } : {}) },
     ]);
   }
 
