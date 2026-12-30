@@ -309,6 +309,8 @@ export function plan(
       if (!f) return issue(`${path}.field`, 'UNKNOWN_FIELD');
       if (!fieldOpen(f, viewer)) return closed(refusedName(f));
       if (!aggregatesOf(f).includes(r.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
+      // §4.2d: no rollup of a limited distance over other records (its rows are not in the answer to be limited)
+      if (f.type === 'meters' && r.fn !== 'COUNT') return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
       value = rslot(f);
     } else if (r.fn !== 'COUNT') return issue(`${path}.field`, 'REQUIRED');
     const conds: Prisma.Sql[] = [];
@@ -399,7 +401,10 @@ export function plan(
     else {
       if (!groups.some((g) => g.out.key === q.chart!.x)) issue('chart.x', 'UNKNOWN_FIELD');
       q.chart.y.forEach((y, i) => {
-        if (!aggs.some((a) => a.out.key === y && a.out.kind === 'AGGREGATE')) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
+        const a = aggs.find((x) => x.out.key === y && x.out.kind === 'AGGREGATE');
+        if (!a) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
+        // §4.2d: no chart series of a limited distance (MIN / MAX of it); a count of rows is no distance
+        else if (a.out.type === 'meters') issue(`chart.y.${i}`, 'AGGREGATE_NOT_ALLOWED', { fn: a.out.fn });
       });
     }
   }

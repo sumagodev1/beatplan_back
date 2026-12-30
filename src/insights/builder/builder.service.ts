@@ -15,7 +15,7 @@ import {
 } from '../../contracts/builder.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { OrgSetupService } from '../../org-setup/org-setup.service.js';
-import { PolicyService } from '../../policy/policy.service.js';
+import { PositionAccess } from '../../rbac/position-access.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -40,7 +40,7 @@ import {
   type SourceContext,
 } from './builder-types.js';
 import { BUILDER_MODULE, datasetOpen, fieldKeys, fieldOpen, loadDatasets } from './catalogue.js';
-import { distanceLimit, overMark } from './datasets/distance.js';
+import { overMark } from './datasets/distance.js';
 import { type Mode, type Output, plan, type Plan, type Query } from './query-plan.js';
 
 type Result = z.input<typeof ReportQueryResult>;
@@ -80,7 +80,7 @@ export class BuilderService {
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
     private readonly tracking: TrackingAdminService,
-    private readonly policy: PolicyService,
+    private readonly positions: PositionAccess,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -100,7 +100,7 @@ export class BuilderService {
         today,
         timezone: s.timezone,
         weekStart: s.weekStart,
-        distance: await this.distanceRule(tx, auth, authz, modules, today),
+        distance: await this.distanceRule(tx, auth, modules),
       },
       language: await this.figures.languageOf(tx, auth),
     };
@@ -113,24 +113,12 @@ export class BuilderService {
   private async distanceRule(
     tx: Tx,
     auth: AuthContext,
-    authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
-    today: string,
   ): Promise<SourceContext['distance']> {
     if (!modules.has(TRACKING_MODULE)) return null;
-    const { effective } = await this.policy.orgEffectiveIn(tx, auth.tenantId);
-    const at = (group: string, key: string): unknown => effective[group]?.[key];
-    const limitM = distanceLimit(at('gps', 'checkInDistanceLimitM'), at('visit', 'radiusM'));
-    const follows = authz.permissions.has(PERM.gpsTimelineView)
-      ? this.access.visible(auth, [[PERM.gpsTimelineView]])
-      : [];
-    return {
-      limitM,
-      exact: (user) =>
-        follows.length
-          ? Prisma.sql`(${user} = ${auth.userId}::uuid OR ${this.access.person(follows, user, today)})`
-          : Prisma.sql`(${user} = ${auth.userId}::uuid)`,
-    };
+    // the one rule of the server (B6d): the limit, and who is exact for this caller
+    const p = await this.positions.sql(tx, auth);
+    return p ? { limitM: p.limitM, exact: p.exact } : null;
   }
 
   /** The datasets the person may open with `opener`, in the order of the catalogue. */
