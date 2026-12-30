@@ -8,7 +8,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { isSubtree, type ScopeGrant } from '../../rbac/scope.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
-import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
+import { areaKey, FigureReader, limitKey, type Scoped } from '../kpi/figure-reader.js';
 import { CUSTOMERS_MODULE, ReportAccess } from './report-access.js';
 import {
   type ChartDef,
@@ -351,13 +351,18 @@ export class ReportReader {
             WHERE kf.edition = 'CLOSED' AND kf.date BETWEEN ${run.days.from}::date AND ${until}
               AND ${tree === TERRITORY_TREE ? Prisma.sql`kf.territory_path` : Prisma.sql`kf.org_path`} && ${nodes})`
         : Prisma.empty;
-    const placed = (tree: string, above: Prisma.Sql, nodes: Prisma.Sql) => Prisma.sql`(u.id IN (
+    // by the nodes that were read beforehand: joined to the history of the structure, PostgreSQL without statistics reads
+    // the whole area again for each person. Without a list nothing is narrowed, which is slower and never wrong
+    const placed = (key: string, tree: string, nodes: Prisma.Sql) => {
+      const area = run.areas?.get(key);
+      return area
+        ? Prisma.sql`(u.id IN (
       SELECT pa.user_id FROM node_user_assignments pa
-        JOIN hierarchy_closure_history ph ON ph.tree_key = pa.tree_key AND ph.descendant_id = pa.node_id
-       WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until} AND ph.valid_from <= ${until}
-         AND ${above}) ${kept(tree, nodes)})`;
-    const under = (tree: string, id: string) =>
-      placed(tree, Prisma.sql`ph.ancestor_id = ${id}::uuid`, Prisma.sql`ARRAY[${id}::uuid]`);
+       WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until}
+         AND pa.node_id = ANY(${area.ever}::uuid[])) ${kept(tree, nodes)})`
+        : Prisma.sql`TRUE`;
+    };
+    const under = (tree: string, id: string) => placed(areaKey(tree, id), tree, Prisma.sql`ARRAY[${id}::uuid]`);
     const all = [
       ...who,
       ...(nodeId ? [under(REPORTING_TREE, nodeId)] : []),
@@ -369,8 +374,7 @@ export class ReportReader {
       ...limits.map((l) => {
         const mine = Prisma.sql`SELECT la.node_id FROM node_user_assignments la
              WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', run.c.today)}`;
-        const above = Prisma.sql`ph.depth <= ${l.maxDepth} AND ph.ancestor_id IN (${mine})`;
-        return placed(l.treeKey, above, Prisma.sql`ARRAY(${mine})`);
+        return placed(limitKey(l), l.treeKey, Prisma.sql`ARRAY(${mine})`);
       }),
     ];
     const list = await tx.$queryRaw<{ id: string }[]>`

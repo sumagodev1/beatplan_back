@@ -36,8 +36,8 @@ export type Scoped = {
  */
 type Area = { from: IsoDay; to: IsoDay; ever: string[]; moved: string[] };
 export type Areas = ReadonlyMap<string, Area>;
-const areaKey = (treeKey: string, id: string): string => `${treeKey}|${id}`;
-const limitKey = (l: DepthLimit): string => `${l.treeKey}|${l.actorId}|${l.maxDepth}`;
+export const areaKey = (treeKey: string, id: string): string => `${treeKey}|${id}`;
+export const limitKey = (l: DepthLimit): string => `${l.treeKey}|${l.actorId}|${l.maxDepth}`;
 /** The one person whose figures these are; null = more than one. */
 export const personOf = (s: Scoped): string | null =>
   s.subject.kind === 'USER' ? s.subject.id : (s.filters.userId ?? null);
