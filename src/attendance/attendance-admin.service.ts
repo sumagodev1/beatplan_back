@@ -23,6 +23,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { AttendanceContext, type AttMasters } from './attendance-context.js';
+import { type AttendanceFact, attendanceFact, readAttendanceDays } from '../insights/facts/sources/attendance-facts.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -49,6 +50,13 @@ export function leaveDayOf(
   const part = leave.get(`${d.userId}|${dateToDay(d.date)}`)?.part;
   return (part ? part !== 'FULL' : d.note === 'HALF_DAY') ? 0.5 : 1;
 }
+
+/** The half of an approved half-day leave (§2.9 `leavePart`); null = none or a full day. */
+function halfPart(part: 'FULL' | 'MORNING' | 'AFTERNOON' | undefined): 'MORNING' | 'AFTERNOON' | null {
+  return part === 'MORNING' || part === 'AFTERNOON' ? part : null;
+}
+const halfOf = (leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>, userId: string, day: IsoDay) =>
+  halfPart(leave.get(`${userId}|${day}`)?.part);
 
 @Injectable()
 export class AttendanceAdminService {
@@ -122,6 +130,7 @@ export class AttendanceAdminService {
       const pending = new Set(pend.map((p) => `${p.userId}|${dateToDay(p.date)}`));
       const masters = await this.ctx.masters(tx);
       const leave = await this.ctx.leaveParts(tx, ids, q.from, q.to);
+      const absent = await this.absentDays(tx, auth.tenantId, days, masters);
       const byUser = new Map<string, AttendanceDay[]>();
       for (const d of days) byUser.set(d.userId, [...(byUser.get(d.userId) ?? []), d]);
       const out = [];
@@ -130,7 +139,7 @@ export class AttendanceAdminService {
         if (q.statusCode)
           list = list.filter((d) => d.statusCodes.includes(q.statusCode!) || d.statusCode === q.statusCode);
         if (q.flag) list = list.filter((d) => d.flags.includes(q.flag!));
-        const totals = this.totals(byUser.get(r.id) ?? [], masters, leave);
+        const totals = this.totals(byUser.get(r.id) ?? [], masters, leave, absent);
         out.push({
           userId: r.id,
           userName: r.name,
@@ -149,6 +158,7 @@ export class AttendanceAdminService {
             correctionPending: pending.has(`${r.id}|${dateToDay(d.date)}`),
             leaveTypeCode: d.leaveTypeCode,
             fieldWorkStartedAt: iso(d.fieldWorkStartedAt),
+            leavePart: halfOf(leave, r.id, dateToDay(d.date)),
           })),
           totals,
         });
@@ -170,8 +180,18 @@ export class AttendanceAdminService {
    * early exit); `present` alone is NOT the number of days attended (a late day is not PRESENT).
    * Phase 11 (additive): `leaveDays` = the `leave` days in days (a half-day leave without a check-in = 0.5) and
    * `halfDayLeaveNotWorked` = how many of the `leave` days were such halves.
+   * Phase 11 B4b (§2.9, the reading of the KPI facts, `attendanceFact`): a day whose primary status is ABSENT counts
+   * only in `absent`, also when it was worked (never in present / late / early exit / half day / on duty); in days
+   * (`absentDays`) it is 1, or with approved leave its share (a half day 0.5 absent and 0.5 in `leaveDays`); an ABSENT
+   * row on a day that is no working day of the person is in no total. A half-day leave without a check-in is 0.5 in
+   * `leaveDays` and 0.5 in `absentDays`.
    */
-  private totals(days: AttendanceDay[], m: AttMasters, leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>) {
+  private totals(
+    days: AttendanceDay[],
+    m: AttMasters,
+    leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>,
+    absentFacts: Map<string, AttendanceFact>,
+  ) {
     const t = {
       present: 0,
       absent: 0,
@@ -188,6 +208,7 @@ export class AttendanceAdminService {
       workedOnOffDay: 0,
       leaveDays: 0,
       halfDayLeaveNotWorked: 0,
+      absentDays: 0,
     };
     const work = {
       PRESENT: 'present',
@@ -201,27 +222,69 @@ export class AttendanceAdminService {
       t.workedMinutes += d.workedMinutes ?? 0;
       const primary = d.statusCode ? m.kindOfCode.get(d.statusCode) : undefined;
       if (!primary) continue;
+      const key = `${d.userId}|${dateToDay(d.date)}`;
       const kinds = new Set(
         [d.statusCode!, ...d.statusCodes].map((c) => m.kindOfCode.get(c)).filter((k): k is StatusKind => !!k),
       );
-      for (const k of kinds) if (k in work) t[work[k as keyof typeof work]]++;
       const worked = !!d.checkInAt || d.source === 'CORRECTION' || !(primary in off);
+      const part = leave.get(key)?.part;
+      if (primary === 'ABSENT') {
+        const f = absentFacts.get(key);
+        // no working day of the person (weekly off, holiday, before the first or after the last day): in no total
+        if (f && !f.working_day) continue;
+        t.absent++;
+        t.absentDays += f ? f.absent_days : 1;
+        t.leaveDays += f ? f.leave_days : 0;
+        // a worked day closed ABSENT is absent only: never late, early exit, half day … (§2.9)
+        if (worked && kinds.has('LEAVE') && part && part !== 'FULL') t.halfDayLeave++;
+        else if (worked && (kinds.has('LEAVE') || kinds.has('WEEKLY_OFF') || kinds.has('HOLIDAY'))) t.workedOnOffDay++;
+        continue;
+      }
+      for (const k of kinds) if (k in work) t[work[k as keyof typeof work]]++;
       if (!worked) {
         t[off[primary as keyof typeof off]]++;
         const amount = leaveDayOf(d, m, leave);
         if (amount !== null) {
           t.leaveDays += amount;
-          if (amount < 1) t.halfDayLeaveNotWorked++;
+          if (amount < 1) {
+            t.halfDayLeaveNotWorked++;
+            // the other half was not worked: absent (§2.9, GAPS 8)
+            t.absentDays += 1 - amount;
+          }
         }
         continue;
       }
-      if (primary === 'ABSENT') t.absent++;
-      else t.attended++;
-      const part = leave.get(`${d.userId}|${dateToDay(d.date)}`)?.part;
+      t.attended++;
       if (kinds.has('LEAVE') && part && part !== 'FULL') t.halfDayLeave++;
       else if (kinds.has('LEAVE') || kinds.has('WEEKLY_OFF') || kinds.has('HOLIDAY')) t.workedOnOffDay++;
     }
     return t;
+  }
+
+  /**
+   * The KPI reading (§2.4, `attendanceFact`) of the days whose primary status is ABSENT, key `${userId}|${day}`: is it
+   * a working day of the person, and how much of it is absence and approved leave (B4b, §2.9). Only these days need
+   * it; the calendar is read once per date.
+   */
+  private async absentDays(tx: Tx, tenantId: string, days: AttendanceDay[], m: AttMasters) {
+    const out = new Map<string, AttendanceFact>();
+    const absent = days.filter((d) => d.statusCode && m.kindOfCode.get(d.statusCode) === 'ABSENT');
+    if (!absent.length) return out;
+    const timezone = await this.ctx.tz(tx, tenantId);
+    const today = todayIn(timezone);
+    const { rows, masters, cls } = await readAttendanceDays(
+      tx,
+      this.ctx,
+      { tenantId, today, timezone },
+      absent.map((d) => d.userId),
+      absent.map((d) => dateToDay(d.date)),
+    );
+    for (const r of rows) {
+      const x = cls.get(`${r.user_id}|${r.date}`);
+      const when = r.date < today ? 'PAST' : r.date === today ? 'TODAY' : 'FUTURE';
+      out.set(`${r.user_id}|${r.date}`, attendanceFact(r, masters, x?.off, x?.leave, when));
+    }
+    return out;
   }
 
   async teamToday(auth: AuthContext, q: In<typeof AttendanceTeamTodayQuery>) {
@@ -320,6 +383,7 @@ export class AttendanceAdminService {
           flags: d?.flags ?? [],
           correctionPending: pending.has(date),
           leaveTypeCode: d?.leaveTypeCode ?? null,
+          leavePart: halfPart(cls?.leave?.part),
           nonWorking: cls?.nonWorking ?? null,
           shift: cls?.shift
             ? {
@@ -334,7 +398,8 @@ export class AttendanceAdminService {
         });
       }
       const leave = await this.ctx.leaveParts(tx, [auth.userId], q.from, q.to);
-      return { userId: auth.userId, from: q.from, to: q.to, days, totals: this.totals(rows, masters, leave) };
+      const absent = await this.absentDays(tx, auth.tenantId, rows, masters);
+      return { userId: auth.userId, from: q.from, to: q.to, days, totals: this.totals(rows, masters, leave, absent) };
     });
   }
 

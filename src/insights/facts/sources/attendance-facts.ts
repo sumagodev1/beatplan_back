@@ -20,7 +20,7 @@ export const ATTENDANCE_COLUMNS = [
   'worked_off_days',
 ] as const;
 
-type Row = {
+export type AttendanceInputRow = {
   user_id: string;
   date: string;
   employee: boolean;
@@ -35,8 +35,8 @@ type Row = {
   late_minutes: number | null;
   worked_minutes: number | null;
 };
-type Leave = { part: 'FULL' | 'MORNING' | 'AFTERNOON' } | null | undefined;
-type Off = { kind: 'HOLIDAY' | 'WEEKLY_OFF' } | null | undefined;
+export type Leave = { part: 'FULL' | 'MORNING' | 'AFTERNOON' } | null | undefined;
+export type Off = { kind: 'HOLIDAY' | 'WEEKLY_OFF' } | null | undefined;
 export type AttendanceFact = Record<(typeof ATTENDANCE_COLUMNS)[number], number>;
 
 const OFF_KINDS = new Set<StatusKind>(['ABSENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY']);
@@ -47,9 +47,9 @@ const OFF_KINDS = new Set<StatusKind>(['ABSENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY
  * decides attended / absent. Pure, so the rules have unit tests.
  */
 export function attendanceFact(
-  r: Pick<Row, 'employee' | 'active' | 'check_in' | 'source' | 'status_code' | 'status_codes' | 'note'> &
-    Pick<Row, 'late_minutes' | 'worked_minutes'> &
-    Partial<Pick<Row, 'suspended'>>,
+  r: Pick<AttendanceInputRow, 'employee' | 'active' | 'check_in' | 'source' | 'status_code' | 'status_codes' | 'note'> &
+    Pick<AttendanceInputRow, 'late_minutes' | 'worked_minutes'> &
+    Partial<Pick<AttendanceInputRow, 'suspended'>>,
   m: Pick<AttMasters, 'kindOfCode'>,
   off: Off,
   leave: Leave,
@@ -108,6 +108,71 @@ export function attendanceFact(
 }
 
 /**
+ * What the facts and the register (§2.9 `totals()`) read of many (person, day) pairs: the person's state on the day
+ * (employee, active, the organization suspended), the register row, and the calendar classification per day
+ * (`AttendanceContext.classify`: weekly offs, holidays, approved leave). One reading for both (B4b).
+ */
+export async function readAttendanceDays(
+  tx: Tx,
+  ctx: AttendanceContext,
+  c: Pick<FactContext, 'tenantId' | 'today' | 'timezone'>,
+  userIds: string[],
+  days: IsoDay[],
+): Promise<{ rows: AttendanceInputRow[]; masters: AttMasters; cls: Map<string, { off: Off; leave: Leave }> }> {
+  const rows = await tx.$queryRaw<AttendanceInputRow[]>`
+    WITH p AS (
+      SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
+    -- a past day on which the organization was SUSPENDED from its start to its end, in organization time (§2.4,
+    -- decided 2026-12-29): the status at the start of the day (latest history row before it; before the first row
+    -- its from_status; without rows the status of now) and no change during the day
+    sd AS (
+      SELECT d.date FROM (SELECT DISTINCT p.date FROM p WHERE p.date < ${c.today}::date) d
+       CROSS JOIN LATERAL (SELECT (d.date::timestamp AT TIME ZONE ${c.timezone}) AS s,
+                                  ((d.date + 1)::timestamp AT TIME ZONE ${c.timezone}) AS e) w
+       WHERE COALESCE(
+               (SELECT h.to_status::text FROM tenant_status_history h
+                 WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at <= w.s
+                 ORDER BY h.created_at DESC LIMIT 1),
+               (SELECT h.from_status::text FROM tenant_status_history h
+                 WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s
+                 ORDER BY h.created_at LIMIT 1),
+               (SELECT t.status::text FROM tenants t WHERE t.id = ${c.tenantId}::uuid)) = 'SUSPENDED'
+         AND NOT EXISTS (SELECT 1 FROM tenant_status_history h
+                          WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s AND h.created_at < w.e
+                            AND h.to_status::text <> 'SUSPENDED'))
+    SELECT p.user_id::text, p.date::text, ${attendanceEmployeeSql(Prisma.sql`p.user_id`)} AS employee,
+           (p.date IN (SELECT sd.date FROM sd)) AS suspended,
+           -- status on D (v2.3): the latest history row on or before D; an EXITED row counts from the day after
+           -- (it is dated on the last working day); before the first row its from_status; without rows today's
+           -- the first day is the later of joining date and creation day, both in organization time (P11-B3C1)
+           (COALESCE(pr.joining_date, p.date) <= p.date
+            AND (u.created_at AT TIME ZONE ${c.timezone})::date <= p.date
+            AND COALESCE(sh.to_status, nx.from_status, u.status::text) = 'ACTIVE') AS active,
+           (a.check_in_at IS NOT NULL) AS check_in, a.source, a.status_code, a.status_codes, a.note,
+           a.late_minutes, a.worked_minutes
+      FROM p JOIN users u ON u.id = p.user_id
+      LEFT JOIN employee_profiles pr ON pr.user_id = p.user_id
+      LEFT JOIN LATERAL (SELECT h.to_status FROM employee_status_history h
+                          WHERE h.user_id = p.user_id
+                            AND (h.effective_on < p.date OR (h.effective_on = p.date AND h.to_status <> 'EXITED'))
+                          ORDER BY h.effective_on DESC, h.created_at DESC LIMIT 1) sh ON true
+      LEFT JOIN LATERAL (SELECT h.from_status FROM employee_status_history h
+                          WHERE h.user_id = p.user_id
+                            AND (h.effective_on > p.date OR (h.effective_on = p.date AND h.to_status = 'EXITED'))
+                          ORDER BY h.effective_on, h.created_at LIMIT 1) nx ON true
+      LEFT JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.date AND a.deleted_at IS NULL`;
+  const masters = await ctx.masters(tx);
+  const byDay = new Map<string, string[]>();
+  for (const r of rows) byDay.set(r.date, [...(byDay.get(r.date) ?? []), r.user_id]);
+  const cls = new Map<string, { off: Off; leave: Leave }>();
+  for (const [day, ids] of byDay) {
+    const m = await ctx.classify(tx, day, ids);
+    for (const [u, d] of m) cls.set(`${u}|${day}`, { off: d.nonWorking, leave: d.leave });
+  }
+  return { rows, masters, cls };
+}
+
+/**
  * Attendance facts of many (person, day) pairs (B3c): one read of people and days, the calendar classification per
  * day (`AttendanceContext.classify`, weekly offs, holidays, approved leave), then one UPDATE of the LIVE rows.
  */
@@ -117,56 +182,7 @@ export class AttendanceFacts {
 
   async write(tx: Tx, c: FactContext, userIds: string[], days: IsoDay[]): Promise<void> {
     if (!userIds.length) return;
-    const rows = await tx.$queryRaw<Row[]>`
-      WITH p AS (
-        SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
-      -- a past day on which the organization was SUSPENDED from its start to its end, in organization time (§2.4,
-      -- decided 2026-12-29): the status at the start of the day (latest history row before it; before the first row
-      -- its from_status; without rows the status of now) and no change during the day
-      sd AS (
-        SELECT d.date FROM (SELECT DISTINCT p.date FROM p WHERE p.date < ${c.today}::date) d
-         CROSS JOIN LATERAL (SELECT (d.date::timestamp AT TIME ZONE ${c.timezone}) AS s,
-                                    ((d.date + 1)::timestamp AT TIME ZONE ${c.timezone}) AS e) w
-         WHERE COALESCE(
-                 (SELECT h.to_status::text FROM tenant_status_history h
-                   WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at <= w.s
-                   ORDER BY h.created_at DESC LIMIT 1),
-                 (SELECT h.from_status::text FROM tenant_status_history h
-                   WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s
-                   ORDER BY h.created_at LIMIT 1),
-                 (SELECT t.status::text FROM tenants t WHERE t.id = ${c.tenantId}::uuid)) = 'SUSPENDED'
-           AND NOT EXISTS (SELECT 1 FROM tenant_status_history h
-                            WHERE h.tenant_id = ${c.tenantId}::uuid AND h.created_at > w.s AND h.created_at < w.e
-                              AND h.to_status::text <> 'SUSPENDED'))
-      SELECT p.user_id::text, p.date::text, ${attendanceEmployeeSql(Prisma.sql`p.user_id`)} AS employee,
-             (p.date IN (SELECT sd.date FROM sd)) AS suspended,
-             -- status on D (v2.3): the latest history row on or before D; an EXITED row counts from the day after
-             -- (it is dated on the last working day); before the first row its from_status; without rows today's
-             -- the first day is the later of joining date and creation day, both in organization time (P11-B3C1)
-             (COALESCE(pr.joining_date, p.date) <= p.date
-              AND (u.created_at AT TIME ZONE ${c.timezone})::date <= p.date
-              AND COALESCE(sh.to_status, nx.from_status, u.status::text) = 'ACTIVE') AS active,
-             (a.check_in_at IS NOT NULL) AS check_in, a.source, a.status_code, a.status_codes, a.note,
-             a.late_minutes, a.worked_minutes
-        FROM p JOIN users u ON u.id = p.user_id
-        LEFT JOIN employee_profiles pr ON pr.user_id = p.user_id
-        LEFT JOIN LATERAL (SELECT h.to_status FROM employee_status_history h
-                            WHERE h.user_id = p.user_id
-                              AND (h.effective_on < p.date OR (h.effective_on = p.date AND h.to_status <> 'EXITED'))
-                            ORDER BY h.effective_on DESC, h.created_at DESC LIMIT 1) sh ON true
-        LEFT JOIN LATERAL (SELECT h.from_status FROM employee_status_history h
-                            WHERE h.user_id = p.user_id
-                              AND (h.effective_on > p.date OR (h.effective_on = p.date AND h.to_status = 'EXITED'))
-                            ORDER BY h.effective_on, h.created_at LIMIT 1) nx ON true
-        LEFT JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.date AND a.deleted_at IS NULL`;
-    const masters = await this.ctx.masters(tx);
-    const byDay = new Map<string, string[]>();
-    for (const r of rows) byDay.set(r.date, [...(byDay.get(r.date) ?? []), r.user_id]);
-    const cls = new Map<string, { off: Off; leave: Leave }>();
-    for (const [day, ids] of byDay) {
-      const m = await this.ctx.classify(tx, day, ids);
-      for (const [u, d] of m) cls.set(`${u}|${day}`, { off: d.nonWorking, leave: d.leave });
-    }
+    const { rows, masters, cls } = await readAttendanceDays(tx, this.ctx, c, userIds, days);
     const out: Record<string, (string | number)[]> = { user: [], date: [] };
     for (const k of ATTENDANCE_COLUMNS) out[k] = [];
     for (const r of rows) {
