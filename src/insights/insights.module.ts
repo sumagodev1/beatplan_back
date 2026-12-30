@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AttendanceModule } from '../attendance/attendance.module.js';
+import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
 import { ExportsModule } from './exports/exports.module.js';
@@ -24,8 +25,11 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
+import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
+import { PlanReports } from './reports/datasets/plans.js';
 import { TrackingReports } from './reports/datasets/tracking.js';
+import { VisitReports } from './reports/datasets/visits.js';
 import { ReportAccess } from './reports/report-access.js';
 import { ReportDatasets } from './reports/report-datasets.js';
 import { ReportDefinitions } from './reports/report-definitions.js';
@@ -37,7 +41,7 @@ import { ReportsService } from './reports/reports.service.js';
 
 /** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: standard reports; B7a: export frame. */
 @Module({
-  imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule],
+  imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule, BeatsModule],
   controllers: [
     KpiDefinitionsController,
     KpisController,
@@ -73,6 +77,9 @@ import { ReportsService } from './reports/reports.service.js';
     LeaveReports,
     ActivityReports,
     TrackingReports,
+    PlanReports,
+    VisitReports,
+    CustomerReports,
     FactsBackfill,
     FactsRetention,
   ],

@@ -4164,6 +4164,7 @@ model LocationDailySummary {
   rawDeletedAt  DateTime? @map("raw_deleted_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, date])
+  @@index([tenantId, date])
   @@map("location_daily_summaries")
 }
 
@@ -4951,6 +4952,7 @@ model ReportDefinition {
   pickers          String[] @default([])
   tiles            String[] @default([])
   chart            Json?
+  detail           Json?
   defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
   maxDays          Int      @default(366) @map("max_days")
   settings         Json     @default("{}")

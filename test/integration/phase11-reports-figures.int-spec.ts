@@ -524,6 +524,36 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       // no missing check-in is claimed for a day that is not filled
       const three = await run('RPT-03', 'Fill', { columns: ['day', 'exception'] });
       expect([table(three), three.incomplete]).toEqual([['18 NO_CHECK_IN'], 'BUILDING']);
+      // an empty list with days that are not filled: no 0 minutes is claimed either (a9228f67, total of nothing)
+      const wed = { filters: { period: { from: RPT.wed, to: RPT.wed } }, columns: ['day', 'exception', 'minutes'] };
+      await day('Fill1', 'Fill', RPT.wed, { ...rule });
+      // Wednesday itself is complete, so Tuesday is asked for
+      const tue = await run('RPT-03', 'Fill', { ...wed, filters: { period: { from: RPT.tue, to: RPT.tue } } });
+      expect([table(tue), total(tue, ['minutes']), tue.incomplete]).toEqual([[], '(BUILDING)', 'BUILDING']);
+      const full = await run('RPT-03', 'Fill', wed);
+      expect([total(full, ['minutes']), full.incomplete]).toEqual(['0', undefined]);
+      // a month says BUILDING in its cells; a row is missing only of somebody without any stored day in the month
+      const month = { columns: ['person', 'attended'], filters: { period: { from: '2026-12-01', to: '2026-12-31' } } };
+      const two = await run('RPT-02', 'Fill', month);
+      expect([table(two), total(two, ['attended']), two.incomplete]).toEqual([
+        ['Fill1@Fill (BUILDING)'],
+        '(BUILDING)',
+        undefined,
+      ]);
+      const role = await h.owner.role.findFirstOrThrow({
+        where: { tenantId: org.tenantId, deletedAt: null, permissionKeys: { has: 'att.record.mark' } },
+      });
+      await org.person('Fill2', 'Fill');
+      await h.owner.userRole.create({ data: { tenantId: org.tenantId, userId: org.p.Fill2!, roleId: role.id } });
+      const lone = async () => {
+        await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: org.tenantId } });
+        await h.owner.kpiDailyFact.deleteMany({ where: { userId: org.p.Fill2! } });
+        const r = await run('RPT-02', 'Fill', month);
+        return [table(r), r.incomplete];
+      };
+      expect(await lone()).toEqual([['Fill1@Fill (BUILDING)'], 'BUILDING']);
+      // not in this part of the organization: nothing is missing here
+      expect((await run('RPT-02', 'Work', month)).incomplete).toBeUndefined();
       const after = { period: { from: RPT.thu, to: RPT.sun } };
       expect((await run('RPT-05', 'Fill', { filters: after })).incomplete).toBeUndefined();
     } finally {
@@ -554,6 +584,9 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
     await run('RPT-05', 'RX', { columns: ['person', 'done'] });
     // only the chart and the tiles of RPT-05 could show a movement, and they do not
     expect(await seen()).toBe(before);
+    // the order by a distance tells about it although the column is not shown
+    await run('RPT-05', 'RX', { columns: ['person', 'done'], sort: { key: 'distance', dir: 'DESC' } });
+    expect(await seen()).toBeGreaterThan(before);
   });
 
   it('too many reports at once: 429, and the next one runs again (S1)', async () => {

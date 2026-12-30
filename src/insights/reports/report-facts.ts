@@ -1,5 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
+import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { B3B_COLUMNS } from '../facts/facts-sql.js';
+import type { Days } from '../kpi/figure-period.js';
 import { isDynMeasure, measureOf } from '../kpi/catalogue.js';
 import { among } from './report-datasets.js';
 import type { ReportRun } from './report-types.js';
@@ -22,14 +24,23 @@ const gapOf = (run: ReportRun, day: Prisma.Sql): Prisma.Sql => {
  * Daily facts of a run, one row per person and day, for every report that reads them (`FROM ${dailyFacts(…)} f`). Of
  * exactly one closed week a measure that the closure froze has its frozen value and every other one the value of today,
  * as in every figure of that week (§2.7). Beside each measure stands `<name>__r`, the reason why it is not known on that
- * day (the value must not be shown then), and `__gap` is the reason that holds for the whole day.
+ * day (the value must not be shown then), and `__gap` is the reason that holds for the whole day. A frozen value also has
+ * the one of today beside it, `<name>__l`.
  */
 export function dailyFacts(
   run: ReportRun,
   measures: readonly string[],
-  o: { raw?: readonly string[]; live?: boolean } = {},
+  o: { raw?: readonly string[]; live?: boolean; closed?: readonly Days[] } = {},
 ): Prisma.Sql {
-  const frozen = (m: string) => run.edition === 'CLOSED' && !o.live && measureOf(m)?.frozen === true;
+  // the closed weeks of which frozen measures are read; without `closed` the run itself, when it is one
+  const weeks = o.live ? [] : (o.closed ?? (run.edition === 'CLOSED' ? [run.days] : []));
+  const whole = weeks.some((w) => w.from === run.days.from && w.to === run.days.to);
+  const inWeeks = (day: Prisma.Sql) =>
+    Prisma.join(
+      weeks.map((w) => Prisma.sql`${day} BETWEEN ${w.from}::date AND ${w.to}::date`),
+      ' OR ',
+    );
+  const frozen = (m: string) => weeks.length > 0 && measureOf(m)?.frozen === true;
   const both = measures.some(frozen);
   const cols = measures.flatMap((m, i) => {
     const dyn = isDynMeasure(m);
@@ -54,9 +65,23 @@ export function dailyFacts(
             Prisma.sql`CASE WHEN ${there} ${c} IS NULL THEN 'RETENTION' END`,
           ];
     const as = dyn ? `x${i}` : m;
+    if (frozen(m) && !whole) {
+      // only some days are of a closed week: the others have their value of today
+      const day = Prisma.sql`COALESCE(l.date, k.date)`;
+      const pick = (x: string) =>
+        dyn ? Prisma.sql`(${Prisma.raw(x)}.dyn ->> ${m})::numeric` : Prisma.raw(`${x}."${m}"`);
+      const name = dyn ? `x${i}` : m;
+      return [
+        Prisma.sql`COALESCE(CASE WHEN ${inWeeks(day)} THEN ${pick('k')} ELSE ${pick('l')} END, 0) AS ${Prisma.raw(`"${name}"`)}`,
+        Prisma.sql`CASE WHEN NOT (${inWeeks(day)}) THEN ${gapOf(run, day)} END AS ${Prisma.raw(`"${name}__r"`)}`,
+        Prisma.sql`COALESCE(${pick('l')}, 0) AS ${Prisma.raw(`"${name}__l"`)}`,
+      ];
+    }
+    const now = dyn ? Prisma.sql`(l.dyn ->> ${m})::numeric` : Prisma.raw(`l."${m}"`);
     return [
       Prisma.sql`${value} AS ${Prisma.raw(`"${as}"`)}`,
       Prisma.sql`${missing ? Prisma.sql`COALESCE(${gap}, ${missing})` : gap} AS ${Prisma.raw(`"${as}__r"`)}`,
+      ...(frozen(m) ? [Prisma.sql`COALESCE(${now}, 0) AS ${Prisma.raw(`"${as}__l"`)}`] : []),
     ];
   });
   for (const r of o.raw ?? []) {
@@ -74,8 +99,20 @@ export function dailyFacts(
              COALESCE(l.territory_node_id, k.territory_node_id) AS territory_node_id,
              ${gapOf(run, Prisma.sql`COALESCE(l.date, k.date)`)} AS "__gap", ${Prisma.join(cols, ', ')}
         FROM (SELECT t.* FROM kpi_daily_facts t WHERE ${of('LIVE')}) l
-        FULL JOIN (SELECT t.* FROM kpi_daily_facts t WHERE ${of('CLOSED')}) k ON k.user_id = l.user_id AND k.date = l.date)`;
+        FULL JOIN (SELECT t.* FROM kpi_daily_facts t WHERE ${of('CLOSED')}
+                     ${whole ? Prisma.empty : Prisma.sql`AND (${inWeeks(Prisma.sql`t.date`)})`}) k ON k.user_id = l.user_id AND k.date = l.date)`;
 }
+
+/**
+ * Why a sum over the days from `from` on is not known for this person, when `why` is the gap of these days (§2.6): who
+ * came after the last day that is not filled misses none of them.
+ */
+export const lostSql = (run: ReportRun, user: Prisma.Sql, from: Prisma.Sql, why: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`CASE WHEN ${why} IS NOT NULL AND EXISTS (
+     SELECT 1 FROM node_user_assignments pa
+      WHERE pa.user_id = ${user} AND pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
+        AND pa.effective_from < ${run.c.since.complete}::date
+        AND (pa.effective_to IS NULL OR pa.effective_to >= ${from})) THEN ${why} END`;
 
 /**
  * Why a value of the daily location summary `s` is not known, for a fact `f` with `distance_km`: deleted together with
