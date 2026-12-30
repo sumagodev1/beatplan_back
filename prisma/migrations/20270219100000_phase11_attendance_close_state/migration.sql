@@ -27,7 +27,9 @@ GRANT SELECT, INSERT, UPDATE ON TABLE "attendance_close_state" TO beatplan_app;
 
 -- A calendar changed for a day that may be closed already: remember the first such day, in the same transaction.
 -- `refresh_rev` tells the job that a change came in while it worked.
-CREATE FUNCTION attendance_refresh_from(p_tenant UUID, p_day DATE) RETURNS VOID LANGUAGE sql AS $$
+-- Each function has its own search_path (P11-B81): 20270220100000 sets it for all functions, but it has already run on
+-- a database that gets this file later.
+CREATE FUNCTION attendance_refresh_from(p_tenant UUID, p_day DATE) RETURNS VOID LANGUAGE sql SET search_path = pg_catalog, public, pg_temp AS $$
   INSERT INTO attendance_close_state AS s (tenant_id, refresh_from, refresh_rev)
   SELECT p_tenant, p_day, 1 WHERE p_day <= kpi_today(p_tenant)
   ON CONFLICT (tenant_id) DO UPDATE
@@ -37,7 +39,7 @@ $$;
 -- Holidays, weekly offs, the default calendar and calendars: the triggers of 20270213400000 already work out which past
 -- days a change touches and write them as a range mark for everybody. The register follows the same marks, so the
 -- register and the KPIs can never disagree about them, whoever writes (screen, import, a later job).
-CREATE FUNCTION attendance_refresh_calendar() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION attendance_refresh_calendar() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   PERFORM attendance_refresh_from(n.tenant_id, min(n.from_day)) FROM new_rows n
     WHERE n.reason IN ('holidays', 'weekly_offs', 'default_calendar', 'calendars') GROUP BY n.tenant_id;
@@ -47,7 +49,7 @@ CREATE TRIGGER attendance_refresh_calendar_ins AFTER INSERT ON "kpi_range_marks"
   FOR EACH STATEMENT EXECUTE FUNCTION attendance_refresh_calendar();
 
 -- The calendar of one person (screen, employee import, transfer): marked per person and day, so it has its own trigger.
-CREATE FUNCTION attendance_refresh_person_calendar() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION attendance_refresh_person_calendar() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     PERFORM attendance_refresh_from(n.tenant_id, min(n.effective_from)) FROM new_rows n GROUP BY n.tenant_id;
