@@ -22,7 +22,16 @@ import type { Viewer } from '../kpi/catalogue.js';
 import { type Days, daysIn } from '../kpi/figure-period.js';
 import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
-import { columnOpen, PICKER_OF, pickersOf, refuseReport, ReportAccess, reportSets } from './report-access.js';
+import {
+  columnOpen,
+  exportKeys,
+  PICKER_OF,
+  pickersOf,
+  type Purpose,
+  refuseReport,
+  ReportAccess,
+  reportSets,
+} from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
@@ -43,7 +52,14 @@ export type RunInput = z.output<typeof ReportRunRequest>;
 type Answer = z.output<typeof ReportResult>;
 type Cell = z.output<typeof ReportCell>;
 /** A run that was checked, with everything its answer needs. */
-export type PreparedRun = { run: ReportRun; ds: ReportDataset; texts: ReportTexts; sort: Sort; hiddenFields: string[] };
+export type PreparedRun = {
+  purpose: Purpose;
+  run: ReportRun;
+  ds: ReportDataset;
+  texts: ReportTexts;
+  sort: Sort;
+  hiddenFields: string[];
+};
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
 const PAGE_SIZES = [25, 50, 100];
@@ -76,7 +92,9 @@ export class ReportsService {
   ): Promise<z.output<typeof ReportList>> {
     const v: Viewer = { permissions: authz.permissions, modules };
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const open = (await this.definitions.load(tx)).filter((r) => !r.hidden && reportSets(r.def, v).sets.length > 0);
+      const open = (await this.definitions.load(tx)).filter(
+        (r) => !r.hidden && reportSets(r.def, v, 'VIEW').sets.length > 0,
+      );
       const texts = await this.texts(tx, auth, open);
       return { reports: open.map((r) => this.head(r.def, texts)), views: [] };
     });
@@ -90,7 +108,7 @@ export class ReportsService {
   ): Promise<z.output<typeof ReportDefinition>> {
     const v: Viewer = { permissions: authz.permissions, modules };
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const { report, open } = await this.opened(tx, auth, v, code);
+      const { report, open } = await this.opened(tx, auth, v, code, 'VIEW');
       const c = await this.figures.context(tx, auth, authz, modules, new Date());
       const ds = this.datasets.get(report.def.dataset);
       const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
@@ -143,12 +161,24 @@ export class ReportsService {
    * The report, when the caller may open it. One that does not exist, is not available or was hidden by the organization
    * is 404 for everybody, by every way that leads to it; one that lacks a key or a module says so (403).
    */
-  async opened(tx: Tx, auth: AuthContext, v: Viewer, code: string): Promise<{ report: LoadedReport; open: Visible[] }> {
+  async opened(
+    tx: Tx,
+    auth: AuthContext,
+    v: Viewer,
+    code: string,
+    purpose: Purpose,
+  ): Promise<{ report: LoadedReport; open: Visible[] }> {
     const [report] = await this.definitions.load(tx, code);
     if (!report || report.hidden) throw notFound();
-    const { sets, refusal } = reportSets(report.def, v);
+    const { sets, refusal } = reportSets(report.def, v, purpose);
     if (refusal) throw refuseReport(refusal);
     return { report, open: this.access.visible(auth, sets) };
+  }
+
+  /** The keys that a file of this report needs besides those of the screen, for the access rule of the exports (§6.6). */
+  async exportKeys(tx: Tx, code: string): Promise<string[] | null> {
+    const [report] = await this.definitions.load(tx, code);
+    return report && !report.hidden ? exportKeys(report.def) : null;
   }
 
   private async texts(tx: Tx, auth: AuthContext, reports: readonly LoadedReport[]): Promise<ReportTexts> {
@@ -189,7 +219,7 @@ export class ReportsService {
     input: RunInput,
   ): Promise<Answer> {
     const make = async (tx: Tx, c: FigureContext): Promise<ReportPlan> => {
-      const report = await this.prepare(tx, c, code, input);
+      const report = await this.prepare(tx, c, code, input, 'VIEW');
       return { ...(await this.tiles(tx, c, report.run)), report };
     };
     try {
@@ -205,14 +235,18 @@ export class ReportsService {
     }
   }
 
-  /** Every check of a run (§8.3): the report, its columns, filters and ids, in this order. An export asks here too. */
+  /**
+   * Every check of a run (§8.3): the report, its columns, filters and ids, in this order. An export asks here too: its rows
+   * are also bound to the scopes of the export keys.
+   */
   async prepare(
     tx: Tx,
     c: FigureContext,
     code: string,
     input: Omit<RunInput, 'page' | 'pageSize'>,
+    purpose: Purpose,
   ): Promise<PreparedRun> {
-    const { report, open } = await this.opened(tx, c.auth, c.viewer, code);
+    const { report, open } = await this.opened(tx, c.auth, c.viewer, code, purpose);
     const { period, includeInactive, ...rest } = input.filters;
     const issues: FieldIssue[] = [];
     // the rows behind a row: the same report with other columns
@@ -270,6 +304,7 @@ export class ReportsService {
     const gates = def.columns.filter((x) => x.requires?.length && columnOpen(x, c.viewer));
     const labelled = def.columns.filter((x) => x.type === 'LABEL' || x.type === 'LABELS');
     return {
+      purpose,
       run: {
         def,
         c,
@@ -431,7 +466,7 @@ export class ReportsService {
    * but the run, so they are the same after a restart.
    */
   file(report: PreparedRun): { report: PreparedRun; parts: Days[]; reordered: boolean } {
-    const { run } = report;
+    const { run } = forFile(report);
     const byDay = run.def.defaultSort;
     if (byDay.key !== 'day' || daysIn(run.days) <= PART_DAYS) return { report, parts: [run.days], reordered: false };
     const reordered = report.sort.key !== 'day';
@@ -446,7 +481,7 @@ export class ReportsService {
 
   /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
-    const { run, ds } = report;
+    const { run, ds } = forFile(report);
     const totals = await this.reader.totals(tx, run, ds, await this.reader.rows(tx, run, ds, o.q));
     const kpis = await this.kpiTotals(tx, report, totals.people);
     return {
@@ -478,7 +513,7 @@ export class ReportsService {
     report: PreparedRun,
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
-    const run = { ...report.run, days: o.part ?? report.run.days };
+    const run = { ...forFile(report).run, days: o.part ?? report.run.days };
     const rows = await this.reader.rows(tx, run, report.ds, o.q);
     const page = await this.reader.page(tx, run, report.ds, rows, {
       sort: report.sort,
@@ -644,6 +679,11 @@ export class ReportsService {
   }
 }
 
+/** A run of the screen may show more than a file may hold. */
+const forFile = (report: PreparedRun): PreparedRun => {
+  if (report.purpose !== 'EXPORT') throw new Error('This run was not prepared for a file');
+  return report;
+};
 const subjectOf = (ds: ReportDataset | undefined) => (ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON'));
 
 /** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */

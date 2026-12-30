@@ -16,14 +16,28 @@ import type { ColumnDef, ReportDef } from './report-types.js';
 /** Why a report is closed: the key that is missing, or the module that is off. */
 type Refusal = { module: string } | { missing: string[] };
 
-/** The sets of keys that open a report (§4.1, §8.2b): its own view keys, or `report.data.view` in their place. */
-export function reportSets(def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView'>, v: Viewer) {
+/** What a run is for: the screen, or a file that leaves the system */
+export type Purpose = 'VIEW' | 'EXPORT';
+/** The keys that a file needs besides those that open the report. */
+export const exportKeys = (def: Pick<ReportDef, 'exportKeys'>): string[] => [PERM.reportExport, ...def.exportKeys];
+
+/**
+ * The sets of keys that open a report (§4.1, §8.2b): its own view keys, or `report.data.view` in their place. For a file
+ * each set also holds the keys of the export, so the narrowest scope of all of them decides what is in it.
+ */
+export function reportSets(
+  def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
+  v: Viewer,
+  purpose: Purpose,
+) {
   if (!v.modules.has(def.module)) return { sets: [], refusal: { module: def.module } satisfies Refusal };
   const standard = PERM.reportStandardView;
-  const missing = [standard, ...def.viewKeys].filter((k) => !v.permissions.has(k));
-  const sets: string[][] = missing.length ? [] : [[standard, ...def.viewKeys]];
-  if (def.openWithDataView && v.permissions.has(standard) && v.permissions.has(PERM.reportDataView))
-    sets.push([standard, PERM.reportDataView]);
+  const file = purpose === 'EXPORT' ? exportKeys(def) : [];
+  const lacks = (keys: string[]) => keys.filter((k) => !v.permissions.has(k));
+  const missing = lacks([standard, ...def.viewKeys, ...file]);
+  const sets: string[][] = missing.length ? [] : [[standard, ...def.viewKeys, ...file]];
+  const byData = [standard, PERM.reportDataView, ...file];
+  if (def.openWithDataView && !lacks(byData).length) sets.push(byData);
   return { sets, refusal: sets.length ? null : ({ missing } satisfies Refusal) };
 }
 

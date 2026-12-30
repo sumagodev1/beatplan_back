@@ -73,7 +73,7 @@ async function reportOf(c: SurfaceContext, key: string | undefined) {
   return r;
 }
 async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
-  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer, 'VIEW');
   if (refusal) throw refuseReport(refusal);
   return sets;
 }

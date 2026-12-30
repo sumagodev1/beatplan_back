@@ -184,10 +184,14 @@ const b6b = () => `-- Phase 11 module B6b (PHASE11_CONTRACT §4.2b): RPT-08 to R
 
 -- the rows behind a row of a report: source, columns and order
 ALTER TABLE "report_definitions" ADD COLUMN IF NOT EXISTS "detail" JSONB;
+-- keys that a file of a report needs besides those of the screen; the scope of each of them narrows the file
+ALTER TABLE "report_definitions" ADD COLUMN IF NOT EXISTS "export_keys" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 
 ${upsert(
-  `${COLUMNS}, "detail"`,
-  of('B6b').map((r) => [...cells(r), j(r.detail && { ...r.detail, ...columns(r.detail.columns) })].join(', ')),
+  `${COLUMNS}, "detail", "export_keys"`,
+  of('B6b').map((r) =>
+    [...cells(r), j(r.detail && { ...r.detail, ...columns(r.detail.columns) }), arr(r.exportKeys)].join(', '),
+  ),
 )}`;
 
 const b6c = () => `-- Phase 11 module B6c (PHASE11_CONTRACT §4.2, §4.2c): RPT-15, RPT-18, RPT-21, RPT-24.

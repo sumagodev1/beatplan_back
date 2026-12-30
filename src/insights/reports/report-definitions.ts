@@ -78,6 +78,7 @@ export class ReportDefinitions {
       group: { key: r.groupKey, labels: r.groupLabels as Labels },
       module: r.module,
       viewKeys: r.viewKeys,
+      exportKeys: r.exportKeys,
       dataset: r.dataset,
       columns: r.columns as ColumnDef[],
       defaultColumns: r.defaultColumns,

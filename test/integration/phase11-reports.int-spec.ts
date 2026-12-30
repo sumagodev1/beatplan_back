@@ -7,7 +7,7 @@ import { ExportAccessService } from '../../src/insights/exports/export-access.js
 import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
 import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
-import { ReportsService } from '../../src/insights/reports/reports.service.js';
+import { type PreparedRun, ReportsService } from '../../src/insights/reports/reports.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
@@ -85,8 +85,18 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
         mobile: '9000007803',
         places: [['ORG_REPORTING', org.n.RX1!]],
         grants: [
-          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view'] },
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view', 'visit.record.view', 'report.export.run'] },
           { scope: sub, keys: ['gps.timeline.view'] },
+        ],
+      },
+      // sees the whole organization on the screen, but may take only the own team out of the system
+      exporter: {
+        name: 'Viewer exporter',
+        mobile: '9000007807',
+        places: [['ORG_REPORTING', org.n.RX1!]],
+        grants: [
+          { scope: 'ORG', keys: [...STANDARD, 'att.record.view'] },
+          { scope: sub, keys: ['report.export.run'] },
         ],
       },
       bare: {
@@ -707,7 +717,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       if ('code' in v) throw new Error(v.code);
       return access.as(v, async () => {
         const c = await h.app.get(FiguresService).context(tx, v.auth, v.authz, v.modules, new Date());
-        const asked = await reports.prepare(tx, c, code, ReportRunRequest.parse(input));
+        const asked = await reports.prepare(tx, c, code, ReportRunRequest.parse(input), 'EXPORT');
         const { report, parts, reordered } = reports.file(asked);
         const rows: Run['rows'] = [];
         let batches = 0;
@@ -777,6 +787,26 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     };
     expect((await file('narrow', 'RPT-05', body, 2)).rows).toEqual((await run('RPT-05', body, 'narrow')).rows);
     await expect(file('auditor', 'RPT-06', {}, 2)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('a file holds no more than the scope of the export, whatever the screen shows', async () => {
+    const body = { filters: { period: WEEK } };
+    const screen = await run('RPT-01', body, 'exporter');
+    const own = screen.rows.filter((x) => /^P[12]@/.test(word(x.cells.person)));
+    const out = await file('exporter', 'RPT-01', body, 2);
+    expect([screen.rows.length, own.length]).toEqual([9, 8]);
+    expect(out.rows).toEqual(own);
+    // 2300 on the screen without the 540 of P3
+    expect([screen.totals.cells.worked, out.totals.cells.worked, out.totals.count]).toEqual(['2300', '1760', 8]);
+    // a filter outside of it is unknown to the file
+    const other = { filters: { period: WEEK, nodeId: org.n.RX2 } };
+    expect((await run('RPT-01', other, 'exporter')).rows).toHaveLength(1);
+    await expect(file('exporter', 'RPT-01', other, 2)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(file('lead', 'RPT-01', body, 2)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      details: { missing: ['report.export.run'] },
+    });
+    expect(() => h.app.get(ReportsService).file({ purpose: 'VIEW' } as PreparedRun)).toThrow(/not prepared for a file/);
   });
 
   it('a report on own records of an organization needs a dataset and a definition, nothing else (§4.3)', async () => {

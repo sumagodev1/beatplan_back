@@ -75,6 +75,8 @@ export type ReportDef = {
   group: { key: string; labels: Labels };
   module: string;
   viewKeys: string[];
+  /** Keys that a file needs besides `report.export.run`; the scope of each of them narrows the file */
+  exportKeys: string[];
   dataset: string;
   columns: ColumnDef[];
   defaultColumns: string[];
