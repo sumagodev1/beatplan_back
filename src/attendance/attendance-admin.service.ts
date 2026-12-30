@@ -23,7 +23,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { AttendanceContext, type AttMasters } from './attendance-context.js';
-import { type AttendanceFact, attendanceFact, readAttendanceDays } from '../insights/facts/sources/attendance-facts.js';
+import { type AttendanceFact, attendanceFact, AttendanceFacts } from '../insights/facts/sources/attendance-facts.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -272,9 +272,9 @@ export class AttendanceAdminService {
     if (!absent.length) return out;
     const timezone = await this.ctx.tz(tx, tenantId);
     const today = todayIn(timezone);
-    const { rows, masters, cls } = await readAttendanceDays(
+    // the reading of the KPI facts itself (it needs the attendance context only)
+    const { rows, masters, cls } = await new AttendanceFacts(this.ctx).read(
       tx,
-      this.ctx,
       { tenantId, today, timezone },
       absent.map((d) => d.userId),
       absent.map((d) => dateToDay(d.date)),

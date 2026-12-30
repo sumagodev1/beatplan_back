@@ -7,6 +7,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
+import { retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
@@ -26,7 +27,7 @@ import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
 import { PLAN_ORIGIN_OWN } from './plans.service.js';
-import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER, STEP_RETRIES } from './planning-job.js';
 import { targetValuesSql } from './target-workflow.js';
 
 type In<T extends z.ZodType> = z.output<T>;
@@ -186,6 +187,10 @@ export class WeekClosureService implements OnModuleInit {
   }
 
   async close(auth: AuthContext, input: In<typeof WeekCloseRequest>) {
+    return retryOnSerializationFailure(() => this.closeOnce(auth, input), STEP_RETRIES);
+  }
+
+  private async closeOnce(auth: AuthContext, input: In<typeof WeekCloseRequest>) {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {

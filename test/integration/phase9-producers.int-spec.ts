@@ -11,9 +11,9 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 const api = '/api/v1';
-const isSunday = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay() === 0;
 
 /**
  * Phase 9 audit P9-B2: I.8 events that had no producer — PLAN_NEW (plan published to its owner), ASSIGNMENT_NEW (beat
@@ -48,6 +48,7 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P9N');
+    await weeklyOffAfter(h, A.tenantId, A.today);
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgrId = (await h.owner.user.findFirstOrThrow({ where: { tenantId: A.tenantId, mobile: '9876543211' } })).id;
@@ -128,7 +129,6 @@ describeDb('Phase 9 audit — notification producers (P9-B2)', () => {
   });
 
   it('PLAN_NEW: the daily publish tells each owner (not the publisher)', async () => {
-    if (isSunday(A.today)) return; // no planned work on the weekly off
     // a weekly plan for the field user, submitted by the manager (approval rules off → approved on submit)
     const p = (
       await send(

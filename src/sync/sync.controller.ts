@@ -10,6 +10,7 @@ import { GatesService } from '../rbac/gates.service.js';
 import { PERM, SYNC_PULL_GATES } from '../rbac/permission-keys.js';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PULL_DATASETS, SyncPullQuery, SyncPushRequest, type SyncPushResponse } from '../contracts/sync.js';
+import { DevicesService } from '../devices/devices.service.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel } from '../common/decorators/route-flags.js';
 import { parseOrThrow } from '../common/validation/parse.js';
@@ -30,6 +31,7 @@ export class SyncController {
     private readonly pullService: SyncPullService,
     private readonly gates: GatesService,
     @Optional() private readonly versions?: AppVersionService,
+    @Optional() private readonly devices?: DevicesService,
   ) {}
 
   /**
@@ -63,7 +65,7 @@ export class SyncController {
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')
   async push(@Auth() auth: AuthContext, @Body() body: unknown, @Req() req: Request): Promise<SyncPushResponse> {
-    const { operations, deviceTime } = parseOrThrow(SyncPushRequest, body);
+    const { operations, deviceTime, unsent } = parseOrThrow(SyncPushRequest, body);
     await this.assertDeviceTime(deviceTime);
     const authz = authzOf(req);
     const actor = {
@@ -74,7 +76,9 @@ export class SyncController {
         gates: await this.gates.gates(),
       },
     };
-    return { results: await this.pushService.push(actor, operations, undefined, { deviceTime }) };
+    const results = await this.pushService.push(actor, operations, undefined, { deviceTime });
+    if (unsent) await this.devices?.reportUnsent(auth, unsent);
+    return { results };
   }
 
   @Get('pull')

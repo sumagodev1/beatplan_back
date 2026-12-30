@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SystemReason } from './system-reason.js';
 import { LanguageLabels } from './common.js';
 
 /**
@@ -332,6 +333,7 @@ export const CustomerHistoryEntry = z
     action: z.string(),
     changes: z.array(z.object({ field: z.string(), from: z.unknown(), to: z.unknown() })),
     reason: z.string().nullable(),
+    systemReason: SystemReason,
     source: z.string(),
     actorUserId: z.uuid().nullable(),
     actorName: z.string().nullable(),
@@ -349,6 +351,7 @@ export const CustomerAssignmentEntry = z
     validFrom: z.string(),
     validTo: z.string().nullable(),
     reason: z.string().nullable(),
+    systemReason: SystemReason,
   })
   .meta({ id: 'CustomerAssignmentEntry' });
 
@@ -380,6 +383,7 @@ export const Customer360 = z
         title: z.string(),
         actorName: z.string().nullable(),
         detail: z.string().nullable(),
+        systemReason: SystemReason,
       }),
     ),
     /**

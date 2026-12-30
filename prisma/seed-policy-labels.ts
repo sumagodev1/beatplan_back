@@ -194,4 +194,8 @@ export const POLICY_LABELS_HI_MR: Record<string, { hi: string; mr: string }> = {
     hi: 'अवधि के इतने हिस्से के बाद से जाँचें',
     mr: 'कालावधीच्या इतक्या भागानंतर तपासा',
   },
+  'insights.factsRetentionMonths': {
+    hi: 'दैनिक KPI आँकड़े इतने समय तक रखें',
+    mr: 'दैनिक KPI आकडे इतका काळ ठेवा',
+  },
 };
