@@ -63,8 +63,16 @@ const SETTLED_BY_CLOSURE = 'pending_visits';
 /**
  * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
  * KPIs that are not definitions of the organization (the layers' measures) known as well.
+ *
+ * `alsoKeys`: keys that every figure needs besides its own (files of RPT-14, 16, 17 and 23: the export keys, §4.2c,
+ * §6.1, P11-C84). They go into the opening of each figure, so their scope narrows everything that follows from it: the
+ * rows, the totals, a node's own figures and `hiddenPeople`. The caller's own figures need no key, as on the screen.
  */
-export type FigureOptions = { surfaces?: readonly string[]; kpis?: readonly LoadedKpi[] };
+export type FigureOptions = {
+  surfaces?: readonly string[];
+  kpis?: readonly LoadedKpi[];
+  alsoKeys?: readonly string[];
+};
 
 export type FigureContext = FigureClock & {
   auth: AuthContext;
@@ -76,6 +84,8 @@ export type FigureContext = FigureClock & {
   since: FactsSince;
   viewer: Viewer;
   surfaces: string[];
+  /** Keys every figure needs besides its own (`FigureOptions.alsoKeys`); empty for the screens */
+  alsoKeys: string[];
 };
 export type ClosedWeek = { periodId: string; closedAt: Date | null; copied: boolean };
 /** One range of a request with the week it is, when that week is closed. */
@@ -194,6 +204,7 @@ export class FiguresService {
       since: await this.engine.since(tx, clock, kpis),
       viewer: { permissions: authz.permissions, modules },
       surfaces: opts.surfaces ? [...opts.surfaces] : this.access.surfaces(authz.permissions),
+      alsoKeys: [...new Set(opts.alsoKeys ?? [])].sort(),
     };
   }
 
@@ -403,18 +414,21 @@ export class FiguresService {
       const refused = used
         .map((u) => kpiAccess(u.formula, u.formulas, { ...c.viewer, own: subject.own }))
         .flatMap((a) => (a.allowed ? [] : [a.reason]));
+      // a key the caller does not hold would count as OWN in the opening: refused instead, own figures too
+      if (c.alsoKeys.some((k) => !c.viewer.permissions.has(k))) refused.push('PERMISSION');
       if (refused.length) {
         omitted.push({ code, reason: refused.includes('MODULE') ? 'MODULE' : 'PERMISSION' });
         continue;
       }
       const requires = [
-        ...new Set(
-          used.flatMap((u) =>
+        ...new Set([
+          ...used.flatMap((u) =>
             u.formula.kind === 'COMPOSITE'
               ? this.scoreKeys(c, u.formula, u.formulas)
               : derive(u.formula, u.formulas).requires,
           ),
-        ),
+          ...c.alsoKeys,
+        ]),
       ].sort();
       asked++;
       const key = requires.join(' ');
@@ -442,7 +456,7 @@ export class FiguresService {
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
     const seen = asked
       ? items.length > 0
-      : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+      : (await this.access.open(tx, c.auth, c.surfaces, c.alsoKeys, subject, filters, c.today)) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }
@@ -465,11 +479,19 @@ export class FiguresService {
   /**
    * Whose rows a figure with location data counts (§2.8b): the caller's own, and those of people who are open to the
    * caller TODAY with every key of the KPI, on whatever day the work was. With ORG scope on gps.timeline.view everybody
-   * counts, also when a dashboard key has a smaller scope. This is the only place that decides it; every answer that
-   * adds up location data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
+   * counts, also when a dashboard key has a smaller scope — unless a key every figure needs besides (`alsoKeys`, the
+   * export keys of a file) has a smaller one. This is the only place that decides it; every answer that adds up location
+   * data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
-  whoCounts(c: Pick<FigureContext, 'auth' | 'today'>, visible: Visible, own = false): WhoCounts {
-    if (own || this.access.scope.grantOf(PERM.gpsTimelineView).scope === 'ORG') return null;
+  whoCounts(
+    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys?: readonly string[] },
+    visible: Visible,
+    own = false,
+  ): WhoCounts {
+    const wide = [PERM.gpsTimelineView, ...(c.alsoKeys ?? [])].every(
+      (k) => this.access.scope.grantOf(k).scope === 'ORG',
+    );
+    if (own || wide) return null;
     return (user) =>
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }
