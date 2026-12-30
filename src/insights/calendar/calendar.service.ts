@@ -153,7 +153,8 @@ export class CalendarService {
     // over all days and layers of the answer
     let hiddenPeople = all.some((a) => a.hiddenPeople) || !!ahead?.hidden;
     // review of the speed (M1): only the yes/no is asked (stops at the first person), never a list of people. Figures
-    // opened for the whole organization (the key and every key their measures need) ask no query at all.
+    // opened for the whole organization (the key and every key their measures need) are left out of that check (nobody
+    // is out of their scope); their plan is still read.
     if (subject.subject.kind === 'NODE')
       for (const [key, ls] of groups) {
         if (hiddenPeople) break;
@@ -400,7 +401,7 @@ export class CalendarService {
 
   private static tasksSql(c: FigureContext, from: IsoDay, to: IsoDay, who: Prisma.Sql): Prisma.Sql {
     return Prisma.sql`
-      WITH st AS (
+      WITH st AS MATERIALIZED (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'task' AND s ->> 'category' = 'CANCELLED')
       SELECT t.assignee_user_id::text AS user_id, (t.due_at AT TIME ZONE ${c.timezone})::date::text AS date, count(*)::int AS n

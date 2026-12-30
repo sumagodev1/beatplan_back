@@ -5,6 +5,8 @@ import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { AppError, invalid } from '../../common/errors/app-error.js';
 import type { MapAnswer, MapQuery } from '../../contracts/insights.js';
 import { BeatsService } from '../../beats/beats.service.js';
+import { RequestContext } from '../../common/context/request-context.js';
+import { OrgSetupService } from '../../org-setup/org-setup.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { countedItemSql, livePlanKeys, plannedOnceSql } from '../../planning/kpi-engine.js';
@@ -72,16 +74,18 @@ export class MapService {
     private readonly figures: FiguresService,
     private readonly beats: BeatsService,
     private readonly tracking: TrackingAdminService,
+    private readonly org: OrgSetupService,
   ) {}
 
   async map(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, q: Query): Promise<Answer> {
     if (q.nodeId && q.userId) throw invalid('Choose a node or a person', [{ path: 'userId', code: 'NOT_ALLOWED' }]);
     const box = q.bbox ? this.box(q.bbox) : null;
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
+      const s = await this.org.settingsOf(tx, auth.tenantId);
       const me = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
-      const language = me?.language ?? 'en';
-      const today = todayIn(t.timezone);
+      // as the figures (and so the calendar): the caller's language, else the organization's
+      const language = me?.language ?? s.defaultLanguage;
+      const today = todayIn(s.timezone);
       const date = q.date ?? today;
       const omitted: { layer: MapLayerKey; reason: Reason }[] = [];
       // review S1: module and key first, the id only then — a caller without any layer's key learns nothing about it
@@ -131,22 +135,31 @@ export class MapService {
           people.length === 1 ? people[0]! : null,
           { from: date, to: date },
           people.length,
-          people.length === 1 ? [] : people,
+          // always the list, also for one person: that marks a row of the map (P11-B9-8), the opening of one visit
+          // writes none
+          people,
         );
       return { date, bbox: box, omitted, layers };
     });
   }
 
-  /** Of `people`, those whose positions of `date` this caller has not been logged looking at within the window. */
+  /**
+   * Of `people`, those whose positions of `date` this caller has not been logged looking at on the map within the window,
+   * from the same address and channel (P11-B9-8). Only rows of the map count (they always carry the list of people); the
+   * opening of a single visit is no "already logged".
+   */
   private async notLoggedYet(tx: Tx, auth: AuthContext, date: IsoDay, people: string[]): Promise<string[]> {
     if (!people.length) return people;
     const since = new Date(Date.now() - MAP_ACCESS_LOG_WINDOW_MS);
+    const c = RequestContext.get();
     const logged = await tx.$queryRaw<{ id: string }[]>`
       SELECT DISTINCT x::text AS id
-        FROM location_access_audit a, unnest(a.subject_user_ids || a.subject_user_id) x
+        FROM location_access_audit a, unnest(a.subject_user_ids) x
        WHERE a.tenant_id = ${auth.tenantId}::uuid AND a.at >= ${since} AND a.actor_user_id = ${auth.userId}::uuid
          AND a.kind = 'VISIT_DETAIL' AND a.range_from = ${date}::date AND a.range_to = ${date}::date
-         AND x IS NOT NULL AND x = ANY(${people}::uuid[])`;
+         AND cardinality(a.subject_user_ids) > 0
+         AND a.ip IS NOT DISTINCT FROM ${c?.ip ?? null}::text AND a.channel IS NOT DISTINCT FROM ${c?.channel ?? null}::text
+         AND x = ANY(${people}::uuid[])`;
     const seen = new Set(logged.map((r) => r.id));
     return people.filter((u) => !seen.has(u));
   }
@@ -286,7 +299,7 @@ export class MapService {
     const may = gps ? gps(Prisma.sql`v.user_id`) : Prisma.sql`TRUE`;
     const here = Prisma.sql`(${may} AND v.check_in_lat IS NOT NULL AND v.check_in_lng IS NOT NULL)`;
     return Prisma.sql`
-      WITH done AS (
+      WITH done AS MATERIALIZED (
         SELECT wd.version, s ->> 'code' AS code, s -> 'labels' AS labels
           FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE')
@@ -326,6 +339,8 @@ export class MapService {
       { total: number; without: number; nopos: PointRow[] | null; list: PointRow[] | null; cells: Cluster[] | null }[]
     >`
       WITH r AS MATERIALIZED (${rows}),
+      -- review of a9228f67: the extent is a step of its own, never calculated again for each point of r
+      e AS MATERIALIZED (${extent}),
       n AS (SELECT count(*) FILTER (WHERE ${inBox})::int AS total, count(*) FILTER (WHERE NOT (${placed}))::int AS without FROM r)
       SELECT n.total, n.without,
              (SELECT json_agg(w ORDER BY w.title, w.id) FROM (SELECT * FROM r WHERE NOT (${placed}) ORDER BY r.title, r.id
@@ -337,7 +352,7 @@ export class MapService {
                   THEN (SELECT json_agg(g ORDER BY g.count DESC) FROM (
                           SELECT avg(r.lat)::float8 AS lat, avg(r.lng)::float8 AS lng, count(*)::int AS count,
                                  array_agg(DISTINCT r.user_id) FILTER (WHERE r.at = 'CHECK_IN' AND r.user_id IS NOT NULL) AS people
-                            FROM r, (${extent}) e WHERE ${inBox}
+                            FROM r CROSS JOIN e WHERE ${inBox}
                            GROUP BY ${cell('lat', 'min_lat', 'max_lat')}, ${cell('lng', 'min_lng', 'max_lng')}
                            ORDER BY count DESC) g)
              END AS cells
@@ -502,20 +517,26 @@ export class MapService {
           FROM k JOIN beat_customers bc ON bc.beat_id = k.id
           JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${stopsOpen ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
                AND ${this.scope.customerSql(customers, 'c')} AND c.lat IS NOT NULL AND c.lng IS NOT NULL),
-      d AS (SELECT k.id, k.name,
-                   EXISTS (SELECT 1 FROM s WHERE s.beat_id = k.id AND ${inBox}) AS drawn,
-                   EXISTS (SELECT 1 FROM s WHERE s.beat_id = k.id) AS placed
-              FROM k)
-      SELECT (SELECT count(*) FROM d WHERE d.drawn)::int AS total,
-             (SELECT count(*) FROM d WHERE NOT d.placed)::int AS without,
-             (SELECT json_agg(w ORDER BY w.title, w.id) FROM (SELECT d.id::text AS id, d.name AS title FROM d WHERE NOT d.placed
-                                        ORDER BY d.name, d.id LIMIT ${MAP_WITHOUT_POSITION_ITEMS}) w) AS nopos,
-             (SELECT json_agg(p ORDER BY p.title, p.id) FROM (
-                SELECT d.id::text AS id, d.name AS title,
-                       (SELECT json_agg(json_build_object('id', t.stop, 'lat', t.lat, 'lng', t.lng, 'title', COALESCE(t.name, '')) ORDER BY t.sequence)
-                          FROM (SELECT * FROM s WHERE s.beat_id = d.id ORDER BY s.sequence LIMIT ${MAP_BEAT_MAX_STOPS}) t) AS stops,
-                       (SELECT count(*) FROM s WHERE s.beat_id = d.id) > ${MAP_BEAT_MAX_STOPS} AS cut
-                  FROM d WHERE d.drawn ORDER BY d.name, d.id LIMIT ${MAP_MAX_POINTS}) p) AS paths`;
+      -- review M3: the stops are grouped once by beat, never searched again for every beat
+      g AS MATERIALIZED (
+        SELECT k.id, k.name, COALESCE(bool_or(s.beat_id IS NOT NULL AND ${inBox}), FALSE) AS drawn, count(s.beat_id)::int AS stops
+          FROM k LEFT JOIN s ON s.beat_id = k.id GROUP BY k.id, k.name),
+      pick AS MATERIALIZED (SELECT g.id, g.name, g.stops FROM g WHERE g.drawn ORDER BY g.name, g.id LIMIT ${MAP_MAX_POINTS}),
+      st AS (
+        SELECT s.beat_id, s.sequence, s.stop, s.lat, s.lng, s.name,
+               row_number() OVER (PARTITION BY s.beat_id ORDER BY s.sequence, s.stop) AS n
+          FROM s JOIN pick ON pick.id = s.beat_id),
+      agg AS (
+        SELECT st.beat_id, json_agg(json_build_object('id', st.stop, 'lat', st.lat, 'lng', st.lng, 'title', COALESCE(st.name, ''))
+                                    ORDER BY st.n) AS stops
+          FROM st WHERE st.n <= ${MAP_BEAT_MAX_STOPS} GROUP BY st.beat_id)
+      SELECT (SELECT count(*) FROM g WHERE g.drawn)::int AS total,
+             (SELECT count(*) FROM g WHERE g.stops = 0)::int AS without,
+             (SELECT json_agg(w ORDER BY w.title, w.id) FROM (SELECT g.id::text AS id, g.name AS title FROM g WHERE g.stops = 0
+                                        ORDER BY g.name, g.id LIMIT ${MAP_WITHOUT_POSITION_ITEMS}) w) AS nopos,
+             (SELECT json_agg(json_build_object('id', p.id::text, 'title', p.name, 'stops', a.stops,
+                                                'cut', p.stops > ${MAP_BEAT_MAX_STOPS}) ORDER BY p.name, p.id)
+                FROM pick p LEFT JOIN agg a ON a.beat_id = p.id) AS paths`;
     const paths = a?.paths ?? [];
     const total = a?.total ?? 0;
     return {

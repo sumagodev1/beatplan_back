@@ -82,6 +82,8 @@ export class CalendarDaysOff {
     // review B9 #2 (P11-C63): a person counts only on the days they stand in the node, by the structure of that day
     const [m] = await tx.$queryRaw<{ mixed: boolean }[]>`
       WITH d AS (SELECT gs::date AS day FROM generate_series(${from}::date, ${to}::date, interval '1 day') gs),
+      -- the default calendar once per day, not again for every person of the day (review of a9228f67)
+      dc AS MATERIALIZED (SELECT d.day, ${defaultCalendarSql(Prisma.sql`d.day`)}::text AS id FROM d),
       inn AS (
         SELECT DISTINCT a.user_id, d.day FROM d
           JOIN node_user_assignments a ON a.tree_key = ${node.treeKey} AND a.is_primary
@@ -95,7 +97,8 @@ export class CalendarDaysOff {
                                 WHERE ec.user_id = inn.user_id AND ec.effective_from <= inn.day
                                   AND (ec.effective_to IS NULL OR ec.effective_to >= inn.day)
                                 ORDER BY ec.effective_from DESC LIMIT 1) own ON TRUE
-                WHERE own.id IS DISTINCT FROM ${defaultCalendarSql(Prisma.sql`inn.day`)}::text)
+                 JOIN dc ON dc.day = inn.day
+                WHERE own.id IS DISTINCT FROM dc.id)
           OR EXISTS (
                SELECT 1 FROM inn
                  JOIN holidays hd ON hd.deleted_at IS NULL AND hd.territory_node_id IS NOT NULL AND hd.date = inn.day

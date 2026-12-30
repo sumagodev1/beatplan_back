@@ -85,10 +85,12 @@ export const plainCount = (v: string): string => {
 };
 
 /**
- * A time that falls on a day from `from` to `to` in the organization's time zone, written as a range on the time itself
- * so the index (tenant_id, due_at) is used (review of the speed, point 3).
+ * A time that falls on a day from `from` to `to` in the organization's time zone. A range on the time itself so the index
+ * (tenant_id, due_at) is used (review of the speed, point 3), widened by some hours because a local midnight can come
+ * twice or not at all (clock back over midnight: Atlantic/Azores, America/Havana); the day condition decides.
  */
 export function dueWithinSql(at: Prisma.Sql, from: IsoDay, to: IsoDay, timezone: string): Prisma.Sql {
-  return Prisma.sql`${at} >= (${from}::date::timestamp AT TIME ZONE ${timezone})
-    AND ${at} < ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})`;
+  return Prisma.sql`${at} >= (${from}::date::timestamp AT TIME ZONE ${timezone}) - interval '6 hours'
+    AND ${at} < ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone}) + interval '6 hours'
+    AND (${at} AT TIME ZONE ${timezone})::date BETWEEN ${from}::date AND ${to}::date`;
 }
