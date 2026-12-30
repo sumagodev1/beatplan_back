@@ -323,6 +323,140 @@ describeDb('Phase 11 — one area without statistics', () => {
     expect([byPerson['a node without any row'], byPerson['a viewer without a place']]).toEqual([0, 0]);
   }, 120_000);
 
+  it('people of a tree younger than the period, with nodes and places that change, are known by their span of days', async () => {
+    const [today, from] = [addDays(period.to, 1), period.from];
+    const day = (n: number) => addDays(from, n);
+    const {
+      id: _id,
+      metadata: _metadata,
+      labels: _labels,
+      boundary: _boundary,
+      ...copy
+    } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: area } });
+    const young = (await h.owner.hierarchyNode.create({ data: { ...copy, code: 'AR-YOUNG' } })).id;
+    const history = (node: string, begin: IsoDay, end: IsoDay | null = null) =>
+      sql(`
+      INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from, valid_to)
+      VALUES ('${tenantId}', 'ORG_REPORTING', '${young}', '${node}', 1, '${begin}', ${end ? `'${end}'` : 'NULL'})`);
+    const guests: string[] = [];
+    const elsewhere = (
+      await h.owner.hierarchyNode.findFirstOrThrow({
+        where: { tenantId, code: { startsWith: 'ARAREA-' }, id: { not: area } },
+      })
+    ).id;
+    /** A person with these places, each on places[at] or, for -1, outside this tree */
+    const guest = async (...stays: [at: number, begin: IsoDay, end: IsoDay | null][]) => {
+      const mobile = `51${String(guests.length).padStart(8, '0')}`;
+      const u = await h.owner.user.create({
+        data: { tenantId, employeeCode: `GU-${guests.length}`, name: 'Guest', mobile },
+      });
+      guests.push(u.id);
+      for (const [at, begin, end] of stays)
+        await h.owner.nodeUserAssignment.create({
+          data: {
+            ...{
+              tenantId,
+              treeKey: 'ORG_REPORTING',
+              nodeId: at < 0 ? elsewhere : places[at]!,
+              userId: u.id,
+              isPrimary: true,
+            },
+            ...{ effectiveFrom: new Date(begin), effectiveTo: end ? new Date(end) : null },
+          },
+        });
+      return u.id;
+    };
+    try {
+      for (const [i, node] of places.entries())
+        if (i === 0) {
+          // told in two pieces without a break, and one that ended on the day it began
+          for (const [begin, end] of [
+            [day(3), day(10)],
+            [day(10), null],
+            [day(20), day(20)],
+          ] as const)
+            await history(node, begin, end);
+        } else if (i === 1) {
+          // not below it for some days in between
+          await history(node, day(-20), day(5));
+          await history(node, day(9));
+        } else if (i === 2) await history(node, day(-20), day(-3));
+        else if (i < 20) await history(node, day(i));
+        else await history(node, day(3));
+      const [whole, begins, ends, moved, inverted, broken, past, twice, before, after] = [
+        await guest([20, day(-100), null]),
+        await guest([20, day(8), null]),
+        await guest([20, day(-100), day(12)]),
+        await guest([20, day(-100), day(12)], [5, day(13), null]),
+        await guest([20, day(-100), null], [5, day(9), day(8)]),
+        await guest([1, day(-100), null]),
+        await guest([2, day(-100), null]),
+        // left and came back; there only before the period; only after it
+        await guest([20, day(-100), day(7)], [-1, day(8), day(14)], [20, day(15), null]),
+        await guest([1, day(-100), day(-2)], [-1, day(-1), null]),
+        await guest([-1, day(-100), period.to], [20, today, null]),
+      ];
+      const reader = h.app.get(FigureReader);
+      const scope: Scoped = {
+        subject: { kind: 'NODE', treeKey: 'ORG_REPORTING', id: young },
+        filters: {},
+        limit: null,
+      };
+      await h.app.get(PrismaService).withTenant(
+        tenantId,
+        async (tx) => {
+          const read = async (s: Scoped) => {
+            const inside = reader.within(s, today, {
+              ...{ user: Prisma.sql`f.user_id`, day: Prisma.sql`f.day`, lookedUp: [REPORTING_TREE] },
+              ...{ org: placeOn('f', REPORTING_TREE), territory: placeOn('f', TERRITORY_TREE) },
+            });
+            // also days before and after the ones that were read
+            return tx.$queryRaw<{ id: string; days: string }[]>`
+              SELECT f.user_id::text AS id, string_agg((f.day - ${from}::date)::text, ',' ORDER BY f.day) AS days
+                FROM (SELECT u.user_id, ${day(-4)}::date + g AS day FROM generate_series(0, ${DAYS + 5}) g
+                       CROSS JOIN (SELECT DISTINCT a.user_id FROM node_user_assignments a) u) f
+               WHERE ${inside} GROUP BY 1 ORDER BY 1`;
+          };
+          const known = await reader.withAreas(tx, scope, from, period.to, today, { people: true });
+          const want = await read(scope);
+          expect(await read(known)).toEqual(want);
+          expect(want.length).toBeGreaterThan(PEOPLE / 2);
+          const of = (id: string) =>
+            want
+              .find((x) => x.id === id)
+              ?.days.split(',')
+              .map(Number) ?? [];
+          expect([of(whole)[0], of(begins)[0], of(ends).at(-1), of(moved)[0], of(moved).at(-1)]).toEqual([
+            3, 8, 12, 3, 31,
+          ]);
+          expect(of(inverted)).toEqual(of(whole));
+          expect(of(broken)).toEqual(expect.arrayContaining([-4, 4, 9]));
+          expect(of(broken)).not.toContain(6);
+          expect(of(past)).toEqual([-4]);
+          expect(of(twice)).toEqual([3, 4, 5, 6, 7, ...Array.from({ length: 17 }, (_, i) => 15 + i)]);
+          expect(of(before)).toEqual([-4, -3, -2]);
+          expect(of(after)).toEqual([30, 31]);
+          const { spans, byDay } = [...known.areas!.values()][0]!.people!;
+          // the twelve most frequent spans; most people have the same one
+          expect(spans).toHaveLength(12);
+          expect(spans[0]).toMatchObject({ from: day(3), to: period.to });
+          expect(spans[0]!.users).toEqual(expect.arrayContaining([whole, inverted]));
+          expect(spans[0]!.users.length).toBeGreaterThan(want.length / 2);
+          expect(byDay).toEqual(expect.arrayContaining([moved, broken, twice]));
+          expect(byDay.length).toBeLessThan(want.length / 4);
+          for (const id of [past, before, after])
+            expect([...byDay, ...spans.flatMap((x) => x.users)]).not.toContain(id);
+        },
+        { isolationLevel: 'RepeatableRead', timeoutMs: 60_000 },
+      );
+    } finally {
+      await h.owner.nodeUserAssignment.deleteMany({ where: { userId: { in: guests } } });
+      await h.owner.user.deleteMany({ where: { id: { in: guests } } });
+      await sql(`DELETE FROM hierarchy_closure_history WHERE ancestor_id = '${young}'::uuid`);
+      await h.owner.hierarchyNode.delete({ where: { id: young } });
+    }
+  }, 120_000);
+
   /**
    * One request may read the whole tree, and all days of everybody, for each of its statements; but not the area for each
    * fact or person, nor the records or the places of everybody for each row.

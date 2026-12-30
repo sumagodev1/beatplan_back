@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
-import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
+import { createPrismaClient, PrismaService, withTenantTx } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -211,6 +211,20 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       .set(s.headers)
       .send({ pageSize: 100, ...body });
   const slow: string[] = [];
+  /** Rows of the tree's history and of the people's places that were read so far, every repetition counted */
+  const looked = async (): Promise<number> => {
+    // a connection hands in its counts with the first transaction that ends a second after the last time
+    await new Promise((done) => setTimeout(done, 1_100));
+    const { tenantId } = await h.owner.hierarchyNode.findFirstOrThrow({ where: { parentId: null } });
+    const prisma = h.app.get(PrismaService);
+    await Promise.all(
+      Array.from({ length: 20 }, () => prisma.withTenant(tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
+    );
+    const [r] = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT sum(t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
+        FROM pg_stat_user_tables t WHERE t.relname IN ('hierarchy_closure_history', 'node_user_assignments')`;
+    return r!.n;
+  };
   const measure = async (name: string, limit: number, runs: number, ask: () => ReturnType<typeof run>) => {
     const ms: number[] = [];
     let page: Page | null = null;
@@ -280,7 +294,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   );
 
   it.skipIf(STAGE === 'build')(
-    'a month of a large area: a tenth, a fifth and three fifths of the people, and everybody below the top node',
+    'a month of a large area, of everybody, and of a tree that began or was arranged anew within the month',
     async () => {
       slow.length = 0;
       const top = await h.owner.hierarchyNode.findFirstOrThrow({
@@ -290,25 +304,49 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       const nodes = [{ id: top.id, name: 'everybody' }];
       const made: string[] = [];
       try {
-        for (const areas of [60, 20, 10]) {
-          const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code: `PBIG-${areas}` } });
+        // `spans`: on which days they stand below it. A new tree began on the third day; one that was arranged anew has
+        // two entries per node, before and after that day
+        const long = addDays(month.from, -500);
+        const [begun, turned] = [addDays(month.from, 2), addDays(month.from, 11)];
+        for (const [name, areas, spans] of [
+          [
+            'a tree arranged anew',
+            100,
+            [
+              [long, turned],
+              [turned, null],
+            ],
+          ],
+          ['a new tree', 100, [[begun, null]]],
+          ['60 areas', 60, [[long, null]]],
+          ['20 areas', 20, [[long, null]]],
+          ['10 areas', 10, [[long, null]]],
+        ] as [string, number, [IsoDay, IsoDay | null][]][]) {
+          const code = `PBIG-${made.length}`;
+          const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code } });
           made.push(n.id);
-          nodes.unshift({ id: n.id, name: `${areas} areas` });
+          nodes.unshift({ id: n.id, name });
           // as if the node stood above these areas; nothing else of the tree changes
-          await h.owner.$executeRaw`
-            INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
-            SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1, current_date - 500
-              FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
-             WHERE split_part(a.code, '-', 2)::int <= ${areas}
-             UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, current_date - 500
-              FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
+          for (const [i, [since, until]] of spans.entries())
+            await h.owner.$executeRaw`
+              INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from, valid_to)
+              SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1 + ${i}::int, ${since}::date, ${until}::date
+                FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
+               WHERE split_part(a.code, '-', 2)::int <= ${areas}
+               UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, ${since}::date, ${until}::date
+                FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
         }
         for (const [code] of REPORTS)
           for (const { id, name } of nodes) {
             const page = await measure(`${code} month of ${name}`, LARGE_MS, LONG_RUNS, () =>
               run(admin, code, { filters: { period: month, nodeId: id } }),
             );
-            log(`${code} month of ${name}: ${page?.pagination.total} rows`);
+            // a fact on a node that is younger than the period is still looked up; the place of each person and day is not
+            const before = await looked();
+            await run(admin, code, { filters: { period: month, nodeId: id } });
+            const n = (await looked()) - before;
+            log(`${code} month of ${name}: ${page?.pagination.total} rows, ${n} rows of tree and places read`);
+            if (n > N * 30 * 6) slow.push(`${code} month of ${name}: ${n} rows of tree and places read`);
           }
       } finally {
         await h.owner

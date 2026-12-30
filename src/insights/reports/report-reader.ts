@@ -429,7 +429,9 @@ export class ReportReader {
     limit: Scoped['limit'] = null,
   ) {
     const s: Scoped = { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas };
-    return (await this.figures.withAreas(tx, s, run.days.from, run.days.to, today, { people: true })).areas;
+    const read = () => this.figures.withAreas(tx, s, run.days.from, run.days.to, today, { people: true });
+    // joins people and nodes, both of a size that PostgreSQL may not know
+    return (await this.hashed(tx, true, read)).areas;
   }
 
   /**
