@@ -275,6 +275,27 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       }
   });
 
+  it('P11-B9-10 the calendar names its subject: the same caller is offered exactly themselves there, KPI still nothing', async () => {
+    const me = (await h.owner.user.findFirstOrThrow({ where: { name: 'Viewer own' } })).id;
+    const calendar = async (kind: Kind, q: Record<string, string> = {}) => {
+      const r = await h
+        .http()
+        .get('/api/v1/insights/filter-options')
+        .query({ for: 'CALENDAR', kind, pageSize: '50', ...q })
+        .set(s.own!.headers);
+      expect(r.status, `${kind} ${JSON.stringify(r.body)}`).toBe(200);
+      return (r.body.data as Options).items.map((i) => i.id);
+    };
+    expect(await calendar('EMPLOYEE')).toEqual([me]);
+    expect(await calendar('EMPLOYEE', { q: 'Viewer own' })).toEqual([me]);
+    expect(await calendar('EMPLOYEE', { q: 'Tina' })).toEqual([]);
+    expect(await calendar('EMPLOYEE', { ids: `${me},${o.p.Tina}` })).toEqual([me]);
+    expect(await calendar('NODE')).toEqual([]);
+    expect(await calendar('TERRITORY_NODE')).toEqual([]);
+    for (const kind of Object.keys(KINDS) as Kind[])
+      expect(await options('own', kind, { ids: me }), kind).toMatchObject({ available: false, items: [] });
+  });
+
   it('a path never names a node above the scope; a person only a node the caller may see', async () => {
     const path = (r: Options, name: string) => r.items.find((i) => i.name === name)?.path;
     const mine = await options('manager', 'NODE');

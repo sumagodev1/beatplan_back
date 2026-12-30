@@ -123,7 +123,10 @@ describeDb('Phase 11 B9 — review (P11-C63, S1, S2, L1, L2)', () => {
     const done = await h.owner.visit.findFirstOrThrow({
       where: { tenantId: t, status: { not: 'PLANNED' }, deletedAt: null },
     });
-    const cust = await h.owner.customer.findFirstOrThrow({ where: { tenantId: t, lat: { not: null } } });
+    const cust = await h.owner.customer.findFirstOrThrow({
+      where: { tenantId: t, deletedAt: null, lat: { not: null } },
+      orderBy: { name: 'asc' },
+    });
     for (const [k, d] of [
       ['before', '2027-01-05'],
       ['after', '2027-01-08'],
@@ -257,7 +260,11 @@ describeDb('Phase 11 B9 — review (P11-C63, S1, S2, L1, L2)', () => {
       data: { tenantId: t, teamId: team.id, userId: o.f.users.A, effectiveFrom: D('2027-01-08') },
     });
     const beat = await h.owner.beat.create({ data: { tenantId: t, code: 'TB1', name: 'Team beat' } });
-    const cust = await h.owner.customer.findFirstOrThrow({ where: { tenantId: t, lat: { not: null } } });
+    // a customer that exists (the fixture keeps deleted ones of the demo seed)
+    const cust = await h.owner.customer.findFirstOrThrow({
+      where: { tenantId: t, deletedAt: null, lat: { not: null }, lng: { not: null } },
+      orderBy: { name: 'asc' },
+    });
     await h.owner.beatCustomer.create({ data: { tenantId: t, beatId: beat.id, customerId: cust.id, sequence: 1 } });
     await h.owner.beatAssignment.create({
       data: { tenantId: t, beatId: beat.id, kind: 'TEAM', teamId: team.id, effectiveFrom: D('2026-12-01') },
@@ -290,6 +297,22 @@ describeDb('Phase 11 B9 — review (P11-C63, S1, S2, L1, L2)', () => {
     expect(g.shapes).toHaveLength(2000);
     const fine = (await map('admin', { layers: 'geofences', bbox: '73,19,75,21' })).layers[0]!;
     expect(fine.truncated).toBeUndefined();
+    // a beat with more stops than are drawn: the first ones in order, and truncated on the layer
+    const many = await h.owner.beat.create({ data: { tenantId: o.tenantId, code: 'MANY', name: 'Many stops' } });
+    const stops = Array.from({ length: 201 }, (_, k) => ({
+      id: randomUUID(),
+      tenantId: o.tenantId,
+      name: `Stop ${String(k).padStart(3, '0')}`,
+      lat: 11.5,
+      lng: 61.5,
+    }));
+    await h.owner.customer.createMany({ data: stops });
+    await h.owner.beatCustomer.createMany({
+      data: stops.map((c, k) => ({ tenantId: o.tenantId, beatId: many.id, customerId: c.id, sequence: k + 1 })),
+    });
+    const drawn = (await map('admin', { layers: 'beats', bbox: '61,11,62,12' })).layers[0]!;
+    expect(drawn).toMatchObject({ total: 1, truncated: true });
+    expect(drawn.paths![0]!.stops.map((x) => (x as { id: string }).id)).toEqual(stops.slice(0, 200).map((c) => c.id));
     const b = (await map('nocust', { layers: 'beats' })).layers[0]!;
     expect(b.stopsHidden).toBe(true);
     expect((await map('admin', { layers: 'beats' })).layers[0]!.stopsHidden).toBeUndefined();
@@ -367,13 +390,35 @@ describeDb('Phase 11 B9 — review (P11-C63, S1, S2, L1, L2)', () => {
     expect(wrong).toEqual([]);
   }, 300_000);
 
+  it('P11-B9-10 a caller who sees only themselves is offered exactly themselves on the calendar and the map', async () => {
+    const items = async (surface: string, kind: string, q: Record<string, string> = {}) => {
+      const r = await get('own', 'filter-options', { for: surface, kind, pageSize: '50', ...q });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return ((r.body.data?.items ?? []) as { id: string }[]).map((x) => x.id);
+    };
+    const someoneElse = o.f.users.A;
+    const { name: other } = await h.owner.user.findUniqueOrThrow({ where: { id: someoneElse } });
+    for (const surface of ['MAP', 'CALENDAR']) {
+      expect(await items(surface, 'EMPLOYEE'), surface).toEqual([uid.own]);
+      expect(await items(surface, 'EMPLOYEE', { q: 'own' }), surface).toEqual([uid.own]);
+      expect(await items(surface, 'EMPLOYEE', { q: other }), surface).toEqual([]);
+      expect(await items(surface, 'EMPLOYEE', { ids: `${uid.own},${someoneElse}` }), surface).toEqual([uid.own]);
+      for (const kind of ['NODE', 'TERRITORY_NODE'])
+        expect(await items(surface, kind), `${surface} ${kind}`).toEqual([]);
+    }
+    // and the screens take it: the calendar and the map of oneself
+    expect((await get('own', 'map', { date: DAY, userId: uid.own! })).status).toBe(200);
+    expect((await get('own', 'calendar', { from: DAY, to: DAY, userId: uid.own! })).status).toBe(200);
+  });
+
   it('nothing outside the scope in any layer, box or narrowing', async () => {
     const t = o.tenantId;
     const secret = await h.owner.customer.create({
       data: { id: randomUUID(), tenantId: t, name: 'SECRET shop', lat: 20, lng: 73.8, assignedUserId: away },
     });
     const open = await h.owner.customer.findFirstOrThrow({
-      where: { tenantId: t, assignedUserId: o.f.users.A, lat: { not: null } },
+      where: { tenantId: t, assignedUserId: o.f.users.A, deletedAt: null, lat: { not: null } },
+      orderBy: { name: 'asc' },
     });
     const beat = async (code: string, userId: string) => {
       const b = await h.owner.beat.create({ data: { tenantId: t, code, name: `${code} beat` } });

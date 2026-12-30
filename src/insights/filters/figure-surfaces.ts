@@ -25,6 +25,11 @@ export type SurfaceContext = {
 export type FigureSurface = {
   kinds: readonly FilterKind[];
   sets: (c: SurfaceContext, key: string | undefined) => Promise<string[][]>;
+  /**
+   * The choice names the screen's subject (a calendar or map of this person or node), not a filter of figures: it is
+   * offered wherever the scope opens it, also when the caller's figures could not be filtered (P11-B9-10).
+   */
+  subject?: true;
 };
 /** The kinds that figures can be filtered by; a customer is no filter of a KPI. */
 const FIGURE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE'];
@@ -85,6 +90,6 @@ const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'
 /** B5 adds DASHBOARD, B6a REPORT, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: FIGURE_KINDS, sets: kpiSets },
-  CALENDAR: { kinds: PLACE_KINDS, sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
-  MAP: { kinds: PLACE_KINDS, sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])) },
+  CALENDAR: { kinds: PLACE_KINDS, sets: layerSets(CALENDAR_LAYERS.map(layerAccess)), subject: true },
+  MAP: { kinds: PLACE_KINDS, sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])), subject: true },
 };
