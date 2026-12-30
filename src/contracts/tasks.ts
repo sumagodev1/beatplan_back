@@ -179,6 +179,8 @@ export const TaskReassignRequest = z
 
 export const TaskCommentRequest = z
   .object({
+    /** P11-C82: the person this belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     body: z.string().trim().min(1).max(2000),
     /** P11-K38: the client's id of this comment; sent again after any time it is not posted twice */
     clientId: z.uuid().optional(),

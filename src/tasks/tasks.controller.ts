@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import {
   MobileTasksQuery,
@@ -107,7 +108,8 @@ export class TasksController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent({ repeatable: hasClientId })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: hasClientId, volatile: ['forUserId'] })
   @RequireAnyPermission(...ANY)
   @ApiOperation({ summary: 'Comment on a task' })
   @ApiZodBody('TaskCommentRequest')
@@ -190,7 +192,8 @@ export class MobileTasksController {
 
   @Post(':id/comments')
   @HttpCode(200)
-  @Idempotent({ repeatable: hasClientId })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: hasClientId, volatile: ['forUserId'] })
   @ApiOperation({
     summary:
       'Comment on a task I see. A repetition (same clientId) changes nothing and answers 200; SavedComment when the ' +

@@ -7,6 +7,7 @@ import { ApiZodBody } from '../openapi/api-docs.js';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { ApiEnvelope } from '../openapi/api-docs.js';
 import { BootstrapService, LocationDisclosureService } from './bootstrap.service.js';
 
@@ -35,7 +36,8 @@ export class BootstrapController {
 
   @Post('me/location-disclosure')
   @HttpCode(200)
-  @Idempotent({ repeatable: true })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['forUserId'] })
   @ApiOperation({
     summary:
       'Accept the background-location disclosure (prominent disclosure shown by the app). Until accepted, field sync ' +

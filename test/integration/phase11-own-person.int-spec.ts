@@ -9,6 +9,7 @@ import {
   seedTestTenant,
   type Session,
   syncOp,
+  webLogin,
 } from '../support/harness.js';
 
 /**
@@ -19,6 +20,9 @@ describeDb('Phase 11 — work from a phone names its person', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
   let me: Session;
+  let agreed: { disclosureVersion: string; policyHash: string };
+  let routeText: string;
+  const taskId = randomUUID();
 
   beforeAll(async () => {
     h = await createHarness();
@@ -33,7 +37,22 @@ describeDb('Phase 11 — work from a phone names its person', () => {
     });
     const { consent } = (await h.http().get('/api/v1/mobile/tracking/config').set(me.headers).expect(200)).body.data;
     const { disclosureVersion, policyHash } = consent as { disclosureVersion: string; policyHash: string };
-    await send('/mobile/tracking/consent', { disclosureVersion, policyHash }).expect(200);
+    agreed = { disclosureVersion, policyHash };
+    await send('/mobile/tracking/consent', agreed).expect(200);
+    const sharing = await h.http().get('/api/v1/mobile/tracking/route-sharing').set(me.headers).expect(200);
+    routeText = sharing.body.data.textVersion as string;
+    await h.owner.task.create({
+      data: {
+        id: taskId,
+        tenantId: A.tenantId,
+        batchId: randomUUID(),
+        title: 'Front shelf',
+        categoryCode: 'GENERAL',
+        dueAt: new Date(Date.now() + 86_400_000),
+        assigneeUserId: A.userId,
+        status: 'OPEN',
+      },
+    });
   });
   afterAll(async () => {
     vi.restoreAllMocks();
@@ -43,7 +62,7 @@ describeDb('Phase 11 — work from a phone names its person', () => {
   const send = (path: string, body: object, key: string = randomUUID()) =>
     h
       .http()
-      .post(`/api/v1${path}`)
+      [path.endsWith('/confirm') ? 'patch' : 'post'](`/api/v1${path}`)
       .set({ ...me.headers, 'Idempotency-Key': key })
       .send(body);
 
@@ -51,7 +70,17 @@ describeDb('Phase 11 — work from a phone names its person', () => {
   const batchId = randomUUID();
   const fileId = randomUUID();
   const operation = syncOp({ entity: 'customer', op: 'CREATE', payload: { name: 'Named person' } });
-  const requests: [string, string, () => object, () => Promise<number>][] = [
+  const consents = () => h.owner.locationDisclosureAcceptance.count({ where: { tenantId: A.tenantId } });
+  /** The person has not agreed yet */
+  const notAgreed = async () => {
+    await h.owner.locationDisclosureAcceptance.deleteMany({ where: { tenantId: A.tenantId } });
+    await h.owner.user.update({
+      where: { id: A.userId },
+      data: { locationDisclosureAcceptedAt: null, locationDisclosureVersion: null },
+    });
+  };
+  /** What a phone keeps and sends later: name, route, body, records it made, state before */
+  const requests: [string, string, () => object, () => Promise<number>, (() => Promise<void>)?][] = [
     [
       'position batch',
       '/mobile/tracking/batches',
@@ -77,6 +106,38 @@ describeDb('Phase 11 — work from a phone names its person', () => {
       () => ({ fileId, purpose: 'VISIT_PHOTO', mime: 'image/jpeg', sizeBytes: photo.length, sha256: sha256(photo) }),
       () => h.owner.fileMetadata.count({ where: { id: fileId } }),
     ],
+    [
+      'tracking consent',
+      '/mobile/tracking/consent',
+      () => ({ ...agreed, deviceAcceptedAt: new Date().toISOString() }),
+      consents,
+      notAgreed,
+    ],
+    [
+      'location disclosure',
+      '/mobile/me/location-disclosure',
+      () => ({ accepted: true, textVersion: agreed.disclosureVersion }),
+      consents,
+      notAgreed,
+    ],
+    [
+      'answer about route sharing',
+      '/mobile/tracking/route-sharing',
+      () => ({ accepted: false, textVersion: routeText, answeredAt: new Date().toISOString() }),
+      () => h.owner.routeSharingConsent.count({ where: { tenantId: A.tenantId } }),
+    ],
+    [
+      'profile confirmation',
+      '/mobile/profile/confirm',
+      () => ({ name: 'Named Person', clientId: randomUUID() }),
+      () => h.owner.user.count({ where: { tenantId: A.tenantId, name: 'Named Person' } }),
+    ],
+    [
+      'task comment',
+      `/mobile/tasks/${taskId}/comments`,
+      () => ({ body: 'Shelf is done', clientId: randomUUID() }),
+      () => h.owner.taskHistory.count({ where: { taskId, kind: 'COMMENT', actorUserId: A.userId } }),
+    ],
   ];
 
   it('the server says that it knows the field: the phone sends it only then', async () => {
@@ -86,7 +147,8 @@ describeDb('Phase 11 — work from a phone names its person', () => {
 
   it.each(requests)(
     '%s: refused for somebody else, nothing stored, no id used up; then stored for its person',
-    async (_name, path, make, stored) => {
+    async (_name, path, make, stored, before) => {
+      await before?.();
       const warn = vi.spyOn(logger, 'warn');
       const key = randomUUID();
       const body = make();
@@ -118,5 +180,17 @@ describeDb('Phase 11 — work from a phone names its person', () => {
       expect(r.status).toBe(400);
       expect(r.body.error.code).toBe('VALIDATION_FAILED');
     }
+  });
+
+  it('a comment from the web that names a person is compared as well: the field is never taken and ignored', async () => {
+    const web = await webLogin(h, A.code, A.adminEmail);
+    const r = await h
+      .http()
+      .post(`/api/v1/admin/tasks/${taskId}/comments`)
+      .set({ ...web.headers, 'Idempotency-Key': randomUUID() })
+      .send({ body: 'From the office', forUserId: A.userId });
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe('PERSON_MISMATCH');
+    expect(await h.owner.taskHistory.count({ where: { taskId, comment: 'From the office' } })).toBe(0);
   });
 });
