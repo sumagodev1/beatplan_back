@@ -109,8 +109,6 @@ import { ReportsService } from './reports/reports.service.js';
     CalendarDaysOff,
     CalendarService,
     MapService,
-    FactsBackfill,
-    FactsRetention,
     GapsFill,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],

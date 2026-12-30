@@ -513,7 +513,8 @@ describeDb('Phase 9 module 6 — visit execution (§6 / §11.6)', () => {
     expect((await get(`/admin/visits?date=${A.today}&flag=OUT_OF_RADIUS`, mgr).expect(200)).body.data).toHaveLength(1);
     await get(`/admin/visits?from=${A.today}&to=${addDays(A.today, 40)}`, mgr).expect(400);
     const sum = (await get(`/admin/visits/summary?date=${A.today}`, mgr).expect(200)).body.data;
-    expect(sum).toMatchObject({ completed: 1, unplanned: 1, productive: 1, outOfRadius: 1 });
+    // the unplanned visit was rejected: a count of its own, in no other (P11-C78)
+    expect(sum).toMatchObject({ completed: 1, unplanned: 0, rejected: 1, productive: 1, outOfRadius: 1 });
     expect(sum.byUser[0]).toMatchObject({ userId: A.userId, completed: 1 });
     const d = (await get(`/admin/visits/${v0}`, mgr).expect(200)).body.data;
     expect(d.customer).toMatchObject({ id: A.customerIds[0] });

@@ -1,9 +1,16 @@
-import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { Prisma, type PrismaClient } from '../../src/generated/prisma/client.js';
+import {
+  countEach,
+  countedItemsCte,
+  countedVisitsCte,
+  itemMeasures,
+  visitMeasures,
+} from '../../src/insights/facts/counted-sql.js';
 import { FactsReader, type FactSubject } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import { KpiEngine, type Subject } from '../../src/planning/kpi-engine.js';
+import { KpiEngine, livePlanKeys, type Subject } from '../../src/planning/kpi-engine.js';
 import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -232,6 +239,35 @@ async function engineRows(h: Harness, app: PrismaClient, tenantId: string, subje
     const r = m.get(`${s.kind}:${id}`)!;
     return ROW.map((k) => r[k] ?? 0);
   };
+}
+
+/**
+ * The rows that reports show (§4.2a: counted items and visits of a period, read without the facts) added up by person
+ * and day, and the stored facts of the same days: both without the days where all is 0.
+ */
+async function listedAndStored(app: PrismaClient, tenantId: string) {
+  const [from, to] = ['2026-12-01', '2027-01-31'];
+  const items = itemMeasures(FIX.today);
+  const names = [...Object.keys(items), ...Object.keys(visitMeasures)].sort();
+  const key = (x: { user_id: string; date: string }) => `${x.user_id}|${x.date}`;
+  type Counted = { user_id: string; date: string } & Record<string, number>;
+  return withTenantTx(app, tenantId, async (tx) => {
+    const planned = await tx.$queryRaw<Counted[]>`
+      WITH ${countedItemsCte(await livePlanKeys(tx), Prisma.sql`plan_items i`, Prisma.sql`AND i.date BETWEEN ${from}::date AND ${to}::date AND i.user_id IS NOT NULL`)}
+      SELECT user_id::text, date::text, ${countEach(items)} FROM ii GROUP BY 1, 2`;
+    const done = await tx.$queryRaw<Counted[]>`
+      WITH ${countedVisitsCte(Prisma.sql`visits v`, Prisma.sql`AND v.planned_date BETWEEN ${from}::date AND ${to}::date`)}
+      SELECT user_id::text, date::text, ${countEach(visitMeasures)} FROM vv GROUP BY 1, 2`;
+    const listed: Record<string, Record<string, number>> = {};
+    for (const x of [...planned, ...done])
+      for (const m of names) if (x[m]) listed[key(x)] = { ...listed[key(x)], [m]: x[m] };
+    const facts = await tx.$queryRaw<Counted[]>`
+      SELECT user_id::text, date::text, ${Prisma.raw(names.map((m) => `${m}::int`).join(', '))} FROM kpi_daily_facts
+       WHERE edition = 'LIVE' AND date BETWEEN ${from}::date AND ${to}::date`;
+    const stored: Record<string, Record<string, number>> = {};
+    for (const x of facts) for (const m of names) if (x[m]) stored[key(x)] = { ...stored[key(x)], [m]: x[m] };
+    return { listed, stored };
+  });
 }
 
 describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
@@ -488,6 +524,12 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     expect(await everyDay()).toEqual(DAYS);
   });
 
+  it('the counted items and visits one by one are the same figures (§4.2a)', async () => {
+    const { listed, stored } = await listedAndStored(app, f.tenantId);
+    expect(Object.keys(stored).length).toBeGreaterThan(20);
+    expect(listed).toEqual(stored);
+  });
+
   it('the figures do not depend on the chunk size: every day again in chunks of 3 person-days', async () => {
     const svc = h.app.get(FactsService);
     const keep = { ...svc.limits };
@@ -694,6 +736,12 @@ describeDb('Phase 11 B3b — KPI-FIX-P: joiner, leaver, own daily plans, joint v
     expect((await run(['marks', 'period'])).stepsFailed ?? 0).toBe(0);
     expect((await row(USER(f.users.P))).slice(0, 4)).toEqual([4, 2, 1, 1]);
     expect(await cover(USER(f.users.P))).toEqual([3, 2, 3, 0]);
+  });
+
+  it('the counted items and visits one by one are the same figures, also after the changes (§4.2a)', async () => {
+    const { listed, stored } = await listedAndStored(app, f.tenantId);
+    expect(Object.keys(stored).length).toBeGreaterThan(5);
+    expect(listed).toEqual(stored);
   });
 
   it('coverage from the visits that count is that from all visits, customer by customer', async () => {

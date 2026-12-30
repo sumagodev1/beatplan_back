@@ -71,6 +71,9 @@ type Desk = Caller & {
   page?: true;
 };
 
+/** The type of target that the figures of a card are about */
+type AboutTarget = { code: string; label: string };
+
 /** Cards of the phone that are calculated at the same time: one person must not take every connection. */
 const AT_ONCE = 3;
 const notFound = () => new AppError('NOT_FOUND', 'Not found');
@@ -308,13 +311,14 @@ export class DashboardsService {
     const ignored = new Set(given.filter((f) => !used.includes(f)));
     const own = w.config.period as Preset | null | undefined;
     const period: Period = own ? { preset: own } : input.period;
-    const { data, more } = await this.calculate(d, w, c, filters, period, input.page);
+    const { data, more, targetType } = await this.calculate(d, w, c, filters, period, input.page);
     for (const f of more) ignored.add(f);
     return {
       id: w.id,
       widget: w.widget,
       generatedAt: d.now.toISOString(),
       filterIgnored: DASHBOARD_FILTERS.filter((f) => ignored.has(f)),
+      ...(targetType === undefined ? {} : { targetType }),
       data,
     } as Data;
   }
@@ -326,6 +330,21 @@ export class DashboardsService {
     filters: CardFilters,
     period: Period,
     page: number,
+  ): Promise<{ data: unknown; more: DashboardFilter[]; targetType?: AboutTarget | null }> {
+    // what the figures about targets are about; null = the organization has no type of target
+    let about: AboutTarget | null | undefined;
+    const done = await this.dataOf(d, w, c, filters, period, page, (t) => (about = t));
+    return about === undefined ? done : { ...done, targetType: about };
+  }
+
+  private async dataOf(
+    d: Desk,
+    w: WidgetRow,
+    c: ShowContext,
+    filters: CardFilters,
+    period: Period,
+    page: number,
+    says: (type: AboutTarget | null) => void,
   ): Promise<{ data: unknown; more: DashboardFilter[] }> {
     const e = WIDGET_CATALOGUE[w.widget];
     const { auth, authz, modules, today } = d;
@@ -356,30 +375,29 @@ export class DashboardsService {
         if (!data) throw notFound();
         return only(data);
       });
-    const figures = async (): Promise<FigureCall> => ({
-      auth,
-      authz,
-      modules,
-      surfaces,
-      today,
-      period,
-      days: await this.days(d, period),
-      filters,
-      codes: codesFor(w, c),
-      storedOnly: !!d.page,
-    });
+    const figures = async (): Promise<FigureCall> => {
+      const target = (code: string) => {
+        const k = d.kpis.find((x) => x.code === code);
+        return !!k && versionOn(k.versions, today)?.formula?.kind === 'TARGET';
+      };
+      const all = codesFor(w, c);
+      const wanted = 'targetType' in w.config ? (w.config.targetType as string | null) : null;
+      const type = all.some(target) ? await this.targetType(d, wanted) : undefined;
+      if (type !== undefined) says(type);
+      // without a type of target there is nothing that these figures could be about
+      const codes = type ? all : all.filter((x) => !target(x));
+      const days = await this.days(d, period);
+      return {
+        ...{ auth, authz, modules, surfaces, today, period, days, filters },
+        codes,
+        targetType: type?.code ?? null,
+        storedOnly: !!d.page,
+      };
+    };
 
     switch (w.widget) {
       case 'kpi_row': {
-        const call = await figures();
-        const type = await this.targetType(d, configOf('kpi_row', w.config).targetType);
-        const target = (code: string) => {
-          const k = d.kpis.find((x) => x.code === code);
-          return !!k && versionOn(k.versions, today)?.formula?.kind === 'TARGET';
-        };
-        // without a type of target there is nothing that these figures could be about
-        if (!type) call.codes = call.codes.filter((x) => !target(x));
-        const { data, ignored } = await this.cards.kpiRow(call, type);
+        const { data, ignored } = await this.cards.kpiRow(await figures());
         return { data, more: ignored };
       }
       case 'my_kpis':
@@ -467,10 +485,11 @@ export class DashboardsService {
   }
 
   /** The type of target of a card: its own setting, else the first one of the organization. */
-  private targetType(d: Desk, wanted: string | null): Promise<string | null> {
+  private targetType(d: Desk, wanted: string | null): Promise<AboutTarget | null> {
     return this.prisma.withTenant(d.auth.tenantId, async (tx) => {
       const types = await masterValues(tx, 'target_type');
-      return wanted && types.has(wanted) ? wanted : ([...types.keys()][0] ?? null);
+      const type = types.get(wanted ?? '') ?? [...types.values()][0];
+      return type ? { code: type.code, label: textIn(type.labels, d.language, type.code) } : null;
     });
   }
 }
