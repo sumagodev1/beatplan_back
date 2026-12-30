@@ -264,12 +264,15 @@ export class ReportsService {
    */
   async prepare(
     tx: Tx,
-    c: FigureContext,
+    context: FigureContext,
     code: string,
     input: Omit<RunInput, 'page' | 'pageSize'>,
     purpose: Purpose,
   ): Promise<PreparedRun> {
-    const { report, open } = await this.opened(tx, c.auth, c.viewer, code, purpose);
+    const { report, open } = await this.opened(tx, context.auth, context.viewer, code, purpose);
+    // in a file every figure and every column needs the export keys too, not only the rows (P11-C84)
+    const fileKeys = purpose === 'EXPORT' ? exportKeys(report.def) : [];
+    const c = { ...context, alsoKeys: [...new Set([...context.alsoKeys, ...fileKeys])].sort() };
     const { period, includeInactive, ...rest } = input.filters;
     const issues: FieldIssue[] = [];
     // the rows behind a row: the same report with other columns
@@ -344,8 +347,10 @@ export class ReportsService {
         includeInactive: includeInactive ?? false,
         open,
         file: purpose === 'EXPORT',
-        fileKeys: purpose === 'EXPORT' ? exportKeys(report.def) : [],
-        columnOpen: new Map(gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, x.requires!, 'all')])),
+        fileKeys,
+        columnOpen: new Map(
+          gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, [...x.requires!, ...fileKeys], 'all')]),
+        ),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
         ready: await this.reader.structureReady(tx, { filters: ids }),
