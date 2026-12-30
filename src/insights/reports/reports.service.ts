@@ -93,6 +93,7 @@ export class ReportsService {
         defaultSort: def.defaultSort,
         defaultPeriod: report.defaultPeriod,
         maxDays: def.maxDays,
+        fileMaxDays: def.fileMaxDays,
         pickers: def.pickers,
         includeInactive: this.access.all(open),
         // a filter by the value of a column only for whoever may see it
@@ -196,9 +197,10 @@ export class ReportsService {
     await this.access.assertFilters(tx, c.auth, open, ids, c.today);
 
     const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
-    if (daysIn(days) > report.def.maxDays)
+    const { maxDays, fileMaxDays } = report.def;
+    if (daysIn(days) > maxDays)
       throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: report.def.maxDays } },
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays, fileMaxDays } },
       ]);
     const closed = await this.figures.closedWeek(tx, days);
     const def = withKpis(report.def, ds, c, days, closed);

@@ -75,6 +75,8 @@ export type ReportDef = {
   chart: ChartDef | null;
   defaultPeriod: Preset;
   maxDays: number;
+  /** The same for a file, which is made in the background in parts of a few days */
+  fileMaxDays: number;
   settings: Record<string, unknown>;
   openWithDataView: boolean;
 };

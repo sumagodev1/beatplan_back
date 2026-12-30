@@ -525,6 +525,21 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     ]);
     const long = await post('RPT-06', { filters: { period: { from: '2026-09-01', to: '2026-12-31' } } });
     expect(long.body.error.details[0]).toMatchObject({ path: 'filters.period', params: { maxDays: 92 } });
+    // a year of RPT-05 is a file: the page would run out of time
+    const year = await post('RPT-05', { filters: { period: { from: '2026-01-01', to: '2026-12-31' } } });
+    expect([year.status, year.body.error.details]).toEqual([
+      400,
+      [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    ]);
+    const days = async (code: string) => {
+      const { data } = (await get('admin', `/reports/${code}`)).body as { data: Record<string, number> };
+      return [data.maxDays, data.fileMaxDays];
+    };
+    expect([await days('RPT-05'), await days('RPT-01'), await days('RPT-07')]).toEqual([
+      [92, 366],
+      [366, 366],
+      [92, 92],
+    ]);
   });
 
   it('searches names and codes as written', async () => {

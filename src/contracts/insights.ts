@@ -544,8 +544,10 @@ export const ReportDefinition = z
     /** The order without `sort` */
     defaultSort: z.object({ key: z.string(), dir: z.enum(['ASC', 'DESC']) }),
     defaultPeriod: PeriodPreset,
-    /** Longest period of a run, in days */
+    /** Longest period of a run on the page, in days */
     maxDays: z.number().int(),
+    /** Longest period of a file, in days: it can be longer than that of the page */
+    fileMaxDays: z.number().int(),
     /** Common filters of this report; the choices come from /insights/filter-options?for=REPORT&key=<code> */
     pickers: z.array(z.enum(FILTER_KINDS)),
     /** May I ask for people who are not active any more? */

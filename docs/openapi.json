@@ -88411,6 +88411,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "fileMaxDays": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "pickers": {
             "type": "array",
             "items": {
@@ -88502,6 +88507,7 @@
           "defaultSort",
           "defaultPeriod",
           "maxDays",
+          "fileMaxDays",
           "pickers",
           "includeInactive",
           "filters",

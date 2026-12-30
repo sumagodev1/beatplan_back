@@ -231,7 +231,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     ['RPT-02', 365, 'worked', null],
     ['RPT-03', 365, 'minutes', { min_minutes: 30 }],
     ['RPT-04', 365, 'days', { state: ['APPROVED'] }],
-    ['RPT-05', 365, 'done', { no_visits: true }],
+    ['RPT-05', 92, 'done', { no_visits: true }],
     ['RPT-06', 92, 'distance', { mock: true }],
     ['RPT-07', 92, 'compliance', { below: 80 }],
   ] as const;

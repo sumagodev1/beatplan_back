@@ -4948,6 +4948,8 @@ model ReportDefinition {
   maxDays          Int      @default(366) @map("max_days")
   settings         Json     @default("{}")
   available        Boolean  @default(false)
+  /// longest period of a file; NULL = as on the page
+  fileMaxDays      Int?     @map("file_max_days")
   openWithDataView Boolean  @default(false) @map("open_with_data_view")
   sortOrder        Int      @default(0) @map("sort_order")
   updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)

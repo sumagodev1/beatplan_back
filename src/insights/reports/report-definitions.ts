@@ -83,6 +83,7 @@ export class ReportDefinitions {
       chart: r.chart as ChartDef | null,
       defaultPeriod: r.defaultPeriod as Preset,
       maxDays: r.maxDays,
+      fileMaxDays: r.fileMaxDays ?? r.maxDays,
       settings: r.settings as Record<string, unknown>,
       openWithDataView: r.openWithDataView,
     };
