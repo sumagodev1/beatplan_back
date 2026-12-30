@@ -71,6 +71,7 @@ export class ReportsController {
 @ApiBearerAuth()
 @Controller('admin/reports')
 @SkipDevice()
+@RequireChannel('WEB')
 @RequirePermissions(PERM.dashboardTemplateManage)
 @RequiresModule(REPORTS_MODULE)
 export class ReportSettingsController {

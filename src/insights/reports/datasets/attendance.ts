@@ -3,8 +3,10 @@ import { attendanceEmployeeSql } from '../../../attendance/attendance-context.js
 import type { StatusKind } from '../../../attendance/attendance-rules.js';
 import { addDays } from '../../../common/dates.js';
 import { Prisma } from '../../../generated/prisma/client.js';
+import { REPORTING_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
-import { ReportDatasets } from '../report-datasets.js';
+import { among, ReportDatasets } from '../report-datasets.js';
+import { dailyFacts } from '../report-facts.js';
 import type { ReportDataset, ReportRun } from '../report-types.js';
 
 /** Codes of the organization's attendance statuses of one kind (master data, kinds in its metadata). */
@@ -49,7 +51,7 @@ export const attendanceDays: ReportDataset = {
              a.check_in_geofence ->> 'result' AS geofence, (a.selfie_file_id IS NOT NULL) AS selfie, a.source, a.flags,
              ${pending(Prisma.sql`a.user_id`, Prisma.sql`a.date`)} AS correction
         FROM attendance_days a
-       WHERE a.deleted_at IS NULL AND ${inDays(run, Prisma.sql`a.date`)}
+       WHERE a.deleted_at IS NULL AND ${inDays(run, Prisma.sql`a.date`)} ${among(run, Prisma.sql`a.user_id`)}
          ${status ? Prisma.sql`AND (a.status_code = ANY(${status}::text[]) OR a.status_codes && ${status}::text[])` : Prisma.empty}
          ${flag ? Prisma.sql`AND a.flags && ${flag}::text[]` : Prisma.empty}
          ${work ? Prisma.sql`AND a.work_type_code = ANY(${work}::text[])` : Prisma.empty}`;
@@ -68,7 +70,10 @@ const MONTH_FACTS = {
   worked: 'worked_minutes',
 } as const;
 
-/** RPT-02: one row per person and month. The figures are the stored daily facts, the percentage is the KPI itself. */
+/**
+ * RPT-02: one row per person and month. The figures are the stored daily facts of the days on which the person was placed
+ * in the node that is asked for (§4.1), the percentage is the KPI itself for the same days.
+ */
 const attendanceMonths = (engine: FigureEngine): ReportDataset => {
   const facts = Object.entries(MONTH_FACTS);
   const last = (run: ReportRun) => (run.days.to < run.c.today ? run.days.to : run.c.today);
@@ -76,9 +81,10 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     key: 'attendance.months',
     columns: ['month', ...Object.keys(MONTH_FACTS), 'no_record', 'weekly_off', 'holidays'],
     reasons: [...Object.keys(MONTH_FACTS), 'no_record', 'weekly_off', 'holidays'],
-    extra: ['__to'],
+    extra: ['__to', '__at'],
     filters: [],
     figures: true,
+    within: 'SOURCE',
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     source(run) {
       const months: { from: string; to: string; why: string | null }[] = [];
@@ -88,37 +94,46 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
         months.push({ from, to, why: engine.gap(run.c.since, { from, to }, run.c.today) });
         from = next;
       }
-      const sums = facts.map(([k, m]) => {
-        const c = Prisma.raw(`f."${m}"`);
-        // one day whose source is gone makes the sum unknown, never smaller (§2.6)
-        return Prisma.sql`CASE WHEN count(${c}) < count(*) THEN NULL ELSE sum(${c}) END AS ${Prisma.raw(`"${k}"`)}`;
-      });
-      const why = (k: string) =>
-        Prisma.sql`COALESCE(g.why, CASE WHEN g.${Prisma.raw(`"${k}"`)} IS NULL THEN 'RETENTION' END)`;
+      const sums = facts.map(([k, m]) =>
+        Prisma.raw(`sum(f."${m}") AS "${k}", CASE WHEN count(f."${m}") < count(*) THEN 'RETENTION' END AS "${k}__x"`),
+      );
+      const why = (k: string) => Prisma.sql`COALESCE(w.why, g."__gap", ${Prisma.raw(`g."${k}__x"`)})`;
       const whys = [
         ...facts.map(([k]) => Prisma.sql`${why(k)} AS ${Prisma.raw(`"${k}__r"`)}`),
         Prisma.sql`${why('working_days')} AS "no_record__r"`,
-        Prisma.sql`g.why AS "weekly_off__r"`,
-        Prisma.sql`g.why AS "holidays__r"`,
+        Prisma.sql`COALESCE(w.why, g."__gap") AS "weekly_off__r"`,
+        Prisma.sql`COALESCE(w.why, g."__gap") AS "holidays__r"`,
       ];
+      // who left the attendance since then keeps the months in which they had it
+      const had = Prisma.raw(facts.map(([, m]) => `f."${m}" <> 0`).join(' OR '));
       return Prisma.sql`
         SELECT g.*, GREATEST(g.working_days - g.attended - g.absent - g.leave, 0) AS no_record,
                ${Prisma.join(whys, ', ')}
           FROM (
-            SELECT f.user_id::text || '|' || m.d0 AS key, f.user_id, m.d0 AS day, m.d0 AS month, m.d1 AS "__to", m.why,
-                   ${Prisma.join(sums, ', ')},
-                   count(*) FILTER (WHERE a.kind = 'WEEKLY_OFF') AS weekly_off,
-                   count(*) FILTER (WHERE a.kind = 'HOLIDAY') AS holidays
+            SELECT f.user_id::text || '|' || m.d0 AS key, f.user_id, m.d0 AS day, m.d0 AS month, m.d1 AS "__to",
+                   max(f.date) AS "__at", m.why AS "__why", max(f."__gap") AS "__gap", ${Prisma.join(sums, ', ')},
+                   count(*) FILTER (WHERE a.status_code IN ${codesOf('WEEKLY_OFF')}) AS weekly_off,
+                   count(*) FILTER (WHERE a.status_code IN ${codesOf('HOLIDAY')}) AS holidays
               FROM unnest(${months.map((m) => m.from)}::date[], ${months.map((m) => m.to)}::date[],
                           ${months.map((m) => m.why)}::text[]) AS m(d0, d1, why)
-              JOIN kpi_daily_facts f ON f.date BETWEEN m.d0 AND m.d1 AND f.edition = ${run.edition}
-              LEFT JOIN LATERAL (
-                SELECT CASE WHEN d.status_code IN ${codesOf('WEEKLY_OFF')} THEN 'WEEKLY_OFF'
-                            WHEN d.status_code IN ${codesOf('HOLIDAY')} THEN 'HOLIDAY' END AS kind
-                  FROM attendance_days d WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL
-                   AND d.check_in_at IS NULL AND d.source <> 'CORRECTION') a ON TRUE
-             WHERE ${attendanceEmployeeSql(Prisma.sql`f.user_id`)}
-             GROUP BY f.user_id, m.d0, m.d1, m.why) g`;
+              JOIN ${dailyFacts(run, Object.values(MONTH_FACTS))} f ON f.date BETWEEN m.d0 AND m.d1
+              LEFT JOIN attendance_days a ON a.user_id = f.user_id AND a.date = f.date AND a.deleted_at IS NULL
+               AND a.check_in_at IS NULL AND a.source <> 'CORRECTION'
+             WHERE ${run.inside!({
+               user: Prisma.sql`f.user_id`,
+               org: Prisma.sql`f.org_node_id`,
+               territory: Prisma.sql`f.territory_node_id`,
+               day: Prisma.sql`f.date`,
+             })}
+             GROUP BY f.user_id, m.d0, m.d1, m.why
+            HAVING bool_or(${had}) OR ${attendanceEmployeeSql(Prisma.sql`f.user_id`)}) g
+         CROSS JOIN LATERAL (
+           -- a month whose older days are not filled yet has no rows for them; who came later misses none
+           SELECT CASE WHEN g."__why" IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM node_user_assignments pa
+                     WHERE pa.user_id = g.user_id AND pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
+                       AND pa.effective_from < ${run.c.since.complete}::date
+                       AND (pa.effective_to IS NULL OR pa.effective_to >= g.day)) THEN g."__why" END AS why) w`;
     },
     daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),
   };
@@ -126,13 +141,16 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
 
 /**
  * RPT-03: one row per person, day and exception. "No check-in" holds the closed ABSENT days without a check-in and the
- * working days before today without any record (decided 2026-12-29); these have no actual time and no minutes.
+ * working days before today without any record (decided 2026-12-29), by the rule of "No record" in RPT-02: a day of leave
+ * is none of them. These have no actual time and no minutes.
  */
-export const attendanceExceptions: ReportDataset = {
+const attendanceExceptions = (engine: FigureEngine): ReportDataset => ({
   key: 'attendance.exceptions',
   columns: ['exception', 'planned', 'actual', 'minutes', 'grace', 'correction'],
   filters: ['exception', 'min_minutes'],
   figures: true,
+  // days that are not filled yet have no "no check-in": the answer says that the list is not complete
+  gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
     const kinds = codes(run, 'exception');
     const least = run.own.min_minutes as number | undefined;
@@ -160,16 +178,17 @@ export const attendanceExceptions: ReportDataset = {
                 AND d.status_code IN ${codesOf('ABSENT')})
            ) AS e(exception, planned, actual, minutes, applies)
            WHERE d.deleted_at IS NULL AND ${inDays(run, Prisma.sql`d.date`)} AND e.applies
+             ${among(run, Prisma.sql`d.user_id`)}
           UNION ALL
           SELECT f.user_id, f.date, 'NO_CHECK_IN', NULL, NULL, NULL, NULL
-            FROM kpi_daily_facts f
-           WHERE f.edition = ${run.edition} AND f.working_day = 1 AND f.date < ${today}::date AND ${inDays(run, Prisma.sql`f.date`)}
-             AND NOT EXISTS (SELECT 1 FROM attendance_days d
+            FROM ${dailyFacts(run, ['working_day', 'attended_days', 'absent_days', 'leave_days'])} f
+           WHERE f.working_day - f.attended_days - f.absent_days - f.leave_days > 0 AND f."__gap" IS NULL
+             AND f.date < ${today}::date AND NOT EXISTS (SELECT 1 FROM attendance_days d
                               WHERE d.user_id = f.user_id AND d.date = f.date AND d.deleted_at IS NULL)) x
        WHERE TRUE ${kinds ? Prisma.sql`AND x.exception = ANY(${kinds}::text[])` : Prisma.empty}
          ${least === undefined ? Prisma.empty : Prisma.sql`AND x.minutes >= ${least}`}`;
   },
-};
+});
 
 @Injectable()
 export class AttendanceReports implements OnModuleInit {
@@ -179,6 +198,7 @@ export class AttendanceReports implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    for (const d of [attendanceDays, attendanceMonths(this.engine), attendanceExceptions]) this.datasets.register(d);
+    for (const d of [attendanceDays, attendanceMonths(this.engine), attendanceExceptions(this.engine)])
+      this.datasets.register(d);
   }
 }

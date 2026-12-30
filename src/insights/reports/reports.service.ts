@@ -23,6 +23,7 @@ import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import { columnOpen, refuseReport, ReportAccess, reportSets } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
+import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
 import { type ReportCursor, ReportReader, type Sort } from './report-reader.js';
 import type { ColumnDef, FilterValues, RawRow, ReportDataset, ReportDef, ReportRun } from './report-types.js';
@@ -76,7 +77,9 @@ export class ReportsService {
     const v: Viewer = { permissions: authz.permissions, modules };
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const { report, open } = await this.opened(tx, auth, v, code);
-      const { def } = report;
+      const c = await this.figures.context(tx, auth, authz, modules, new Date());
+      const ds = this.datasets.get(report.def.dataset);
+      const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
       const texts = await this.texts(tx, auth, [report]);
       const columns = def.columns.filter((c) => columnOpen(c, v));
       const has = new Set(columns.map((c) => c.key));
@@ -90,14 +93,19 @@ export class ReportsService {
         maxDays: def.maxDays,
         pickers: def.pickers,
         includeInactive: this.access.all(open),
-        filters: def.filters.map((f) => ({
-          key: f.key,
-          label: texts.text(f.labels, f.term),
-          kind: f.kind,
-          ...(f.kind === 'SELECT' ? { options: [...texts.values(f)].map(([value, label]) => ({ value, label })) } : {}),
-          ...(f.min === undefined ? {} : { min: f.min }),
-          ...(f.max === undefined ? {} : { max: f.max }),
-        })),
+        // a filter by the value of a column only for whoever may see it
+        filters: def.filters
+          .filter((f) => !ds?.filterColumns?.[f.key] || has.has(ds.filterColumns[f.key]!))
+          .map((f) => ({
+            key: f.key,
+            label: texts.text(f.labels, f.term),
+            kind: f.kind,
+            ...(f.kind === 'SELECT'
+              ? { options: [...texts.values(f)].map(([value, label]) => ({ value, label })) }
+              : {}),
+            ...(f.min === undefined ? {} : { min: f.min }),
+            ...(f.max === undefined ? {} : { max: f.max }),
+          })),
         pageSizes: PAGE_SIZES,
       };
     });
@@ -139,6 +147,7 @@ export class ReportsService {
       type: c.type,
       sortable: c.sortable === true,
       total: c.total !== undefined,
+      helpText: c.help ? t.text(c.help) : null,
     };
   }
 
@@ -171,13 +180,21 @@ export class ReportsService {
     input: Omit<RunInput, 'page' | 'pageSize'>,
   ): Promise<PreparedRun> {
     const { report, open } = await this.opened(tx, c.auth, c.viewer, code);
-    const { def } = report;
-    const texts = await ReportTexts.load(tx, c.language, [def]);
+    const ds = this.datasets.get(report.def.dataset)!;
+    const texts = await ReportTexts.load(tx, c.language, [report.def]);
     const { period, includeInactive, ...rest } = input.filters;
     const ids = Object.fromEntries(
       COMMON.filter((k) => k.endsWith('Id') && rest[k] !== undefined).map((k) => [k, rest[k]]),
     ) as ReportRun['filters'];
     await this.access.assertFilters(tx, c.auth, open, ids, c.today);
+
+    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
+    if (daysIn(days) > report.def.maxDays)
+      throw invalid('The period is too long', [
+        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: report.def.maxDays } },
+      ]);
+    const closed = await this.figures.closedWeek(tx, days);
+    const def = withKpis(report.def, ds, c, days, closed);
 
     const issues: FieldIssue[] = [];
     const wanted = input.columns ?? report.defaultColumns;
@@ -193,13 +210,7 @@ export class ReportsService {
       issues.push({ path: 'filters.includeInactive', code: 'NOT_ALLOWED' });
     if (issues.length) throw invalid('This report cannot be run like this', issues);
 
-    const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod });
-    if (daysIn(days) > def.maxDays)
-      throw invalid('The period is too long', [
-        { path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: def.maxDays } },
-      ]);
     const columns = wanted.map((k) => byKey.get(k)!);
-    const closed = await this.figures.closedWeek(tx, days);
     const shown = columns.filter((x) => columnOpen(x, c.viewer));
     // sorted by a column that is closed to the caller, its order would tell something about it
     if (!columnOpen(sorted!, c.viewer))
@@ -207,6 +218,12 @@ export class ReportsService {
         reason: 'FIELD_NOT_ALLOWED',
         field: sort.key,
       });
+    // and neither would a limit on its value
+    for (const key of Object.keys(own)) {
+      const field = ds.filterColumns?.[key];
+      if (field && !columnOpen(byKey.get(field)!, c.viewer))
+        throw new AppError('FORBIDDEN', 'You may not filter by this column', { reason: 'FIELD_NOT_ALLOWED', field });
+    }
     const gates = def.columns.filter((x) => x.requires?.length && columnOpen(x, c.viewer));
     const labelled = def.columns.filter((x) => x.type === 'LABEL' || x.type === 'LABELS');
     return {
@@ -223,8 +240,9 @@ export class ReportsService {
         columnOpen: new Map(gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, x.requires!, 'all')])),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
+        ready: await this.reader.structureReady(tx, { filters: ids }),
       },
-      ds: this.datasets.get(def.dataset)!,
+      ds,
       texts,
       sort,
       hiddenFields: columns.filter((x) => !shown.includes(x)).map((x) => texts.text(x.labels, x.term)),
@@ -293,6 +311,7 @@ export class ReportsService {
         : { rows: [], next: null };
     const cells = await this.cells(tx, report, page.rows);
     const kpis = await this.kpiTotals(tx, report, rows, totals.count);
+    const incomplete = this.reader.gap(run, ds);
     const e = await this.figures.evaluate(tx, p, null);
     const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
     const head = await this.figures.head(tx, p, e, tiles);
@@ -300,9 +319,15 @@ export class ReportsService {
     const me = run.c.auth.userId;
     const located = run.columns.filter((c) => this.reader.isLocation(run, c));
     for (const r of page.rows)
-      if (r.userId && r.userId !== me && located.some((c) => r.values[c.key] !== null && r.values[c.key] !== undefined))
+      if (
+        r.userId &&
+        r.userId !== me &&
+        located.some((c) => ['person', 'day'].includes(c.key) || (r.values[c.key] ?? null) !== null)
+      )
         e.seen.add(r.userId);
-    for (const id of totals.behind) e.seen.add(id);
+    for (const id of [...totals.behind, ...kpis.behind]) e.seen.add(id);
+    const chart = await this.chart(tx, report, rows);
+    for (const id of chart?.behind ?? []) e.seen.add(id);
     await this.figures.logLocation(tx, p, e);
     if (input.page === 1)
       await this.audit.record(tx, {
@@ -314,7 +339,7 @@ export class ReportsService {
         metadata: { code: run.def.code, filters: { ...input.filters, period: run.days }, rowCount: totals.count },
       });
     const why = await this.reader.hiddenPeople(tx, run, ds);
-    const hidden = why.length > 0 || totals.hidden || tiles.some((t) => t.hiddenPeople);
+    const hidden = why.length > 0 || totals.hidden || kpis.hidden || tiles.some((t) => t.hiddenPeople);
     return {
       code: run.def.code,
       title: texts.text(run.def.labels, run.def.term),
@@ -335,7 +360,7 @@ export class ReportsService {
         ...reasonsOf({ ...totals.reasons, ...kpis.reasons }),
       },
       tiles,
-      chart: await this.chart(tx, report, rows),
+      chart: chart && chart.shown,
       pagination: { page: input.page, pageSize: input.pageSize, total: totals.count },
       generatedAt: head.generatedAt,
       // rows read from the records themselves are of this moment; figures may still wait for a change
@@ -343,6 +368,7 @@ export class ReportsService {
       ...(hidden ? { hiddenPeople: true as const } : {}),
       ...(why.length ? { hiddenPeopleWhy: why } : {}),
       ...(report.hiddenFields.length ? { hiddenFields: report.hiddenFields } : {}),
+      ...(incomplete ? { incomplete } : {}),
     };
   }
 
@@ -392,7 +418,7 @@ export class ReportsService {
         id: r.userId!,
         code: (r.values.__code as string | null) ?? null,
         name: r.values.__name as string,
-        node: nodes.get(`${r.userId}|${r.day}`) ?? null,
+        node: nodes.get(`${r.userId}|${r.placeDay ?? r.day}`) ?? null,
         ...(r.values.__inactive === true ? { inactive: true as const } : {}),
       };
     const v = c.key === 'day' ? r.day : r.values[c.key];
@@ -410,6 +436,9 @@ export class ReportsService {
   private async kpiCells(tx: Tx, { run, ds }: PreparedRun, rows: RawRow[]): Promise<void> {
     const columns = run.columns.filter((c) => c.kpi);
     if (!columns.length) return;
+    const people = [...new Set(rows.map((r) => r.userId!))];
+    const open = new Map<string, ReadonlySet<string>>();
+    for (const c of columns) open.set(c.key, await this.reader.openTo(tx, run, c.key, people));
     const groups = new Map<string, { days: Days; rows: RawRow[] }>();
     for (const r of rows) {
       const days = ds.daysOf?.(run, r) ?? { from: r.day, to: r.day };
@@ -423,6 +452,11 @@ export class ReportsService {
       const values = await this.kpis(tx, run, columns, g.days, ids, ids);
       for (const r of g.rows)
         for (const c of columns) {
+          if (!open.get(c.key)!.has(r.userId!)) {
+            r.values[c.key] = null;
+            r.reasons[c.key] = 'SCOPE';
+            continue;
+          }
           const v = values.get(r.userId!)?.find((x) => x.code === c.kpi);
           r.values[c.key] = v?.value ?? null;
           if (v?.reason) r.reasons[c.key] = v.reason;
@@ -432,16 +466,30 @@ export class ReportsService {
 
   private async kpiTotals(tx: Tx, { run }: PreparedRun, rows: Prisma.Sql, count: number) {
     const columns = run.columns.filter((c) => c.kpi && c.total);
-    const out = { values: {} as Record<string, string | null>, reasons: {} as Record<string, string> };
+    const out = {
+      values: {} as Record<string, string | null>,
+      reasons: {} as Record<string, string>,
+      hidden: false,
+      behind: [] as string[],
+    };
     if (!columns.length) return out;
     const ids = count
-      ? (await tx.$queryRaw<{ id: string }[]>`SELECT DISTINCT r.user_id::text AS id FROM (${rows}) r`).map((x) => x.id)
+      ? (
+          await tx.$queryRaw<
+            { id: string }[]
+          >`SELECT DISTINCT r.user_id::text AS id FROM (${this.reader.shown(rows)}) r`
+        ).map((x) => x.id)
       : [];
-    const values = ids.length ? (await this.kpis(tx, run, columns, run.days, ids, [TOTAL])).get(TOTAL)! : [];
     for (const c of columns) {
-      const v = values.find((x) => x.code === c.kpi);
+      const open = [...(await this.reader.openTo(tx, run, c.key, ids))];
+      const v = open.length
+        ? (await this.kpis(tx, run, [c], run.days, open, [TOTAL])).get(TOTAL)?.find((x) => x.code === c.kpi)
+        : undefined;
       out.values[c.key] = v?.value ?? null;
-      if (!v || v.reason) out.reasons[c.key] = v?.reason ?? 'NO_BASE';
+      out.hidden ||= open.length < ids.length;
+      if (!v || v.reason) out.reasons[c.key] = v?.reason ?? (ids.length && !open.length ? 'SCOPE' : 'NO_BASE');
+      const others = open.filter((id) => id !== run.c.auth.userId);
+      if (v?.value && others.length === 1 && this.reader.isLocation(run, c)) out.behind.push(others[0]!);
     }
     return out;
   }
@@ -480,7 +528,7 @@ export class ReportsService {
     const points = await this.reader.chart(tx, { ...run, def: { ...run.def, chart: { ...chart, series } } }, ds, rows);
     const types = series.map((k) => run.def.columns.find((x) => x.key === k)?.type ?? 'COUNT');
     const label = (key: string) => (chart.by === 'DAY' ? key : (run.lists.get(chart.by)?.get(key) ?? key));
-    return {
+    const shown = {
       kind: chart.kind,
       series: series.map((k) => {
         const c = run.def.columns.find((x) => x.key === k);
@@ -493,6 +541,8 @@ export class ReportsService {
         values: x.values.map((v, i) => v && decimal(types[i]!, v)),
       })),
     };
+    // a point that comes from one other person shows that person's movement
+    return { shown, behind: points.flatMap((x) => (x.behind?.length === 1 ? x.behind : [])) };
   }
 }
 

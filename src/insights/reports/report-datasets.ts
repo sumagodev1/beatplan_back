@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import type { ReportDataset, ReportDef } from './report-types.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import type { ReportDataset, ReportDef, ReportRun } from './report-types.js';
+
+/** `AND user in the few people of this run`; nothing when it is about many (`ReportRun.only`). */
+export const among = (run: ReportRun, user: Prisma.Sql): Prisma.Sql =>
+  run.only ? Prisma.sql`AND ${user} = ANY(${run.only}::uuid[])` : Prisma.empty;
 
 /** Datasets of the standard reports, registered by their modules when the server starts (B6a to B6c, industry packs). */
 @Injectable()

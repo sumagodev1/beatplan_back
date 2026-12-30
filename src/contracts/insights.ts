@@ -505,6 +505,8 @@ const ReportColumn = z.object({
   sortable: z.boolean(),
   /** Has a value in the line of totals */
   total: z.boolean(),
+  /** What the column means, in the person's language */
+  helpText: z.string().nullable(),
 });
 const ReportFilterField = z.object({
   /** Name of the field in `filters` of the run */
@@ -633,6 +635,11 @@ export const ReportResult = z
     hiddenPeopleWhy: z.array(z.enum(HIDDEN_WHY)).min(1).optional(),
     /** Labels of columns I asked for (or default ones) that I may not see */
     hiddenFields: z.array(z.string()).optional(),
+    /**
+     * Rows can be missing: some days of the period are still being calculated (BUILDING) or are older than what was
+     * calculated (RETENTION)
+     */
+    incomplete: z.enum(['BUILDING', 'RETENTION']).optional(),
   })
   .meta({ id: 'ReportResult' });
 

@@ -2,7 +2,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { availableOf, leaveYearOf } from '../../../leave/leave-rules.js';
 import { LeaveService } from '../../../leave/leave.service.js';
-import { ReportDatasets } from '../report-datasets.js';
+import { among, ReportDatasets } from '../report-datasets.js';
 import type { ReportDataset } from '../report-types.js';
 
 /** RPT-04: one row per leave request that touches the period; it stands at its first day, with all its days. */
@@ -19,6 +19,7 @@ const leaveRequests = (leave: LeaveService): ReportDataset => ({
              l.status AS state, l.created_at AS applied_on, l.decided_at AS decided_on, l.decided_by::text AS "__by"
         FROM leave_requests l
        WHERE l.from_date <= ${run.days.to}::date AND l.to_date >= ${run.days.from}::date
+         ${among(run, Prisma.sql`l.user_id`)}
          ${type ? Prisma.sql`AND l.type_code = ANY(${type}::text[])` : Prisma.empty}
          ${state ? Prisma.sql`AND l.status = ANY(${state}::text[])` : Prisma.empty}`;
   },

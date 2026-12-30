@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, type IsoDay } from '../../../common/dates.js';
+import type { IsoDay } from '../../../common/dates.js';
 import { distanceM, pointInGeometry } from '../../../geo/geo.js';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
@@ -7,13 +7,13 @@ import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { gapLimitSql } from '../../../tracking/compliance.js';
 import { TrackingFacts } from '../../facts/sources/tracking-facts.js';
-import { ownMeasures } from '../../kpi/catalogue.js';
-import { versionAtClosure } from '../../kpi/closed-weeks.js';
-import { versionOn } from '../../kpi/definitions.js';
+import { type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
+import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
+import { kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
 const COMPLIANCE = 'tracking_compliance_pct';
@@ -45,7 +45,8 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   const near = Number(run.def.settings.nearMeters ?? 0);
   const names = new Map<string, string>();
   const at = (f: Fix) => `${keyOf(f.user_id, f.day)}|${f.last}`;
-  if (list.length && near > 0 && run.c.viewer.permissions.has(PERM.customerView)) {
+  const { permissions, modules } = run.c.viewer;
+  if (list.length && near > 0 && modules.has('customers') && permissions.has(PERM.customerView)) {
     const v = access.figures.scope.visible(run.c.auth, [PERM.customerView], 'all');
     const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>`
       SELECT x.i::int, c.name, c.lat, c.lng
@@ -90,23 +91,50 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   }
 }
 
+const SUMMARY = {
+  first_at: 's.first_at',
+  last_at: 's.last_at',
+  moving: 's.moving_minutes',
+  idle: 's.idle_minutes',
+  stops: 'jsonb_array_length(s.stops)',
+  mock: 's.mock_count',
+  samples: 's.samples',
+};
+
 /** One row per person and day with positions. The distance is that of the daily facts, as in every other figure. */
-const movement = (engine: FigureEngine, access: ReportAccess): ReportDataset => ({
+const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFacts): ReportDataset => ({
   key: 'tracking.movement',
-  columns: ['first_at', 'last_at', 'distance', 'moving', 'idle', 'stops', 'mock', 'samples'],
-  reasons: ['distance'],
+  columns: [...Object.keys(SUMMARY), 'distance'],
+  reasons: [...Object.keys(SUMMARY), 'distance'],
+  // a day whose positions were deleted is no row, but nobody can add up the days any more
+  presence: { always: '__shown', also: {} },
   lateColumns: ['first_place', 'last_place'],
   filters: ['mock'],
   figures: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
-  source: (run) => Prisma.sql`
-    SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day, s.first_at, s.last_at, f.distance_km AS distance,
-           CASE WHEN f.distance_km IS NULL THEN 'RETENTION' END AS "distance__r", s.moving_minutes AS moving,
-           s.idle_minutes AS idle, jsonb_array_length(s.stops) AS stops, s.mock_count AS mock, s.samples
-      FROM kpi_daily_facts f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
-     WHERE f.edition = ${run.edition} AND f.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date
-       AND (s.samples > 0 OR f.distance_km > 0) ${run.own.mock === true ? Prisma.sql`AND s.mock_count > 0` : Prisma.empty}`,
-  late: (run, tx, rows) => places(run, access, tx, rows),
+  source(run) {
+    const why = summaryGap(run);
+    const cols = Object.entries(SUMMARY).map(
+      ([k, x]) => Prisma.sql`${Prisma.raw(`${x} AS "${k}"`)}, ${why} AS ${Prisma.raw(`"${k}__r"`)}`,
+    );
+    return Prisma.sql`
+      SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day, f.distance_km AS distance,
+             f."distance_km__r" AS "distance__r", ${Prisma.join(cols, ', ')},
+             COALESCE(s.samples > 0 OR f.distance_km > 0, FALSE) AS "__shown"
+        FROM ${dailyFacts(run, ['distance_km'])} f
+        LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+       ${run.own.mock === true ? Prisma.sql`WHERE s.mock_count > 0` : Prisma.empty}`;
+  },
+  async late(run, tx, rows) {
+    await places(run, access, tx, rows);
+    const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
+    for (const r of rows)
+      for (const k of ['first', 'last']) {
+        // without the positions nobody can say where it was; without a name for the place the cell is just empty
+        const why = r.reasons[`${k}_at`] ?? (r.day < rawFrom ? 'RETENTION' : null);
+        if (why && !r.values[`${k}_place`]) r.reasons[`${k}_place`] = why;
+      }
+  },
 });
 
 // ───────────────────────────── RPT-07 ─────────────────────────────
@@ -143,87 +171,93 @@ const SEC = Prisma.sql`COALESCE((f.tracking_rule ->> 'intervalSec')::int, 0)`;
 
 /** One row per person and day on which positions were expected. */
 const compliance = (engine: FigureEngine, facts: TrackingFacts): ReportDataset => {
-  const kpiOf = (run: ReportRun) => run.c.kpis.find((k) => k.code === COMPLIANCE && k.active);
-  const totalFormula = (run: ReportRun) => {
-    const k = kpiOf(run);
-    const last = run.days.to < run.c.today ? run.days.to : run.c.today;
-    if (!k) return null;
-    return (
-      (run.closed ? versionAtClosure(k.versions, last, run.closed.closedAt) : versionOn(k.versions, last))?.formula ??
-      null
-    );
+  const kpiOf = (run: ReportRun) => run.c.kpis.find((k) => k.code === COMPLIANCE);
+  const isOff = (run: ReportRun) => !run.def.columns.some((c) => c.key === 'compliance' && !c.off);
+  /** The definition of each part of the period, that of the total, and the measures of all of them */
+  const formulas = (run: ReportRun) => {
+    const k = isOff(run) ? undefined : kpiOf(run);
+    const parts = k ? kpiParts(k, run.days, run.c.today) : [];
+    const total = k ? kpiTotal(k, run.days, run.c.today, run.closed) : null;
+    const sums = total ? ownMeasures(total) : [];
+    const all = [...parts.flatMap((p) => (p.formula ? ownMeasures(p.formula) : [])), ...sums];
+    return {
+      parts,
+      total,
+      sums,
+      all: [...new Set([...all, 'expected_minutes', 'tracked_minutes', 'distance_km', 'attended_days'])],
+    };
   };
-  /** The value of a day by the version in force on that day, as the figure of that day alone has it. */
-  const daily = (run: ReportRun): Prisma.Sql => {
-    const k = kpiOf(run);
-    const parts: Prisma.Sql[] = [];
-    let version: number | null = null;
-    for (let d = run.days.from; k && d <= run.days.to && d <= run.c.today; d = addDays(d, 1)) {
-      const v = versionOn(k.versions, d);
-      if (!v || v.version === version) continue;
-      version = v.version;
-      const f = formulaSql(v.formula, 'f');
-      // the newest part first: the first condition that holds decides
-      parts.unshift(Prisma.sql`WHEN f.date >= ${d}::date THEN ${f?.value ?? Prisma.sql`NULL::numeric`}`);
-    }
-    return parts.length ? Prisma.sql`CASE ${Prisma.join(parts, ' ')} END` : Prisma.sql`NULL::numeric`;
-  };
-  const measures = (run: ReportRun) => {
-    const f = totalFormula(run);
-    return f && formulaSql(f, 'r') ? ownMeasures(f) : [];
-  };
+  const base = Prisma.sql`COALESCE(f.tracking_rule ->> 'mode', '') <> 'DISABLED'
+    AND (f.expected_minutes > 0 OR (f."expected_minutes__r" IS NOT NULL AND f.attended_days > 0))`;
   return {
     key: 'tracking.compliance',
     columns: ['consent', 'expected', 'tracked', 'compliance', 'mock'],
-    reasons: ['expected', 'tracked', 'compliance'],
+    reasons: ['expected', 'tracked', 'compliance', 'mock'],
     lateColumns: ['gaps', 'longest_gap', 'gap_reasons', 'gps_off'],
-    extra: (run) => ['__sec', ...measures(run)],
+    extra: (run) => [
+      '__sec',
+      { key: '__why', of: 'compliance' },
+      ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
+    ],
+    kpis: { compliance: COMPLIANCE },
+    filterColumns: { below: 'compliance' },
     filters: ['below', 'reason'],
     figures: true,
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     async source(run, tx) {
-      const { from, to } = run.days;
       const reason = (run.own.reason as string[] | undefined) ?? null;
-      const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
-      const base = Prisma.sql`f.edition = ${run.edition} AND f.date BETWEEN ${from}::date AND ${to}::date
-        AND COALESCE(f.tracking_rule ->> 'mode', '') <> 'DISABLED'
-        AND (f.expected_minutes > 0 OR (f.expected_minutes IS NULL AND f.attended_days > 0))`;
-      const lost = (c: string) => Prisma.sql`CASE WHEN ${Prisma.raw(`f.${c}`)} IS NULL THEN 'RETENTION' END`;
-      const rows = Prisma.sql`
-        SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day,
-               EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = f.user_id
-                        AND la.accepted_at < ((f.date + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS consent,
-               f.expected_minutes AS expected, ${lost('expected_minutes')} AS "expected__r",
-               f.tracked_minutes AS tracked, ${lost('tracked_minutes')} AS "tracked__r",
-               ${daily(run)} AS compliance, COALESCE(${lost('expected_minutes')}, ${lost('tracked_minutes')}) AS "compliance__r",
-               COALESCE(s.mock_count, 0) AS mock, ${SEC} AS "__sec"
+      const { rawFrom, summaryFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
+      const { parts, sums, all } = formulas(run);
+      const daily = dailyFacts(run, all, { raw: ['tracking_rule'] });
+      const f = (m: string) => Prisma.raw(`f."${factColumn(all, m)}"`);
+      const why = (m: string) => Prisma.raw(`f."${factColumn(all, m)}__r"`);
+      // the version in force on the day decides, as the figure of that day alone has it; the newest part first
+      const byDay = (of: (x: KpiFormula) => Prisma.Sql, none: Prisma.Sql) =>
+        parts.length
+          ? Prisma.sql`CASE ${Prisma.join(
+              [...parts]
+                .reverse()
+                .map((p) => Prisma.sql`WHEN f.date >= ${p.from}::date THEN ${p.formula ? of(p.formula) : none}`),
+              ' ',
+            )} END`
+          : none;
+      const value = byDay((x) => formulaSql(x, f)?.value ?? Prisma.sql`NULL::numeric`, Prisma.sql`NULL::numeric`);
+      const lost = byDay((x) => worstOf(ownMeasures(x).map(why)), Prisma.sql`NULL::text`);
+      const totals = sums.map((m, i) => Prisma.sql`, ${f(m)} AS ${Prisma.raw(`"__t${i}"`)}`);
+      return Prisma.sql`
+        SELECT x.*, COALESCE(x."__lost", CASE WHEN x.compliance IS NULL THEN 'NO_BASE' END) AS "compliance__r"
+          FROM (
+            SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day,
+                   EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = f.user_id
+                            AND la.accepted_at < ((f.date + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS consent,
+                   f.expected_minutes AS expected, f."expected_minutes__r" AS "expected__r",
+                   f.tracked_minutes AS tracked, f."tracked_minutes__r" AS "tracked__r",
+                   ${value} AS compliance, ${lost} AS "__lost", ${worstOf(sums.map(why))} AS "__why",
+                   COALESCE(s.mock_count, 0) AS mock,
+                   CASE WHEN s.id IS NULL THEN COALESCE(f."distance_km__r",
+                     CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
+                   ${SEC} AS "__sec"${totals.length ? Prisma.join(totals, '') : Prisma.empty}
+              FROM ${daily} f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+             WHERE ${base}
                ${
-                 measures(run).length
-                   ? Prisma.sql`, ${Prisma.join(
-                       measures(run).map((m) => Prisma.raw(`f."${m}"`)),
-                       ', ',
-                     )}`
+                 reason
+                   ? Prisma.sql`AND (f.user_id, f.date) IN (SELECT g.user_id, g.day FROM (${gapSql(
+                       run,
+                       Prisma.sql`SELECT f.user_id, f.date AS day, ${SEC} AS sec FROM ${daily} f
+                                   WHERE ${base} AND f.date >= ${rawFrom}::date`,
+                     )}) g WHERE g.reason = ANY(${reason}::text[]))`
                    : Prisma.empty
-               }
-          FROM kpi_daily_facts f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
-         WHERE ${base}
-           ${
-             reason
-               ? Prisma.sql`AND (f.user_id, f.date) IN (SELECT g.user_id, g.day FROM (${gapSql(
-                   run,
-                   Prisma.sql`SELECT f.user_id, f.date AS day, ${SEC} AS sec FROM kpi_daily_facts f
-                               WHERE ${base} AND f.date >= ${rawFrom}::date`,
-                 )}) g WHERE g.reason = ANY(${reason}::text[]))`
-               : Prisma.empty
-           }`;
-      const below = run.own.below as number | undefined;
-      return below === undefined
-        ? rows
-        : Prisma.sql`SELECT x.* FROM (${rows}) x WHERE x.compliance < ${String(below)}::numeric`;
+               }) x`;
     },
-    totals: (run) => {
-      const f = totalFormula(run);
-      return { compliance: (f && formulaSql(f, 'r')?.total) || Prisma.sql`NULL::numeric` };
+    after(run) {
+      const below = run.own.below as number | undefined;
+      if (below === undefined) return null;
+      return { column: 'compliance', where: (x) => Prisma.sql`${x} < ${String(below)}::numeric` };
+    },
+    totals(run, r) {
+      const { total, sums } = formulas(run);
+      const sql = formulaSql(total, (m) => r(`__t${sums.indexOf(m)}`));
+      return { compliance: { value: sql?.total ?? Prisma.sql`NULL::numeric`, reason: '__why' } };
     },
     async late(run, tx, rows) {
       const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
@@ -274,7 +308,7 @@ export class TrackingReports implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.datasets.register(movement(this.engine, this.access));
+    this.datasets.register(movement(this.engine, this.access, this.facts));
     this.datasets.register(compliance(this.engine, this.facts));
   }
 }

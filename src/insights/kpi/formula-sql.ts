@@ -2,21 +2,22 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { type KpiFormula, measureOf } from './catalogue.js';
 
 /**
- * The formula of a KPI for ONE daily fact `alias`, for lists of days that are filtered or sorted by it (RPT-07). It is the
- * saved definition itself, never a second formula, and gives the value of `/kpis/values` for that person and day. Null
- * for anything but a sum or percentage of stored daily columns: such a figure exists only in the engine.
+ * The formula of a KPI for ONE daily fact, for lists of days that are filtered or sorted by it (RPT-07); `column` gives
+ * the place of a measure. It is the saved definition itself, never a second formula, and gives the value of `/kpis/values`
+ * for that person and day. Null for anything but a sum or percentage of daily measures: such a figure exists only in the
+ * engine. Whether the caller may see it is NOT decided here (`withKpis`).
  */
 export function formulaSql(
   f: KpiFormula | null | undefined,
-  alias: string,
+  column: (measure: string) => Prisma.Sql,
 ): { value: Prisma.Sql; total: Prisma.Sql } | null {
   if (!f || (f.kind !== 'SUM' && f.kind !== 'RATIO')) return null;
   const side = (w: Record<string, number> | undefined, sum: boolean): Prisma.Sql | null => {
     const parts = Object.entries(w ?? {});
-    if (!parts.length || parts.some(([m]) => measureOf(m)?.grain !== 'DAY' || !/^[a-z_]+$/.test(m))) return null;
+    if (!parts.length || parts.some(([m]) => measureOf(m)?.grain !== 'DAY')) return null;
     const one = ([m, n]: [string, number]) => {
-      const c = Prisma.raw(`${alias}."${m}"`);
-      return Prisma.sql`${String(n)}::numeric * ${sum ? Prisma.sql`sum(${c})` : c}`;
+      const c = column(m);
+      return Prisma.sql`${String(n)}::numeric * ${sum ? Prisma.sql`COALESCE(sum(${c}), 0)` : c}`;
     };
     return Prisma.sql`(${Prisma.join(parts.map(one), ' + ')})`;
   };

@@ -1,7 +1,8 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
-import { ReportDatasets } from '../report-datasets.js';
+import { among, ReportDatasets } from '../report-datasets.js';
+import { dailyFacts, summaryGap } from '../report-facts.js';
 import type { ReportDataset } from '../report-types.js';
 
 const FACTS = {
@@ -33,7 +34,12 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
     'expenses',
     'no_visits',
   ],
-  reasons: Object.keys(FACTS),
+  reasons: [...Object.keys(FACTS), 'stops'],
+  frozen: ['planned', 'done', 'unplanned'],
+  presence: {
+    always: '__shown',
+    also: { tasks: '__tasks', expenses: '__expenses', distance: '__located', stops: '__located' },
+  },
   filters: ['no_visits'],
   figures: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
@@ -45,45 +51,48 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
     const inside = (t: Prisma.Sql) => Prisma.sql`${t} >= (${from}::date::timestamp AT TIME ZONE ${tz})
       AND ${t} < ((${to}::date + 1)::timestamp AT TIME ZONE ${tz})`;
     const facts = Object.entries(FACTS).map(([k, m]) => {
-      const c = Prisma.raw(`f."${m}"`);
-      return Prisma.sql`${c} AS ${Prisma.raw(`"${k}"`)}, CASE WHEN ${c} IS NULL THEN 'RETENTION' END AS ${Prisma.raw(`"${k}__r"`)}`;
+      return Prisma.raw(`f."${m}" AS "${k}", f."${m}__r" AS "${k}__r"`);
     });
     const row = Prisma.sql`
       SELECT f.user_id::text || '|' || f.date AS key, f.user_id, f.date AS day, ${Prisma.join(facts, ', ')},
              LEAST(a.check_in_at, v.first_at, j.first_at, fs.first_at) AS first_at,
              GREATEST(a.check_in_at, a.check_out_at, v.last_at, j.last_at, fs.last_at) AS last_at,
              a.status_code AS status, COALESCE(j.n, 0) AS joint, COALESCE(fs.n, 0) AS forms,
-             jsonb_array_length(s.stops) AS stops, COALESCE(ex.amount, 0) AS expenses,
+             CASE WHEN ${summaryGap(run)} IS NULL THEN COALESCE(jsonb_array_length(s.stops), 0) END AS stops,
+             ${summaryGap(run)} AS "stops__r", COALESCE(ex.amount, 0) AS expenses,
              COALESCE(f.attended_days > 0 AND f.completed_visits = 0 AND j.n IS NULL, FALSE) AS no_visits,
-             (a.id IS NOT NULL OR v.first_at IS NOT NULL OR j.n > 0 OR fs.n > 0 OR s.id IS NOT NULL OR ex.amount <> 0
-              OR f.working_day > 0 OR f.planned_visits > 0 OR f.completed_visits > 0 OR f.unplanned_visits > 0
-              OR f.tasks_closed > 0 OR f.distance_km > 0) AS shown
-        FROM kpi_daily_facts f
+             COALESCE(a.id IS NOT NULL OR v.first_at IS NOT NULL OR j.n > 0 OR fs.n > 0 OR f.working_day > 0
+              OR f.planned_visits > 0 OR f.completed_visits > 0 OR f.unplanned_visits > 0, FALSE) AS "__shown",
+             COALESCE(f.tasks_closed > 0, FALSE) AS "__tasks", COALESCE(ex.amount <> 0, FALSE) AS "__expenses",
+             COALESCE(s.id IS NOT NULL OR f.distance_km > 0, FALSE) AS "__located"
+        FROM ${dailyFacts(run, [...Object.values(FACTS), 'attended_days', 'working_day'])} f
         LEFT JOIN attendance_days a ON a.user_id = f.user_id AND a.date = f.date AND a.deleted_at IS NULL
         LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
         LEFT JOIN (SELECT v.user_id, ${local(Prisma.sql`v.check_in_at`)} AS date, min(v.check_in_at) AS first_at,
                           max(GREATEST(v.check_in_at, v.check_out_at)) AS last_at
                      FROM visits v WHERE v.deleted_at IS NULL AND ${inside(Prisma.sql`v.check_in_at`)}
+                      ${among(run, Prisma.sql`v.user_id`)}
                     GROUP BY 1, 2) v ON v.user_id = f.user_id AND v.date = f.date
         LEFT JOIN (SELECT p.user_id, ${local(Prisma.sql`p.joined_at`)} AS date, count(DISTINCT p.visit_id) AS n,
                           min(p.joined_at) AS first_at, max(GREATEST(p.joined_at, p.left_at)) AS last_at
                      FROM visit_participants p JOIN visits jv ON jv.id = p.visit_id AND jv.deleted_at IS NULL
                     WHERE p.role = 'JOINT' AND ${inside(Prisma.sql`p.joined_at`)}
+                      ${among(run, Prisma.sql`p.user_id`)}
                     GROUP BY 1, 2) j ON j.user_id = f.user_id AND j.date = f.date
         LEFT JOIN (SELECT x.submitted_by AS user_id, ${local(Prisma.sql`x.created_at`)} AS date, count(*) AS n,
                           min(x.created_at) AS first_at, max(x.created_at) AS last_at
                      FROM (SELECT s0.submitted_by, COALESCE(s0.client_time, s0.created_at) AS created_at
-                             FROM form_submissions s0) x WHERE ${inside(Prisma.sql`x.created_at`)}
+                             FROM form_submissions s0 WHERE TRUE ${among(run, Prisma.sql`s0.submitted_by`)}) x WHERE ${inside(Prisma.sql`x.created_at`)}
                     GROUP BY 1, 2) fs ON fs.user_id = f.user_id AND fs.date = f.date
         LEFT JOIN (SELECT cl.user_id, i.date, sum(i.amount) AS amount
                      FROM expense_claims cl JOIN expense_items i ON i.claim_id = cl.id
                     WHERE cl.deleted_at IS NULL AND cl.submitted_at IS NOT NULL AND i.date BETWEEN ${from}::date AND ${to}::date
+                      ${among(run, Prisma.sql`cl.user_id`)}
                       AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
                                        WHERE wd.key = 'expense_claim' AND wd.version = cl.workflow_version
                                          AND st ->> 'code' = cl.status AND st ->> 'category' = 'CANCELLED')
-                    GROUP BY 1, 2) ex ON ex.user_id = f.user_id AND ex.date = f.date
-       WHERE f.edition = ${run.edition} AND f.date BETWEEN ${from}::date AND ${to}::date`;
-    return Prisma.sql`SELECT x.* FROM (${row}) x WHERE x.shown ${run.own.no_visits === true ? Prisma.sql`AND x.no_visits` : Prisma.empty}`;
+                    GROUP BY 1, 2) ex ON ex.user_id = f.user_id AND ex.date = f.date`;
+    return Prisma.sql`SELECT x.* FROM (${row}) x ${run.own.no_visits === true ? Prisma.sql`WHERE x.no_visits` : Prisma.empty}`;
   },
 });
 

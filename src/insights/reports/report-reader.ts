@@ -1,13 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { HIDDEN_WHY } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
+import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import { isSubtree, type ScopeGrant } from '../../rbac/scope.js';
+import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
 import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
 import { ReportAccess } from './report-access.js';
-import type { ColumnDef, ColumnType, RawRow, ReportDataset, ReportRun } from './report-types.js';
+import type { ColumnDef, ColumnType, FactPlace, RawRow, ReportDataset, ReportRun } from './report-types.js';
 
 export type Sort = { key: string; dir: 'ASC' | 'DESC' };
 export type HiddenWhy = (typeof HIDDEN_WHY)[number];
@@ -24,12 +26,21 @@ export type Totals = {
 export type ReportCursor = (string | null)[];
 type OrderTerm = { sql: Prisma.Sql; dir: 'ASC' | 'DESC'; cast: string };
 
+/** Up to so many people the sources are asked for these people only (`ReportRun.only`) */
+const FEW = 2_000;
 const NAME = /^[a-z][a-z0-9_]*$/;
 /** Column of the rows; the key comes from a definition, never from a request, and is checked all the same. */
 const at = (alias: string, key: string): Prisma.Sql => {
   if (!NAME.test(key)) throw new Error(`bad column: ${key}`);
   return Prisma.raw(`${alias}."${key}"`);
 };
+/** The same for the further columns of a source (`Extra`), whose names begin with `__`. */
+const extra = (alias: string, key: string): Prisma.Sql => {
+  if (!/^__[a-z0-9_]+$/.test(key)) throw new Error(`bad column: ${key}`);
+  return Prisma.raw(`${alias}."${key}"`);
+};
+/** Reasons that make a sum unknown; NO_BASE of one day does not */
+const UNKNOWN = Prisma.sql`('RETENTION', 'BUILDING')`;
 const NUMBERS: ReadonlySet<ColumnType> = new Set(['COUNT', 'NUMBER', 'MONEY', 'PERCENT', 'DISTANCE', 'DURATION']);
 const CAST: Partial<Record<ColumnType, string>> = { DATE: 'date', DATETIME: 'timestamptz', BOOLEAN: 'boolean' };
 const castOf = (t: ColumnType) => (NUMBERS.has(t) ? 'numeric' : (CAST[t] ?? 'text'));
@@ -54,10 +65,27 @@ export class ReportReader {
     private readonly figures: FigureReader,
   ) {}
 
-  /** All rows of the run that the caller may see; alias-free, with `__name`, `__code`, `__inactive`. */
+  /**
+   * All rows of the run that the caller may see; alias-free, with `__name`, `__code`, `__inactive`. `__row` is false for a
+   * day that is no row of the report but has a value nobody can know any more or yet: it makes the total unknown (§4.2a).
+   */
   async rows(tx: Tx, run: ReportRun, ds: ReportDataset, q: string | undefined): Promise<Prisma.Sql> {
-    const s = await ds.source(run, tx);
     const today = run.c.today;
+    const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+    const who = [
+      ...(this.access.all(run.open) ? [] : [this.access.person(run.open, Prisma.sql`u.id`, today)]),
+      ...(run.includeInactive ? [] : [Prisma.sql`u.status = 'ACTIVE'`]),
+      ...(like ? [Prisma.sql`(u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})`] : []),
+    ];
+    const s = await ds.source(
+      { ...run, only: await this.few(tx, run, who, []), inside: (f) => this.placed(run, null, f) },
+      tx,
+    );
+    /** what belongs to a column is closed together with it */
+    const closable = (key: string, x: Prisma.Sql) => {
+      const gate = run.columnOpen.get(key);
+      return gate ? Prisma.sql`CASE WHEN ${this.gate(run, gate)} THEN ${x} END` : x;
+    };
     const cols: Prisma.Sql[] = [];
     for (const key of ds.columns) {
       const c = run.def.columns.find((x) => x.key === key);
@@ -68,30 +96,116 @@ export class ReportReader {
         continue;
       }
       // a column with keys of its own: its values are of the caller, and of the people open to them with those keys (§2.8b)
-      const open = Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person([gate], Prisma.sql`s.user_id`, today)})`;
-      const some = NUMBERS.has(c.type) ? Prisma.sql`${at('s', key)} <> 0` : Prisma.sql`${at('s', key)} IS NOT NULL`;
+      const open = this.gate(run, gate);
       cols.push(
         Prisma.sql`CASE WHEN ${open} THEN ${at('s', key)} END AS ${as}`,
-        Prisma.sql`(NOT ${open} AND ${some}) IS TRUE AS ${Prisma.raw(`"${key}__h"`)}`,
+        // always said, also when there is nothing behind it: otherwise the reason would tell that there is something
+        Prisma.sql`NOT ${open} AS ${Prisma.raw(`"${key}__h"`)}`,
       );
     }
-    for (const key of (typeof ds.extra === 'function' ? ds.extra(run) : ds.extra) ?? [])
-      cols.push(Prisma.sql`s.${Prisma.raw(`"${key}"`)}`);
-    for (const key of ds.reasons ?? []) cols.push(Prisma.sql`${at('s', `${key}__r`)} AS ${Prisma.raw(`"${key}__r"`)}`);
-    const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
-    return Prisma.sql`
+    for (const x of (typeof ds.extra === 'function' ? ds.extra(run) : ds.extra) ?? []) {
+      const { key, of } = typeof x === 'string' ? { key: x, of: '' } : x;
+      cols.push(Prisma.sql`${closable(of, extra('s', key))} AS ${Prisma.raw(`"${key}"`)}`);
+    }
+    const why = (ds.reasons ?? []).map((key) => ({ key, sql: closable(key, at('s', `${key}__r`)) }));
+    for (const { key, sql } of why) cols.push(Prisma.sql`${sql} AS ${Prisma.raw(`"${key}__r"`)}`);
+    const present = this.present(run, ds);
+    const unknown = why.map(({ sql }) => Prisma.sql`${sql} IN ${UNKNOWN}`);
+    const kept = ds.presence && unknown.length ? Prisma.sql`(${present} OR ${Prisma.join(unknown, ' OR ')})` : present;
+    const rows = Prisma.sql`
       SELECT s.key, s.user_id, s.day, u.full_name AS "__name", u.employee_code AS "__code", u.status <> 'ACTIVE' AS "__inactive",
-             ${Prisma.join(cols, ', ')}
+             ${present} AS "__row", ${Prisma.join(cols, ', ')}
         FROM (${s}) s JOIN users u ON u.id = s.user_id
-       WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, today)} AND ${this.within(run, null)}
+       WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, today)} AND ${this.within(run, ds, null)}
+         AND ${kept}
          ${run.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}
          ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}`;
+    const after = ds.after?.(run);
+    return after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows;
   }
 
-  /** "The row lies in the filters of the run", by the place of the person on the day of the row. */
-  private within(run: ReportRun, limit: Scoped['limit']): Prisma.Sql {
-    const scoped: Scoped = { subject: { kind: 'ORG' }, filters: run.filters, limit };
-    return this.figures.within(scoped, run.c.today, {
+  /** The rows of the report itself, without the days that only make a total unknown. */
+  shown(rows: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`SELECT w.* FROM (${rows}) w WHERE w."__row"`;
+  }
+
+  /** Why rows of the period can be missing, or their figures: some of its days are not calculated. */
+  gap(run: ReportRun, ds: ReportDataset): 'BUILDING' | 'RETENTION' | null {
+    if (!ds.gap) return null;
+    return run.ready ? (ds.gap(run) as 'BUILDING' | 'RETENTION' | null) : 'BUILDING';
+  }
+
+  /** Those of these people whose values in a column with keys of its own are open to the caller. */
+  async openTo(tx: Tx, run: ReportRun, key: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
+    const gate = run.columnOpen.get(key);
+    if (!gate || !ids.length) return new Set(ids);
+    const list = await tx.$queryRaw<{ id: string }[]>`
+      SELECT s.user_id::text AS id FROM unnest(${ids}::uuid[]) AS s(user_id) WHERE ${this.gate(run, gate)}`;
+    return new Set(list.map((x) => x.id));
+  }
+
+  /** The row `s` is of the caller, or of a person open to them with the keys of the column. */
+  private gate(run: ReportRun, gate: Visible): Prisma.Sql {
+    return Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person([gate], Prisma.sql`s.user_id`, run.c.today)})`;
+  }
+
+  /** "Something that the caller may see makes this row": work of others that is closed to them must not show as a row. */
+  private present(run: ReportRun, ds: ReportDataset): Prisma.Sql {
+    if (!ds.presence) return Prisma.sql`TRUE`;
+    const also = Object.entries(ds.presence.also).flatMap(([key, flag]) => {
+      const gate = run.columnOpen.get(key);
+      return gate ? [Prisma.sql`(s.${Prisma.raw(`"${flag}"`)} AND ${this.gate(run, gate)})`] : [];
+    });
+    return Prisma.sql`(${Prisma.join([Prisma.raw(`s."${ds.presence.always}"`), ...also], ' OR ')})`;
+  }
+
+  /**
+   * The people who can have a row at all, when they are few; null = many. Wider than `within` on purpose (a place at any
+   * time until the end of the period, whatever the structure was on that day), so nobody with a row is ever missing.
+   */
+  private async few(
+    tx: Tx,
+    run: ReportRun,
+    who: readonly Prisma.Sql[],
+    limits: readonly NonNullable<Scoped['limit']>[],
+  ): Promise<string[] | null> {
+    const { nodeId, territoryNodeId, teamId, userId } = run.filters;
+    const until = Prisma.sql`${run.days.to}::date`;
+    const placed = (tree: string, above: Prisma.Sql) => Prisma.sql`u.id IN (
+      SELECT pa.user_id FROM node_user_assignments pa
+        JOIN hierarchy_closure_history ph ON ph.tree_key = pa.tree_key AND ph.descendant_id = pa.node_id
+       WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until} AND ph.valid_from <= ${until}
+         AND ${above})`;
+    const under = (id: string) => Prisma.sql`ph.ancestor_id = ${id}::uuid`;
+    const all = [
+      ...who,
+      ...(nodeId ? [placed(REPORTING_TREE, under(nodeId))] : []),
+      ...(territoryNodeId ? [placed(TERRITORY_TREE, under(territoryNodeId))] : []),
+      ...(teamId
+        ? [Prisma.sql`u.id IN (SELECT tm.user_id FROM team_memberships tm WHERE tm.team_id = ${teamId}::uuid)`]
+        : []),
+      ...(userId ? [Prisma.sql`u.id = ${userId}::uuid`] : []),
+      ...limits.map((l) =>
+        placed(
+          l.treeKey,
+          Prisma.sql`ph.depth <= ${l.maxDepth} AND ph.ancestor_id IN (
+            SELECT la.node_id FROM node_user_assignments la
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', run.c.today)})`,
+        ),
+      ),
+    ];
+    const list = await tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`;
+    return list.length > FEW ? null : list.map((u) => u.id);
+  }
+
+  /**
+   * "The row lies in the filters of the run", by the place of the person on the day of the row. A row that was made of
+   * several days has asked this for each of them already (`inside`).
+   */
+  private within(run: ReportRun, ds: ReportDataset, limit: Scoped['limit']): Prisma.Sql {
+    if (ds.within === 'SOURCE') return Prisma.sql`TRUE`;
+    return this.placed(run, limit, {
       user: Prisma.sql`s.user_id`,
       org: placeOn('s', REPORTING_TREE),
       territory: placeOn('s', TERRITORY_TREE),
@@ -99,34 +213,41 @@ export class ReportReader {
     });
   }
 
+  private placed(run: ReportRun, limit: Scoped['limit'], f: FactPlace): Prisma.Sql {
+    return this.figures.within({ subject: { kind: 'ORG' }, filters: run.filters, limit }, run.c.today, f);
+  }
+
   /** Is the structure of the past complete for the filters of this run? */
-  structureReady(tx: Tx, run: ReportRun): Promise<boolean> {
+  structureReady(tx: Tx, run: Pick<ReportRun, 'filters'>): Promise<boolean> {
     return this.figures.structureReady(tx, { subject: { kind: 'ORG' }, filters: run.filters, limit: null });
   }
 
   async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals> {
     const wanted = run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
     const me = run.c.auth.userId;
-    const totals = ds.totals?.(run) ?? {};
-    const parts: Prisma.Sql[] = [Prisma.sql`count(*)::int AS n`];
+    // a day that is no row counts with its reasons only
+    const inRow = (x: Prisma.Sql) => (ds.presence ? Prisma.sql`CASE WHEN r."__row" THEN ${x} END` : x);
+    const named = (key: string) => (key.startsWith('__') ? extra('r', key) : at('r', key));
+    const totals = ds.totals?.(run, (key) => inRow(named(key))) ?? {};
+    const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`];
     wanted.forEach((c, i) => {
-      const x = at('r', c.key);
+      const x = inRow(at('r', c.key));
       const as = (p: string) => Prisma.raw(`"${p}${i}"`);
       const own = totals[c.key];
       if (c.total === 'OWN' && !own) throw new Error(`Report dataset ${ds.key} has no total for ${c.key}`);
-      parts.push(Prisma.sql`(${own ?? Prisma.sql`COALESCE(sum(${x}), 0)`})::text AS ${as('t')}`);
+      parts.push(Prisma.sql`(${own?.value ?? Prisma.sql`COALESCE(sum(${x}), 0)`})::text AS ${as('t')}`);
       if (ds.reasons?.includes(c.key)) {
-        const r = at('r', `${c.key}__r`);
+        const r = named(own?.reason ?? `${c.key}__r`);
         parts.push(
           Prisma.sql`CASE WHEN bool_or(${r} = 'RETENTION') THEN 'RETENTION' WHEN bool_or(${r} = 'BUILDING') THEN 'BUILDING' END AS ${as('r')}`,
         );
       }
       if (run.columnOpen.has(c.key))
         parts.push(
-          Prisma.sql`COALESCE(bool_or(${at('r', `${c.key}__h`)}), FALSE) AS ${as('h')}`,
+          Prisma.sql`COALESCE(bool_or(${inRow(at('r', `${c.key}__h`))}), FALSE) AS ${as('h')}`,
           Prisma.sql`COALESCE(bool_or(${x} <> 0), FALSE) AS ${as('s')}`,
         );
-      if (this.isLocation(run, c))
+      if (this.isLocationSum(run, c.key))
         parts.push(
           Prisma.sql`(array_agg(DISTINCT r.user_id::text) FILTER (WHERE ${x} <> 0 AND r.user_id <> ${me}::uuid))[1:2] AS ${as('p')}`,
         );
@@ -134,12 +255,14 @@ export class ReportReader {
     const [t] = await tx.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.join(parts, ', ')} FROM (${rows}) r`;
     const out: Totals = { count: Number(t!.n), values: {}, reasons: {}, hidden: false, behind: [] };
     const behind = new Set<string>();
-    const gap = ds.gap?.(run) ?? null;
+    const gap = this.gap(run, ds);
+    // what the closure froze is complete, whatever is still being filled today
+    const frozen = (key: string) => run.edition === 'CLOSED' && ds.frozen?.includes(key) === true;
     wanted.forEach((c, i) => {
       const hidden = t![`h${i}`] === true;
       out.hidden ||= hidden;
       const reason =
-        (gap && ds.reasons?.includes(c.key) ? gap : null) ??
+        (gap && ds.reasons?.includes(c.key) && !frozen(c.key) ? gap : null) ??
         (t![`r${i}`] as string | null | undefined) ??
         (hidden && t![`s${i}`] === false ? 'SCOPE' : t![`t${i}`] === null ? 'NO_BASE' : null);
       out.values[c.key] = reason ? null : (t![`t${i}`] as string);
@@ -151,9 +274,18 @@ export class ReportReader {
     return out;
   }
 
-  /** Does the column hold location data of the person of the row? (§2.8b, by its keys and not by its name) */
+  /**
+   * Does the column say something about where the person of the row was? (§2.8b, by its keys and not by its name or
+   * type: a place, a time, a gap or the mere row of a report on positions as much as a distance)
+   */
   isLocation(run: ReportRun, c: ColumnDef): boolean {
-    return [...run.def.viewKeys, ...(c.requires ?? [])].includes('gps.timeline.view') && NUMBERS.has(c.type);
+    return [...run.def.viewKeys, ...(c.requires ?? [])].includes(PERM.gpsTimelineView);
+  }
+
+  /** A sum over people tells of one person only when nobody else is behind it; only numbers are summed. */
+  private isLocationSum(run: ReportRun, key: string): boolean {
+    const c = run.def.columns.find((x) => x.key === key);
+    return !!c && NUMBERS.has(c.type) && this.isLocation(run, c);
   }
 
   /** The order asked for, then the order of the report, then name, day and key: no two rows are equal in it. */
@@ -201,7 +333,7 @@ export class ReportReader {
                ', ',
              )}
         FROM (${rows}) r
-       ${o.after ? Prisma.sql`WHERE ${this.behind(terms, o.after)}` : Prisma.empty}
+       WHERE r."__row" ${o.after ? Prisma.sql`AND ${this.behind(terms, o.after)}` : Prisma.empty}
        ORDER BY ${Prisma.join(
          terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
          ', ',
@@ -238,7 +370,15 @@ export class ReportReader {
       else if (r[`${key}__h`] === true) reasons[key] = 'SCOPE';
       if (reasons[key]) r[key] = null;
     }
-    return { key: String(r.key), userId: r.__user as string | null, day: r.__day as string, values: r, reasons };
+    const place = r.__at instanceof Date ? { placeDay: r.__at.toISOString().slice(0, 10) } : {};
+    return {
+      key: String(r.key),
+      userId: r.__user as string | null,
+      day: r.__day as string,
+      ...place,
+      values: r,
+      reasons,
+    };
   }
 
   /** Points of the chart: the sums of these columns per day or per code, of all rows. */
@@ -247,17 +387,30 @@ export class ReportReader {
     run: ReportRun,
     ds: ReportDataset,
     rows: Prisma.Sql,
-  ): Promise<{ key: string; values: (string | null)[] }[]> {
+  ): Promise<{ key: string; values: (string | null)[]; behind: string[] | null }[]> {
     const chart = run.def.chart!;
-    const by = chart.by === 'DAY' ? Prisma.sql`r.day::text` : Prisma.sql`${at('r', chart.by)}::text`;
+    const me = run.c.auth.userId;
+    const located = chart.series.filter((k) => this.isLocationSum(run, k));
+    const col = (key: string) =>
+      ds.presence ? Prisma.sql`CASE WHEN r."__row" THEN ${at('r', key)} END` : at('r', key);
+    // the other people behind a point: two are enough to know that it is not one person
+    const behind = located.length
+      ? Prisma.sql`(array_agg(DISTINCT r.user_id::text) FILTER (WHERE r.user_id <> ${me}::uuid AND (${Prisma.join(
+          located.map((k) => Prisma.sql`${col(k)} <> 0`),
+          ' OR ',
+        )})))[1:2]`
+      : Prisma.sql`NULL::text[]`;
+    const by = chart.by === 'DAY' ? Prisma.sql`r.day::text` : Prisma.sql`${col(chart.by)}::text`;
     const sums = chart.series.map((k) => {
-      if (k === 'count') return Prisma.sql`count(*)::text`;
-      const x = Prisma.sql`sum(${at('r', k)})::text`;
+      if (k === 'count') return Prisma.sql`(count(*) FILTER (WHERE r."__row"))::text`;
+      const x = Prisma.sql`sum(${col(k)})::text`;
       // with one value missing the sum is unknown, never smaller (§2.6)
-      return ds.reasons?.includes(k) ? Prisma.sql`CASE WHEN count(${at('r', `${k}__r`)}) = 0 THEN ${x} END` : x;
+      return ds.reasons?.includes(k)
+        ? Prisma.sql`CASE WHEN count(*) FILTER (WHERE ${at('r', `${k}__r`)} IN ${UNKNOWN}) = 0 THEN ${x} END`
+        : x;
     });
-    const list = await tx.$queryRaw<{ key: string; values: (string | null)[] }[]>`
-      SELECT ${by} AS key, ARRAY[${Prisma.join(sums, ', ')}] AS values FROM (${rows}) r
+    const list = await tx.$queryRaw<{ key: string; values: (string | null)[]; behind: string[] | null }[]>`
+      SELECT ${by} AS key, ARRAY[${Prisma.join(sums, ', ')}] AS values, ${behind} AS behind FROM (${rows}) r
        WHERE ${by} IS NOT NULL GROUP BY 1 ORDER BY 1`;
     return list;
   }
@@ -266,24 +419,41 @@ export class ReportReader {
    * Did somebody who is not in this list do work that these filters count, on a day in the caller's own part of the
    * structure: a person out of the caller's scope today, or one who left (P11-C4: their work stays in the figures)?
    * Only that it is so and which of the two (P11-C64), never who or how much (§2.8). Of somebody out of the caller's
-   * scope it is not said that they left.
+   * scope it is not said that they left. A report on positions does not say NOT_VISIBLE: the figures above it leave these
+   * people out as well (§2.8b), and each of them says so itself.
    */
   async hiddenPeople(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<HiddenWhy[]> {
     if (run.includeInactive && this.access.all(run.open)) return [];
-    const s = await ds.source(run, tx);
-    const visible = this.access.person(run.open, Prisma.sql`s.user_id`, run.c.today);
+    const visible = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
     const why = new Set<HiddenWhy>();
     for (const v of run.open) {
       // somebody who sees only themself has no team whose work could be missing
       if (v.grants.some((g) => g.scope !== 'ORG' && !isSubtree(g.scope))) continue;
-      const parts = v.grants.map((g) => this.within(run, g.scope === 'ORG' ? null : this.limit(run, g)));
-      const some = (who: Prisma.Sql) => Prisma.sql`
-        EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id WHERE ${andAll(parts)} AND ${who})`;
-      const [x] = await tx.$queryRaw<{ left: boolean; unseen: boolean }[]>`
-        SELECT ${run.includeInactive ? Prisma.sql`FALSE` : some(Prisma.sql`u.status <> 'ACTIVE' AND ${visible}`)} AS left,
-               ${some(Prisma.sql`NOT ${visible}`)} AS unseen`;
-      if (x?.left) why.add('LEFT');
-      if (x?.unseen) why.add('NOT_VISIBLE');
+      const limits = v.grants.flatMap((g) => (g.scope === 'ORG' ? [] : [this.limit(run, g)]));
+      const each = v.grants.map((g) => (g.scope === 'ORG' ? null : this.limit(run, g)));
+      const parts = each.map((l) => this.within(run, ds, l));
+      const after = ds.after?.(run);
+      if (after) {
+        const gate = run.columnOpen.get(after.column);
+        const x = at('s', after.column);
+        parts.push(after.where(gate ? Prisma.sql`CASE WHEN ${this.gate(run, gate)} THEN ${x} END` : x));
+      }
+      const id = Prisma.sql`u.id`;
+      const kinds: [HiddenWhy, Prisma.Sql][] = run.def.viewKeys.includes(PERM.gpsTimelineView)
+        ? []
+        : [['NOT_VISIBLE', Prisma.sql`NOT ${visible(id)}`]];
+      if (!run.includeInactive) kinds.push(['LEFT', Prisma.sql`u.status <> 'ACTIVE' AND ${visible(id)}`]);
+      for (const [k, who] of kinds) {
+        if (why.has(k)) continue;
+        // usually nobody: then no row has to be read
+        const only = await this.few(tx, run, [who], limits);
+        if (only?.length === 0) continue;
+        const s = await ds.source({ ...run, only, inside: (f) => andAll(each.map((l) => this.placed(run, l, f))) }, tx);
+        const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id WHERE ${andAll(parts)} AND ${this.present(run, ds)}
+                            AND ${who}) AS some`;
+        if (x?.some) why.add(k);
+      }
     }
     return HIDDEN_WHY.filter((w) => why.has(w));
   }
@@ -301,7 +471,7 @@ export class ReportReader {
        AND ${this.access.node(run.open, tree, Prisma.sql`n.id`, today)})`;
     const list = await tx.$queryRaw<{ user_id: string; day: string; name: string | null }[]>`
       SELECT x.user_id::text, x.day::text, COALESCE(${name(REPORTING_TREE)}, ${name(TERRITORY_TREE)}) AS name
-        FROM (SELECT DISTINCT * FROM unnest(${rows.map((r) => r.userId)}::uuid[], ${rows.map((r) => r.day)}::date[]) AS t(user_id, day)) x`;
+        FROM (SELECT DISTINCT * FROM unnest(${rows.map((r) => r.userId)}::uuid[], ${rows.map((r) => r.placeDay ?? r.day)}::date[]) AS t(user_id, day)) x`;
     return new Map(list.flatMap((r) => (r.name ? [[`${r.user_id}|${r.day}`, r.name] as const] : [])));
   }
 }

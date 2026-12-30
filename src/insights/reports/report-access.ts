@@ -36,7 +36,10 @@ export function refuseReport(r: Refusal): AppError {
 
 /** May the caller see this column at all? A key of its own is needed whatever opened the report. */
 export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
-  (!c.module || v.modules.has(c.module)) && (c.requires ?? []).every((k) => v.permissions.has(k));
+  !c.off &&
+  (!c.module || v.modules.has(c.module)) &&
+  (c.modules ?? []).every((m) => v.modules.has(m)) &&
+  (c.requires ?? []).every((k) => v.permissions.has(k));
 
 /** Who may read which rows of a report. The scope of every key counts, and one of several openings is enough. */
 @Injectable()
