@@ -14,6 +14,8 @@ import {
 
 const N = Number(process.env.PERF_N ?? 5_000);
 const DAYS = Number(process.env.PERF_DAYS ?? 60);
+/** Days of history of the raw records (visits, plan items, tasks): at least 40 (review of the speed, point 8). */
+const HISTORY = Math.max(40, Number(process.env.PERF_HISTORY_DAYS ?? 40));
 const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const ceiling = (name: string, ms: number) => Number(process.env[`PERF_${name}_CEILING_MS`] ?? ms);
 const D = (day: string) => new Date(`${day}T00:00:00Z`);
@@ -24,9 +26,11 @@ const MAP_LAYERS = 'customers,visits_planned,visits_completed,visits_pending,ter
  * PHASE11_CONTRACT §7.1 / §7.2 (B9, review of 5828ac4): the calendar of a node over 42 days with every layer — which
  * since the repairs also asks a PEOPLE breakdown per view key for `hiddenPeople` — as the organization's admin and as a
  * manager without the whole-organization right, and the map with every layer. 5 000 people (Root > 100 areas > 10
- * teams > 49 places, one person on each of the first 5 000 places), DAYS days of facts, 10 customers and 8 completed
- * visits a day per person, 500 beats of 10 customers, 1 000 geofences. p95 of 20 requests after two not counted; the
- * limit is the one of the other insight routes (breakdown, 1 s).
+ * teams > 49 places, one person on each of the first 5 000 places), DAYS days of facts, 10 customers per person and
+ * HISTORY (≥ 40) days of raw records: 8 completed visits, 10 plan items (8 done, 1 missed, 1 pending; planned from today
+ * on, 6 days ahead) and 5 tasks a day per person (about 1.6 M visits, 2.3 M plan items, 1.2 M tasks for 5 000), 500
+ * beats of 10 customers, 1 000 geofences. p95 of 20 requests after two not counted; the limit is the one of the other
+ * insight routes (breakdown, 1 s).
  */
 describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
   let h: Harness;
@@ -117,16 +121,60 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
               19.8 + random() * 0.6, 73.6 + random() * 0.6, u.id, now()
          FROM users u CROSS JOIN generate_series(1, 10) g WHERE u.tenant_id = '${t}'::uuid AND u.employee_code LIKE 'CM-%'`,
     );
+    const state = (key: string, categories: string) =>
+      `(SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+         WHERE wd.tenant_id = '${t}'::uuid AND wd.key = '${key}' AND s ->> 'category' IN (${categories})
+         ORDER BY wd.version DESC, s ->> 'code' LIMIT 1)`;
+    const people = `SELECT id, assigned_user_id, lat, lng, row_number() OVER (PARTITION BY assigned_user_id ORDER BY code) AS k
+                      FROM customers WHERE tenant_id = '${t}'::uuid AND code LIKE 'CMC-%'`;
+    // HISTORY days of completed visits, 8 a day per person (check-in beside the customer)
     await sql(
-      `WITH w AS (SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-                   WHERE wd.tenant_id = '${t}'::uuid AND wd.key = 'visit' AND s ->> 'category' = 'DONE'
-                   ORDER BY wd.version DESC LIMIT 1),
-            c AS (SELECT id, assigned_user_id, lat, lng, row_number() OVER (PARTITION BY assigned_user_id ORDER BY code) AS k
-                    FROM customers WHERE tenant_id = '${t}'::uuid AND code LIKE 'CMC-%')
+      `WITH w AS ${state('visit', "'DONE'")}, c AS (${people})
        INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, workflow_version, check_in_lat, check_in_lng, completed_at)
-       SELECT gen_random_uuid(), '${t}'::uuid, c.id, c.assigned_user_id, '${yesterday}'::date, w.code, w.version, c.lat + 0.0003, c.lng + 0.0003,
-              '${yesterday}T08:00:00Z'::timestamptz
-         FROM c CROSS JOIN w WHERE c.k <= 8`,
+       SELECT gen_random_uuid(), '${t}'::uuid, c.id, c.assigned_user_id, d::date, w.code, w.version, c.lat + 0.0003, c.lng + 0.0003,
+              d::date + time '08:00'
+         FROM c CROSS JOIN w CROSS JOIN generate_series(current_date - ${HISTORY}, current_date - 1, interval '1 day') d
+        WHERE c.k <= 8`,
+    );
+    // one weekly plan in force per person; 10 plan items a day from HISTORY days ago to 6 days ahead
+    const period = await h.owner.planningPeriod.create({
+      data: { tenantId: t, kind: 'WEEK', startDate: D('2020-01-06'), endDate: D('2020-01-12') },
+    });
+    await sql(
+      `WITH w AS ${state('plan', "'IN_PROGRESS', 'DONE'")}
+       INSERT INTO plans (id, tenant_id, period_id, kind, status, workflow_version, owner_user_id, origin)
+       SELECT gen_random_uuid(), '${t}'::uuid, '${period.id}'::uuid, 'WEEK', w.code, w.version, u.id, 'OWN'
+         FROM users u CROSS JOIN w WHERE u.tenant_id = '${t}'::uuid AND u.employee_code LIKE 'CM-%'`,
+    );
+    await sql(
+      `WITH c AS (${people}), pl AS (SELECT id, owner_user_id FROM plans WHERE tenant_id = '${t}'::uuid AND period_id = '${period.id}'::uuid)
+       INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, date, sequence, state)
+       SELECT gen_random_uuid(), '${t}'::uuid, pl.id, 'VISIT', c.assigned_user_id, c.id, d::date, c.k,
+              CASE WHEN d::date >= current_date THEN 'PLANNED' WHEN c.k <= 8 THEN 'EXECUTED' WHEN c.k = 9 THEN 'MISSED' ELSE 'PENDING' END
+         FROM c JOIN pl ON pl.owner_user_id = c.assigned_user_id
+        CROSS JOIN generate_series(current_date - ${HISTORY}, current_date + 6, interval '1 day') d`,
+    );
+    // 5 tasks a day per person, done before today, open from today on
+    await sql(
+      `WITH done AS ${state('task', "'DONE'")}, open AS ${state('task', "'OPEN', 'IN_PROGRESS'")}
+       INSERT INTO tasks (id, tenant_id, batch_id, title, category_code, due_at, assignee_user_id, status, workflow_version)
+       SELECT gen_random_uuid(), '${t}'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 'Task ' || g, 'GENERAL',
+              d::date + time '06:00', u.id,
+              CASE WHEN d::date < current_date THEN done.code ELSE COALESCE(open.code, done.code) END,
+              CASE WHEN d::date < current_date THEN done.version ELSE COALESCE(open.version, done.version) END
+         FROM users u CROSS JOIN done LEFT JOIN open ON TRUE
+        CROSS JOIN generate_series(current_date - ${HISTORY}, current_date + 6, interval '1 day') d
+        CROSS JOIN generate_series(1, 5) g
+        WHERE u.tenant_id = '${t}'::uuid AND u.employee_code LIKE 'CM-%'`,
+    );
+    log(
+      `raw records: ${JSON.stringify(
+        await h.owner.$queryRawUnsafe(
+          `SELECT (SELECT count(*) FROM visits WHERE tenant_id = '${t}'::uuid)::int AS visits,
+                  (SELECT count(*) FROM plan_items WHERE tenant_id = '${t}'::uuid)::int AS plan_items,
+                  (SELECT count(*) FROM tasks WHERE tenant_id = '${t}'::uuid)::int AS tasks`,
+        ),
+      )}`,
     );
     await sql(
       `INSERT INTO beats (id, tenant_id, code, name) SELECT gen_random_uuid(), '${t}'::uuid, 'CMB-' || g, 'Beat ' || g FROM generate_series(1, 500) g`,
@@ -157,6 +205,9 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
       'users',
       'customers',
       'visits',
+      'plans',
+      'plan_items',
+      'tasks',
       'beats',
       'beat_customers',
       'beat_assignments',
