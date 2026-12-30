@@ -23,7 +23,8 @@ export const exportKeys = (def: Pick<ReportDef, 'exportKeys'>): string[] => [PER
 
 /**
  * The sets of keys that open a report (§4.1, §8.2b): its own view keys, or `report.data.view` in their place. For a file
- * each set also holds the keys of the export, so the narrowest scope of all of them decides what is in it.
+ * each set also holds the keys of the export: a row is in it only when it lies in the scope of every one of them (a part
+ * of the reporting tree and a part of the territory tree: in both).
  */
 export function reportSets(
   def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
@@ -83,6 +84,18 @@ export class ReportAccess {
   visible(auth: AuthContext, sets: readonly string[][]): Visible[] {
     const all = sets.map((keys) => this.figures.scope.visible(auth, keys, 'all'));
     return [...new Map(all.map((v) => [JSON.stringify(v.grants), v])).values()];
+  }
+
+  /**
+   * The openings of a file are not those of the screen: it holds only the area that the caller may export. It says
+   * nothing about rows, only about scopes. null: no file for the caller.
+   */
+  narrower(auth: AuthContext, def: ReportDef, v: Viewer): boolean | null {
+    const [view, file] = (['VIEW', 'EXPORT'] as const).map((p) => this.visible(auth, reportSets(def, v, p).sets));
+    if (!file!.length) return null;
+    const names = (open: Visible[]) =>
+      open.map((o) => JSON.stringify(o.grants.map((g) => JSON.stringify(g)).sort())).sort();
+    return names(view!).join() !== names(file!).join();
   }
 
   /** "The rows of this person are open to the caller today." */

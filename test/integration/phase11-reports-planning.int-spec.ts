@@ -11,6 +11,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Cell = string | boolean | null | { code: string } | { id: string; name: string; node?: string };
 type Line = { cells: Record<string, Cell>; reasons?: Record<string, string>; changedSinceClosure?: true };
@@ -70,6 +71,7 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
   let draft = '';
   const ids: Record<string, string> = {};
   const s: Record<string, WebSession> = {};
+  const userOf: Record<string, string> = {};
 
   beforeAll(async () => {
     h = await createHarness();
@@ -215,7 +217,20 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
         name: 'Viewer north',
         mobile: '9000007821',
         places: [['ORG_REPORTING', f.nodes.north]],
-        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW] }],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW, 'report.export.run'] }],
+      },
+      // sees the team Trail, may export the territory T2: Bea is in both, Ben only in the first, C only in the second
+      crossed: {
+        name: 'Viewer crossed',
+        mobile: '9000007823',
+        places: [
+          ['ORG_REPORTING', org.n.Trail!],
+          ['TERRITORY', f.nodes.t2],
+        ],
+        grants: [
+          { scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW] },
+          { scope: 'TERRITORY_SUBTREE', keys: ['report.export.run'] },
+        ],
       },
       // opens the reports without a view key: no phone numbers
       data: {
@@ -225,7 +240,17 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
         grants: [{ scope: 'ORG', keys: [...STANDARD, 'report.data.view'] }],
       },
     };
-    for (const v of Object.values(viewers)) await addFixViewer(h, f, v);
+    for (const [k, v] of Object.entries(viewers)) userOf[k] = await addFixViewer(h, f, v);
+    await o.nodeUserAssignment.create({
+      data: {
+        tenantId,
+        treeKey: 'TERRITORY',
+        nodeId: f.nodes.t2,
+        userId: org.p.Bea!,
+        isPrimary: true,
+        effectiveFrom: D('2026-11-01'),
+      },
+    });
     s.admin = await org.start();
     for (const [k, v] of Object.entries(viewers)) s[k] = await webLogin(h, f.T.code, v.mobile, DEMO_PASSWORD);
   }, 300_000);
@@ -617,6 +642,25 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     }
     const r = await run('RPT-13', { columns: ['outcome', 'visits'] }, 'north');
     expect([total(r, ['visits']), r.hiddenPeopleWhy]).toEqual(['11', ['NOT_VISIBLE']]);
+  });
+
+  it('a file holds only what lies in the scope of the view and in that of the export', async () => {
+    const who = (rows: Run['rows']) => [...new Set(rows.map((x) => shown(x, 'person')))].sort();
+    const file = (k: string, code: string, body: object) =>
+      reportFile(h, { tenantId: org.tenantId, userId: userOf[k]! }, code, body, 5);
+    for (const period of [OWN, WEEK]) {
+      const body = { columns: ['person'], filters: { period } };
+      const screen = who((await run('RPT-08', body, 'crossed')).rows);
+      const out = await file('crossed', 'RPT-08', body);
+      expect(screen).toEqual(period === OWN ? ['Bea@Trail', 'Ben@Trail'] : []);
+      expect([who(out.rows as Run['rows']), out.narrower]).toEqual([period === OWN ? ['Bea@Trail'] : [], true]);
+    }
+    // the customers need a key of their own to leave the system
+    expect((await post('RPT-10', {}, 'north')).status).toBe(200);
+    await expect(file('north', 'RPT-10', { filters: { period: WEEK } })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      details: { missing: ['customer.record.export'] },
+    });
   });
 
   it('without the customers no customer is named, and their filter is gone', async () => {

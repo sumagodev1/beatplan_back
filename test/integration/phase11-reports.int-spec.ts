@@ -1,14 +1,10 @@
 import { vi } from 'vitest';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
-import { ReportRunRequest } from '../../src/contracts/insights.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { ExportAccessService } from '../../src/insights/exports/export-access.js';
-import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
-import { type ReportCursor, ReportReader } from '../../src/insights/reports/report-reader.js';
+import { ReportReader } from '../../src/insights/reports/report-reader.js';
 import { type PreparedRun, ReportsService } from '../../src/insights/reports/reports.service.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -20,6 +16,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Coded = { code: string; label: string };
 type Cell =
@@ -706,37 +703,11 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   // ───────────────────────────── the frame for later modules ─────────────────────────────
 
-  /** What the export of B7b does: prepare, then rows by part and batch, in the state and rights of one request. */
   const file = async (who: string, code: string, input: object, limit: number) => {
     const userId =
       who === 'admin' ? (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id : ids[who]!;
-    const reports = h.app.get(ReportsService);
-    const access = h.app.get(ExportAccessService);
-    return h.app.get(PrismaService).withTenant(org.tenantId, async (tx) => {
-      const v = await access.viewer(tx, org.tenantId, userId);
-      if ('code' in v) throw new Error(v.code);
-      return access.as(v, async () => {
-        const c = await h.app.get(FiguresService).context(tx, v.auth, v.authz, v.modules, new Date());
-        const asked = await reports.prepare(tx, c, code, ReportRunRequest.parse(input), 'EXPORT');
-        const { report, parts, reordered } = reports.file(asked);
-        const rows: Run['rows'] = [];
-        let batches = 0;
-        for (const part of parts) {
-          let after: ReportCursor | null = null;
-          do {
-            const b: Awaited<ReturnType<ReportsService['batch']>> = await reports.batch(tx, report, {
-              part,
-              after,
-              limit,
-            });
-            rows.push(...(b.rows as Run['rows']));
-            after = b.next;
-            batches++;
-          } while (after);
-        }
-        return { rows, batches, parts, reordered, totals: await reports.totals(tx, report, {}) };
-      });
-    });
+    const out = await reportFile(h, { tenantId: org.tenantId, userId }, code, input, limit);
+    return { ...out, rows: out.rows as Run['rows'] };
   };
 
   it('a file gets the rows of the screen, in its order, batch by batch', async () => {
@@ -794,7 +765,9 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     const screen = await run('RPT-01', body, 'exporter');
     const own = screen.rows.filter((x) => /^P[12]@/.test(word(x.cells.person)));
     const out = await file('exporter', 'RPT-01', body, 2);
-    expect([screen.rows.length, own.length]).toEqual([9, 8]);
+    expect([screen.rows.length, own.length, out.narrower]).toEqual([9, 8, true]);
+    const scope = async (who: string) => (await get(who, '/reports/RPT-01')).body.data.exportNarrower as unknown;
+    expect([await scope('exporter'), await scope('narrow'), await scope('lead')]).toEqual([true, false, undefined]);
     expect(out.rows).toEqual(own);
     // 2300 on the screen without the 540 of P3
     expect([screen.totals.cells.worked, out.totals.cells.worked, out.totals.count]).toEqual(['2300', '1760', 8]);

@@ -558,6 +558,11 @@ export const ReportDefinition = z
     pickers: z.array(z.enum(FILTER_KINDS)),
     /** May I ask for people who are not active any more? */
     includeInactive: z.boolean(),
+    /**
+     * Is the scope in which I may export this report narrower than the one in which I see it (P11-C84)? Then the file can
+     * hold less than the screen, and the dialog says so. Absent: by my keys there is no file of this report
+     */
+    exportNarrower: z.boolean().optional(),
     filters: z.array(ReportFilterField),
     pageSizes: z.array(z.number().int()),
     /** The rows behind a row of this report: a run with `groupKey` = `key` of the row has these columns; null: none */

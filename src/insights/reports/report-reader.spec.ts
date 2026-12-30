@@ -13,7 +13,7 @@ const records: ReportDataset = {
   subject: 'RECORD',
   open: () => Prisma.sql`s.kind = ${'mine'}`,
   search: ['action'],
-  applies: ['CUSTOMER'],
+  applies: ['BEAT'],
   columns: ['action', 'who'],
   filters: [],
   source: () => Prisma.sql`SELECT 1`,
@@ -30,7 +30,7 @@ const definition = (over: Partial<ReportDef> = {}) =>
     viewKeys: [PERM.auditView],
     columns: [column(), column({ key: 'day', type: 'DATE' })],
     filters: [],
-    pickers: ['CUSTOMER'],
+    pickers: ['BEAT'],
     ...over,
   }) as unknown as ReportDef;
 
@@ -49,6 +49,9 @@ describe('rows that belong to no person', () => {
     expect(() => new ReportDatasets().register(open)).toThrow(/who may see/);
     const grouped = { key: 'g', columns: [], filters: [], groups: { of: open, sql: () => Prisma.sql`` } };
     expect(() => new ReportDatasets().register(grouped)).toThrow(/who may see/);
+    const inner = { ...grouped, groups: { ...grouped.groups, of: records } };
+    const twice = { ...grouped, key: 'gg', groups: { ...grouped.groups, of: inner } } as unknown as ReportDataset;
+    expect(() => new ReportDatasets().register(twice)).toThrow(/groups the groups/);
   });
 
   it('leaves out a definition that would need the person of a row', () => {
@@ -62,7 +65,7 @@ describe('rows that belong to no person', () => {
       { columns: [column({ kpi: 'visits_completed' })] },
       { columns: [column({ key: 'who', type: 'PERSON' })] },
       { columns: [column({ key: 'person', type: 'PERSON' })] },
-      ...(['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'BEAT'] as const).map((k) => ({ pickers: [k] })),
+      ...(['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER'] as const).map((k) => ({ pickers: [k] })),
       { dataset: 'g', columns: [column()], pickers: ['EMPLOYEE'] },
     ];
     for (const w of wrong) expect(datasets.complete(definition(w)), JSON.stringify(w)).toBe(false);
