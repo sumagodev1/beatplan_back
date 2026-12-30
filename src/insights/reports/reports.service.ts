@@ -25,6 +25,7 @@ import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import {
   columnOpen,
+  columnSets,
   exportKeys,
   PICKER_OF,
   pickersOf,
@@ -370,7 +371,13 @@ export class ReportsService {
         file: purpose === 'EXPORT',
         fileKeys,
         columnOpen: new Map(
-          gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, [...x.requires!, ...fileKeys], 'all')]),
+          gates.map((x) => [
+            x.key,
+            this.access.visible(
+              c.auth,
+              columnSets(x, c.viewer).map((keys) => [...keys, ...fileKeys]),
+            ),
+          ]),
         ),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),

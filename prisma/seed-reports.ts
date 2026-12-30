@@ -190,7 +190,7 @@ const COVERAGE_STATES = coded({
 });
 const CUSTOMERS = { module: 'customers' };
 /** When and how often somebody was at a customer: only for whoever may see visits, as in the customer's own timeline */
-const VISITED = { requires: ['visit.record.view'], module: 'visits' };
+const VISITED = { requires: ['visit.record.view'], byDataView: true as const, module: 'visits' };
 const CUSTOMER = col('customer', 'CUSTOMER', L('Customer', 'ग्राहक', 'ग्राहक'), { term: 'customer', ...CUSTOMERS });
 const BEAT = col('beat', 'TEXT', L('Beat', 'बीट', 'बीट'), { term: 'beat' });
 const COUNTED = col('counted', 'BOOLEAN', L('Counted', 'गिना गया', 'मोजली'), {

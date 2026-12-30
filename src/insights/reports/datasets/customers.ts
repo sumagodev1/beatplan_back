@@ -18,7 +18,7 @@ const STATES: Readonly<Record<string, (visits: Prisma.Sql) => Prisma.Sql>> = {
 /** The visits of customer `c` are open to the caller: the gate of the column with their number. */
 const visitsOpen = (run: ReportRun, access: ReportAccess): Prisma.Sql => {
   const gate = run.columnOpen.get('visits');
-  return gate ? access.customer([gate], 'c') : Prisma.sql`FALSE`;
+  return gate ? access.customer(gate, 'c') : Prisma.sql`FALSE`;
 };
 
 /**

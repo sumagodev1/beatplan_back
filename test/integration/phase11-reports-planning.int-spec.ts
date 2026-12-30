@@ -833,35 +833,35 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       const VISITS = ['last_before', 'visits', ...DATES];
       const all = ['customer', 'due', 'covered', ...VISITS];
       const said = ['Last visit before', 'Visits', 'Last visit', 'Days since', 'Next due'];
-      for (const who of ['shops', 'data']) {
-        const r = await run('RPT-10', { columns: [...all, 'coverage'] }, who);
-        expect([r.columns.map((c) => c.key), r.hiddenFields], who).toEqual([
-          ['customer', 'due', 'covered', 'coverage'],
-          said,
-        ]);
-        // neither a cell nor the totals line carries them
-        expect(JSON.stringify([r.rows, r.totals]), who).not.toMatch(
-          /"(last_before|visits|last_visit|days_since|next_due)"/,
-        );
-        for (const key of VISITS) {
-          const x = await post('RPT-10', { sort: { key, dir: 'DESC' } }, who);
-          expect([x.status, x.body.error.details], `${who} ${key}`).toEqual([
-            403,
-            { reason: 'FIELD_NOT_ALLOWED', field: key },
-          ]);
-        }
-        // c9 is not due: that nobody came is only known from visits
-        const none = table(
-          await run(
-            'RPT-10',
-            { columns: ['customer'], filters: { userId: org.f.users.A, state: ['NOT_VISITED'] } },
-            who,
-          ),
-        );
-        expect(none.sort(), who).toEqual(['c3', 'c7']);
+      const shops = await run('RPT-10', { columns: [...all, 'coverage'] }, 'shops');
+      expect([shops.columns.map((c) => c.key), shops.hiddenFields]).toEqual([
+        ['customer', 'due', 'covered', 'coverage'],
+        said,
+      ]);
+      // neither a cell nor the totals line carries them
+      expect(JSON.stringify([shops.rows, shops.totals])).not.toMatch(
+        /"(last_before|visits|last_visit|days_since|next_due)"/,
+      );
+      for (const key of VISITS) {
+        const x = await post('RPT-10', { sort: { key, dir: 'DESC' } }, 'shops');
+        expect([x.status, x.body.error.details], key).toEqual([403, { reason: 'FIELD_NOT_ALLOWED', field: key }]);
       }
+      // c9 is not due: that nobody came is only known from visits
+      const none = table(
+        await run(
+          'RPT-10',
+          { columns: ['customer'], filters: { userId: org.f.users.A, state: ['NOT_VISITED'] } },
+          'shops',
+        ),
+      );
+      expect(none.sort()).toEqual(['c3', 'c7']);
       const mine = { columns: ['customer'], filters: { userId: org.f.users.A, state: ['NOT_VISITED'] } };
       expect(table(await run('RPT-10', mine)).sort()).toEqual(['c3', 'c7', 'c9']);
+      // the key for all reports takes the place of the one for visits, as in the reports on visits
+      expect(table(await run('RPT-10', mine, 'data')).sort()).toEqual(['c3', 'c7', 'c9']);
+      const open = await run('RPT-10', { columns: all, filters: { userId: org.f.users.A } }, 'data');
+      const own = await run('RPT-10', { columns: all, filters: { userId: org.f.users.A } });
+      expect([open.hiddenFields, table(open)]).toEqual([[], table(own)]);
 
       // both keys, but the visits only of a part of the customers: the others keep their row without them
       const r = await run('RPT-10', { columns: all, pageSize: 100 }, 'half');

@@ -152,7 +152,7 @@ export class ReportReader {
     ];
     const only = byCustomer ? null : await this.few(tx, run, ds, who, []);
     const s = await this.source(tx, { ...run, only, inside: (f) => this.placed(run, null, f) }, ds);
-    const opens = (gate: Visible) => (byCustomer ? this.access.customer([gate], 'cu') : this.gate(run, gate));
+    const opens = (gate: readonly Visible[]) => (byCustomer ? this.access.customer(gate, 'cu') : this.gate(run, gate));
     /** what belongs to a column is closed together with it */
     const closable = (key: string, x: Prisma.Sql) => {
       const gate = run.columnOpen.get(key);
@@ -315,8 +315,8 @@ export class ReportReader {
   }
 
   /** The row `s` is of the caller, or of a person open to them with the keys of the column. */
-  private gate(run: ReportRun, gate: Visible): Prisma.Sql {
-    return Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person([gate], Prisma.sql`s.user_id`, run.c.today)})`;
+  private gate(run: ReportRun, gate: readonly Visible[]): Prisma.Sql {
+    return Prisma.sql`(s.user_id = ${run.c.auth.userId}::uuid OR ${this.access.person(gate, Prisma.sql`s.user_id`, run.c.today)})`;
   }
 
   /** "Something that the caller may see makes this row": work of others that is closed to them must not show as a row. */

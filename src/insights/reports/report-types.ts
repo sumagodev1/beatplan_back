@@ -29,6 +29,8 @@ export type ColumnDef = {
   total?: 'SUM' | 'OWN';
   /** Keys this column needs beside those of the report, whatever key opened the report */
   requires?: string[];
+  /** `report.data.view` takes the place of `requires` too, in a report that it opens (`openWithDataView`); never for GPS or a phone */
+  byDataView?: true;
   /** Entitlement module this column needs beside that of the report */
   module?: string;
   /** Further modules, from the definition of the KPI behind the column (`withKpis`); never part of a stored report */
@@ -122,7 +124,7 @@ export type ReportRun = {
   /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
-  columnOpen: ReadonlyMap<string, Visible>;
+  columnOpen: ReadonlyMap<string, readonly Visible[]>;
   /** Columns of the answer, in its order, only those the caller may see */
   columns: ColumnDef[];
   /** Codes of master lists → texts in the caller's language, in the order of the list */
