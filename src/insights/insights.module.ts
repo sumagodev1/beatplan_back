@@ -27,6 +27,7 @@ import { TrackingReports } from './reports/datasets/tracking.js';
 import { ReportAccess } from './reports/report-access.js';
 import { ReportDatasets } from './reports/report-datasets.js';
 import { ReportDefinitions } from './reports/report-definitions.js';
+import { ReportGate } from './reports/report-gate.js';
 import { ReportReader } from './reports/report-reader.js';
 import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
 import { ReportSettingsService } from './reports/report-settings.service.js';
@@ -63,6 +64,7 @@ import { ReportsService } from './reports/reports.service.js';
     ReportDefinitions,
     ReportAccess,
     ReportReader,
+    ReportGate,
     ReportsService,
     ReportSettingsService,
     AttendanceReports,

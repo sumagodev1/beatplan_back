@@ -78,6 +78,9 @@ export const ConfigSchema = z
     PLATFORM_INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
     /** Longest single query of a standard report on the screen (PHASE11_CONTRACT §4.1); above it 503 REPORT_TIMEOUT */
     REPORT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+    /** Standard reports that run at once, per person and on this instance (keep it well below DB_POOL_MAX); more → 429 */
+    REPORT_RUNS_PER_PERSON: z.coerce.number().int().min(1).max(50).default(2),
+    REPORT_RUNS_MAX: z.coerce.number().int().min(1).max(200).default(8),
     /** Maximum rows of one CSV export (close-out E8); above → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */

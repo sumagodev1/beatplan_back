@@ -52,7 +52,7 @@ export class ReportsController {
   @ApiOperation({
     summary:
       'One page of a report with totals of all its rows, figures above it and a chart. Errors as the definition; an ' +
-      'id out of my scope 404; 503 REPORT_TIMEOUT: narrow the filters or export it',
+      'id out of my scope 404; 503 REPORT_TIMEOUT: narrow the filters or export it; 429 RATE_LIMITED TOO_MANY_RUNNING: wait for the other runs',
   })
   @ApiZodBody('ReportRunRequest')
   @ApiEnvelope('ReportResult')
