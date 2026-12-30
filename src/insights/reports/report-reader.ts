@@ -387,8 +387,13 @@ export class ReportReader {
         return placed(limitKey(l), l.treeKey, Prisma.sql`ARRAY(${mine})`);
       }),
     ];
-    const list = await tx.$queryRaw<{ id: string }[]>`
-      SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`;
+    // without statistics PostgreSQL would compare every person with every place of the area
+    const list = await this.hashed(
+      tx,
+      true,
+      () => tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`,
+    );
     return list.length > FEW ? null : list.map((u) => u.id);
   }
 

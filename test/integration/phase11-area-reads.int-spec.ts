@@ -14,6 +14,8 @@ import {
 } from '../support/harness.js';
 
 const PEOPLE = 300;
+/** People of the area without any work: whoever compares everybody with every place reads a million rows */
+const IDLE = 1_000;
 const DAYS = 30;
 /** Nodes below the area; its people stand on the lowest of them */
 const TEAMS = 10;
@@ -94,8 +96,6 @@ describeDb('Phase 11 — one area without statistics', () => {
       SELECT gen_random_uuid(), ${id}, user_id, date, start, start + interval '9 hours', 108, 5, '[]'::jsonb, 200, 340, 0 FROM ${days}`);
     await sql(`INSERT INTO leave_requests (id, tenant_id, user_id, type_code, from_date, to_date, days, status, reason, updated_at)
       SELECT gen_random_uuid(), ${id}, user_id, 'CL', date, date, 1, 'APPROVED', 'x', now() FROM ${days} WHERE date = '${period.to}'::date`);
-    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
-      await sql(`DELETE FROM ${x} WHERE tenant_id = ${id}`);
     // the first people by code stand on the first places by code: all of them below one of the two areas
     area = (
       await h.owner.$queryRawUnsafe<{ id: string }[]>(`SELECT c.ancestor_id::text AS id FROM hierarchy_closure c
@@ -109,6 +109,14 @@ describeDb('Phase 11 — one area without statistics', () => {
          JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'AR-%' JOIN hierarchy_closure c ON c.descendant_id = a.node_id
         WHERE c.ancestor_id = '${area}'::uuid ORDER BY 1`)
     ).map((x) => x.id);
+    await sql(`WITH u AS (INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
+          SELECT gen_random_uuid(), ${id}, 'ID-' || g, 'Idle ' || g, '6' || lpad(g::text, 9, '0'), now()
+            FROM generate_series(1, ${IDLE}) g RETURNING id)
+      INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+      SELECT gen_random_uuid(), ${id}, 'ORG_REPORTING', ('{${places.slice(4).join(',')}}'::uuid[])[1 + (row_number() OVER ()) % ${places.length - 4}],
+             u.id, true, current_date - 500 FROM u`);
+    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
+      await sql(`DELETE FROM ${x} WHERE tenant_id = ${id}`);
     // ten days after the beginning this place moved from its area directly below the other one
     const [moved, day] = [places[0]!, addDays(period.from, 10)];
     await sql(`UPDATE hierarchy_closure_history h SET valid_to = '${day}'::date FROM hierarchy_nodes n
@@ -140,8 +148,11 @@ describeDb('Phase 11 — one area without statistics', () => {
     await h?.close();
   }, 120_000);
 
-  /** Rows that were read so far, every repetition counted: of the tree's history, and of the records of the days. */
-  type Read = { tree: number; days: number };
+  /**
+   * Rows that were read so far, every repetition counted: of the tree's history, of the records of the days, and of the
+   * people's places.
+   */
+  type Read = { tree: number; days: number; places: number };
   const read = async (): Promise<Read> => {
     // a connection hands in its counts with the first transaction that ends a second after the last time
     await new Promise((done) => setTimeout(done, 1_100));
@@ -152,11 +163,13 @@ describeDb('Phase 11 — one area without statistics', () => {
     );
     const [r] = await h.owner.$queryRaw<Read[]>`
       SELECT (sum(x.n) FILTER (WHERE x.name = 'hierarchy_closure_history'))::float8 AS tree,
-             (sum(x.n) FILTER (WHERE x.name <> 'hierarchy_closure_history'))::float8 AS days
+             (sum(x.n) FILTER (WHERE x.name = 'node_user_assignments'))::float8 AS places,
+             (sum(x.n) FILTER (WHERE x.name IN ('location_daily_summaries', 'attendance_days')))::float8 AS days
         FROM (SELECT t.relname AS name, t.seq_tup_read
                      + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid) AS n
                 FROM pg_stat_user_tables t
-               WHERE t.relname IN ('hierarchy_closure_history', 'location_daily_summaries', 'attendance_days')) x`;
+               WHERE t.relname IN ('hierarchy_closure_history', 'location_daily_summaries', 'attendance_days',
+                                   'node_user_assignments')) x`;
     return r!;
   };
   it('the list gives the rows of the history itself: a large tree, a place that moved, a limit in depth, and nobody', async () => {
@@ -222,7 +235,7 @@ describeDb('Phase 11 — one area without statistics', () => {
 
   /**
    * One request may read the whole tree, and all days of everybody, for each of its statements; but not the area for each
-   * fact or person, nor the records of everybody for each row.
+   * fact or person, nor the records or the places of everybody for each row.
    */
   const LIMIT = 100_000;
   const costs = async (ask: () => Promise<{ status: number; body: { data?: unknown } }>, name: string) => {
@@ -230,7 +243,7 @@ describeDb('Phase 11 — one area without statistics', () => {
     const r = await ask();
     expect(r.status, `${name}: ${JSON.stringify(r.body).slice(0, 300)}`).toBe(200);
     const after = await read();
-    for (const k of ['tree', 'days'] as const)
+    for (const k of ['tree', 'days', 'places'] as const)
       expect(after[k] - before[k], `${name}: rows read of the ${k}`).toBeLessThan(LIMIT);
     return r.body.data;
   };
