@@ -6,7 +6,6 @@ import pg from 'pg';
 import { afterEach, vi } from 'vitest';
 import { AuditService } from '../../src/common/audit/audit.service.js';
 import { AppError } from '../../src/common/errors/app-error.js';
-import type { ErrorCode } from '../../src/contracts/error-codes.js';
 import { RequestContext, type RequestContextStore } from '../../src/common/context/request-context.js';
 import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
 import { logger } from '../../src/common/logging/logger.js';
@@ -419,8 +418,7 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
   // ───────────────────────────── REPORT_BUILDING (B7b) ─────────────────────────────
 
   /** What a report answers while its data is still being prepared (503, retryable). */
-  const building = () =>
-    new AppError('REPORT_BUILDING' as ErrorCode, 'still being prepared', undefined, { status: 503, retryable: true });
+  const building = () => new AppError('REPORT_BUILDING', 'still being prepared');
 
   it('data still being prepared: the job waits in the queue, without a place, and is made whole later', async () => {
     const j = await ask(30);
