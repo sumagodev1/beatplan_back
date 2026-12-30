@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { KpiBreakdown, KpiBreakdownRequest, ReportResult } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
-import { KpiBreakdownService } from '../kpi/breakdown.js';
+import { type BreakdownMore, KpiBreakdownService } from '../kpi/breakdown.js';
 import { textIn } from '../kpi/definitions.js';
 import type { FigureContext } from '../kpi/figures.service.js';
 import type { ColumnDef, RawRow, ReportRun } from './report-types.js';
@@ -24,6 +24,8 @@ export type FigurePage = {
   asOf: string;
   /** People of the rows of this page (PEOPLE) */
   userIds: string[];
+  /** Rows may be missing: a limit on a figure left out rows whose value is empty for this reason (RPT-14) */
+  incomplete?: 'BUILDING' | 'RETENTION';
 };
 
 /**
@@ -42,6 +44,9 @@ export class ReportFigureRows {
     const codes = [...new Set(kpiColumns.map((c) => c.kpi!))];
     const sorted = run.def.columns.find((c) => c.key === sort.key);
     if (sorted?.kpi && !codes.includes(sorted.kpi)) codes.push(sorted.kpi);
+    // a limit on a figure's value needs that figure (the frame let it through only for those who may see its column)
+    for (const [key, code] of Object.entries(b.atLeast ?? {}))
+      if (typeof run.own[key] === 'number' && !codes.includes(code)) codes.push(code);
     // the breakdown needs one figure at least: then the first one the caller may see decides who is a row
     if (!codes.length) {
       const first = run.def.columns.find((c) => c.kpi && !c.off);
@@ -66,7 +71,7 @@ export class ReportFigureRows {
     };
     // a file: every figure also needs the export keys, each with its scope (the narrowest one counts)
     const c = { ...run.c, alsoKeys: [...run.fileKeys] } as FigureContext;
-    const a = await this.breakdown.inside(tx, c, input);
+    const a = await this.breakdown.inside(tx, c, input, this.more(run, b));
 
     const nodeIds = [
       ...(b.by === 'CHILD_NODES' ? a.rows.flatMap((r) => (r.key.kind === 'NODE' ? [r.key.id] : [])) : []),
@@ -124,18 +129,37 @@ export class ReportFigureRows {
       hidden: a.hiddenPeople === true,
       asOf: a.asOf,
       userIds: raw.flatMap((r) => r.userId ?? []),
+      ...(a.unsure ? { incomplete: a.unsure } : {}),
     };
   }
 
-  /** KPI cells of one row or of the totals, with the reason of an empty one. */
+  /** What the dataset's own filters ask of the breakdown: rows of levels, and a smallest value of a figure. */
+  private more(run: ReportRun, b: NonNullable<PreparedRun['ds']['breakdown']>): BreakdownMore {
+    const levels = b.levels ? run.own[b.levels] : undefined;
+    const limits = Object.entries(b.atLeast ?? {}).flatMap(([key, code]) => {
+      const min = run.own[key];
+      return typeof min === 'number' ? [{ code, min }] : [];
+    });
+    if (limits.length > 1) throw new Error('one limit on a figure at a time');
+    return {
+      ...(Array.isArray(levels) && levels.length ? { levels: levels.filter((x) => typeof x === 'string') } : {}),
+      ...(limits[0] ? { atLeast: limits[0] } : {}),
+    };
+  }
+
+  /**
+   * KPI cells of one row or of the totals, with the reason of an empty one. A column of one side of a figure (`part`)
+   * shows that side where the figure has it (also a percentage of nothing: 0 of 0), else nothing with the figure's reason.
+   */
   private line(columns: readonly ColumnDef[], values: readonly Value[]) {
     const cells: Cells = {};
     const reasons: Reasons = {};
     let changed = false;
     for (const col of columns) {
       const v = values.find((x) => x.code === col.kpi);
-      cells[col.key] = v?.value ?? null;
-      if (v?.reason) reasons[col.key] = v.reason;
+      const side = col.part ? v?.[col.part] : undefined;
+      cells[col.key] = col.part ? (side ?? null) : (v?.value ?? null);
+      if (v?.reason && cells[col.key] === null) reasons[col.key] = v.reason;
       changed ||= v?.changedSinceClosure === true;
     }
     return { cells, reasons, changed };

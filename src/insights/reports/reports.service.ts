@@ -377,7 +377,8 @@ export class ReportsService {
         else issues.push({ path, code: 'INVALID' });
       } else if (f.kind === 'NUMBER') {
         const [min, max] = [f.min ?? 0, f.max ?? 1_000_000];
-        if (typeof v === 'number' && v >= min && v <= max) out[key] = v;
+        if (typeof v === 'number' && f.whole && !Number.isInteger(v)) issues.push({ path, code: 'INVALID' });
+        else if (typeof v === 'number' && v >= min && v <= max) out[key] = v;
         else issues.push({ path, code: 'OUT_OF_RANGE', params: { min, max } });
       } else {
         const codes = texts.values(f);
@@ -533,6 +534,7 @@ export class ReportsService {
       generatedAt: head.generatedAt,
       asOf: f.asOf < head.asOf ? f.asOf : head.asOf,
       ...(hidden ? { hiddenPeople: true as const } : {}),
+      ...(f.incomplete ? { incomplete: f.incomplete } : {}),
       ...(report.hiddenFields.length ? { hiddenFields: report.hiddenFields } : {}),
     };
   }
@@ -581,7 +583,7 @@ export class ReportsService {
         // the figures say that somebody is missing, not why: unknown, not "nobody"
         hiddenWhy: f.hidden ? null : ([] as HiddenWhy[]),
         // each cell carries its own reason; the totals line says the worse of its figures
-        incomplete: worse(reasons.filter((r) => r === 'BUILDING' || r === 'RETENTION')),
+        incomplete: worse([...reasons.filter((r) => r === 'BUILDING' || r === 'RETENTION'), f.incomplete]),
         // the people of the rows come with the batches (`userIds`); node rows have none
         people: null,
         // the figures write the location log of what they read themselves

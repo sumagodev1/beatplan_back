@@ -809,6 +809,20 @@ const TARGET_TYPE = pick('target_type', L('Target type', 'लक्ष्य क
   single: true,
 });
 const NODE = col('node', 'NODE', L('Node', 'नोड', 'नोड'));
+/** RPT-16 and 17: all nodes of these levels below the chosen node instead of its children (§4.2c, P11-C93) */
+const LEVEL = (texts: string) => pick('level', L('Level', 'स्तर', 'स्तर'), { texts });
+/** RPT-14: the smallest number of planned visits of a row in the period (§4.2c, P11-C93) */
+const MIN_PLANNED: FilterDef = {
+  key: 'min_planned',
+  labels: L('At least planned visits', 'कम से कम नियोजित विज़िट', 'किमान नियोजित भेटी'),
+  kind: 'NUMBER',
+  whole: true,
+  min: 0,
+  max: 100_000,
+};
+/** RPT-17: the two counts behind Coverage %, from the same figure (§4.2c) */
+const coverageSide = (key: string, part: 'numerator' | 'denominator', labels: Labels, help: Labels) =>
+  col(key, 'COUNT', labels, { kpi: 'coverage_pct', part, total: 'OWN' as const, sortable: false, help });
 /** Units of the target types (`target_type.metadata.unit`): the units of the KPIs (KPI_UNITS), fixed codes */
 const UNITS = coded({
   COUNT: L('Count', 'संख्या', 'संख्या'),
@@ -832,7 +846,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     defaultSort: { key: 'visit_adherence_pct', dir: 'DESC' },
     pickers: ['NODE', 'TERRITORY_NODE', 'TEAM'],
     columns: [PERSON, ...PERFORMANCE],
-    filters: [TARGET_TYPE],
+    filters: [TARGET_TYPE, MIN_PLANNED],
     tiles: ['visit_adherence_pct', 'productive_visit_pct', 'coverage_pct'],
     openWithDataView: true,
     sortOrder: 140,
@@ -849,7 +863,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     defaultSort: { key: 'node', dir: 'ASC' },
     pickers: ['NODE', 'TEAM'],
     columns: [NODE, MANAGER, col('people', 'COUNT', L('People', 'लोग', 'लोक'), { sortable: false }), ...PERFORMANCE],
-    filters: [TARGET_TYPE],
+    filters: [TARGET_TYPE, LEVEL('hierarchy_levels')],
     tiles: ['visit_adherence_pct', 'productive_visit_pct', 'coverage_pct'],
     openWithDataView: true,
     sortOrder: 160,
@@ -870,13 +884,33 @@ export const B6C_REPORTS: readonly SeedReport[] = [
       MANAGER,
       col('customers', 'COUNT', L('Customers', 'ग्राहक', 'ग्राहक'), { sortable: false, term: 'customer' }),
       // Coverage % by the customer's territory, the others by the territory place of the person on the day (§4.2)
+      coverageSide(
+        'due',
+        'denominator',
+        L('Due', 'देय', 'देय'),
+        L(
+          "Customers due a visit in the period, by the customer's territory",
+          'अवधि में विज़िट के लिए देय ग्राहक, ग्राहक के क्षेत्र के अनुसार',
+          'कालावधीत भेटीसाठी देय ग्राहक, ग्राहकाच्या प्रदेशानुसार',
+        ),
+      ),
+      coverageSide(
+        'covered',
+        'numerator',
+        L('Covered', 'कवर किए गए', 'भेट दिलेले'),
+        L(
+          "Of these, customers visited in the period, by the customer's territory",
+          'इनमें से अवधि में विज़िट किए गए ग्राहक, ग्राहक के क्षेत्र के अनुसार',
+          'यापैकी कालावधीत भेट दिलेले ग्राहक, ग्राहकाच्या प्रदेशानुसार',
+        ),
+      ),
       ...PERFORMANCE.filter((c) => ['coverage_pct', 'completed_visits'].includes(c.key)),
       figure('missed_visits', 'COUNT', L('Missed', 'छूटी', 'चुकलेल्या')),
       ...PERFORMANCE.filter((c) =>
         ['sales_value', 'collection_value', 'new_customers', 'target_achievement_pct'].includes(c.key),
       ),
     ],
-    filters: [TARGET_TYPE],
+    filters: [TARGET_TYPE, LEVEL('territory_levels')],
     tiles: ['coverage_pct'],
     openWithDataView: true,
     sortOrder: 170,

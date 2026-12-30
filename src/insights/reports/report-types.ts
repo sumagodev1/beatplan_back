@@ -37,6 +37,8 @@ export type ColumnDef = {
   off?: boolean;
   /** The value is this KPI, calculated by FiguresService and by nothing else */
   kpi?: string;
+  /** With `kpi`: one side of its value instead (a percentage: numerator = what counts, denominator = what it is of) */
+  part?: 'numerator' | 'denominator';
   /** LABEL, LABELS: master list or states of a workflow of the organization with the texts, and codes with their own */
   list?: string;
   workflow?: string;
@@ -56,6 +58,8 @@ export type FilterDef = {
   values?: CodedLabels;
   /** SELECT: only one choice at a time */
   single?: true;
+  /** NUMBER: whole numbers only */
+  whole?: true;
   min?: number;
   max?: number;
 };
@@ -219,7 +223,14 @@ type DatasetBase = {
    * row, what it counts, the totals (the chosen node's own figures) and `hiddenPeople` are those of /kpis/breakdown, and
    * every figure keeps its own keys. `late` fills the other columns of a page.
    */
-  breakdown?: { by: 'PEOPLE' | 'CHILD_NODES'; tree: 'ORG_REPORTING' | 'TERRITORY' };
+  breakdown?: {
+    by: 'PEOPLE' | 'CHILD_NODES';
+    tree: 'ORG_REPORTING' | 'TERRITORY';
+    /** Own filter with level keys of the tree: the rows are all nodes of these levels below the chosen node instead */
+    levels?: string;
+    /** Own NUMBER filters → KPI: only rows whose value of that KPI is known and at least the number */
+    atLeast?: Readonly<Record<string, string>>;
+  };
   /**
    * The rows ARE another answer of the platform, a page at a time (RPT-23: the achievement route of each target, §4.2c).
    * No `source`: as for `breakdown`, the frame takes rows, totals and `hiddenPeople` from it, and the dataset applies who

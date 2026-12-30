@@ -1,5 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
+import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { ScopeService, seesAll } from '../../../rbac/scope.service.js';
 import { ReportDatasets } from '../report-datasets.js';
@@ -8,6 +9,13 @@ import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 const SUBTREE = { ORG_REPORTING: 'REPORTING_SUBTREE', TERRITORY: 'TERRITORY_SUBTREE' } as const;
 type Tree = keyof typeof SUBTREE;
 const CUSTOMER_VIEW = 'customer.record.view';
+/** Own filter of RPT-16 and 17: the rows are the nodes of these levels of the tree (keys of `hierarchy_levels`) */
+export const LEVEL_FILTER = 'level';
+/** Texts of the filter `level` per tree; those of the reporting tree are registered with RPT-23 (targets.ts) */
+const LEVEL_TEXTS = { ORG_REPORTING: 'hierarchy_levels', TERRITORY: 'territory_levels' } as const;
+/** Own filter of RPT-14: the smallest number of planned visits of a row in the period (§4.2c) */
+export const MIN_PLANNED = 'min_planned';
+const PLANNED = 'planned_visits';
 
 /**
  * Who manages a node (§4.2, "manager" of RPT-16 and 17): the people placed on the node itself today (primary or not)
@@ -54,10 +62,10 @@ async function customers(scope: ScopeService, tx: Tx, run: ReportRun, ids: strin
 const nodeRows = (scope: ScopeService, key: string, tree: Tree, count: 'people' | 'customers'): ReportDataset => ({
   key,
   subject: 'NODE',
-  breakdown: { by: 'CHILD_NODES', tree },
+  breakdown: { by: 'CHILD_NODES', tree, levels: LEVEL_FILTER },
   columns: ['node'],
   lateColumns: ['manager', count],
-  filters: ['target_type'],
+  filters: ['target_type', LEVEL_FILTER],
   async late(run: ReportRun, tx: Tx, rows: RawRow[]) {
     const ids = rows.map((r) => r.key);
     if (!ids.length) return;
@@ -89,11 +97,22 @@ export class PerformanceReports implements OnModuleInit {
     this.datasets.register({
       key: 'performance.people',
       subject: 'PERSON',
-      breakdown: { by: 'PEOPLE', tree: 'ORG_REPORTING' },
+      breakdown: { by: 'PEOPLE', tree: 'ORG_REPORTING', atLeast: { [MIN_PLANNED]: PLANNED } },
       columns: [],
-      filters: ['target_type'],
+      filters: ['target_type', MIN_PLANNED],
+      // a limit on the planned visits is for whoever may see them, never a way to learn them
+      filterColumns: { [MIN_PLANNED]: PLANNED },
     });
     this.datasets.register(nodeRows(this.scope, 'performance.teams', 'ORG_REPORTING', 'people'));
     this.datasets.register(nodeRows(this.scope, 'performance.territories', 'TERRITORY', 'customers'));
+    // the levels of the territory tree, for the filter `level` of RPT-17
+    this.datasets.registerTexts(LEVEL_TEXTS.TERRITORY, async (tx) => {
+      const rows = await tx.hierarchyLevel.findMany({
+        where: { treeKey: TERRITORY_TREE, removedAt: null },
+        orderBy: [{ levelOrder: 'asc' }, { key: 'asc' }],
+        select: { key: true, labels: true },
+      });
+      return new Map(rows.map((r) => [r.key, r.labels as Record<string, string>]));
+    });
   }
 }

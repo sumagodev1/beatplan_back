@@ -21,8 +21,16 @@ type Run = {
   totals: Line;
   pagination: { total: number };
   hiddenPeople?: true;
+  incomplete?: string;
 };
-type Value = { code: string; value: string | null; reason?: string };
+type Value = {
+  code: string;
+  value: string | null;
+  reason?: string;
+  numerator?: string;
+  denominator?: string;
+  hiddenPeople?: true;
+};
 type Parts = {
   rows: { key: { kind: string; id: string; name: string }; values: Value[] }[];
   totals: Value[];
@@ -43,6 +51,8 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
   let org: FigureOrg;
   const s: Record<string, WebSession> = {};
   const ids: Record<string, string> = {};
+  /** Level keys of each tree, top first */
+  const levels: Record<'ORG_REPORTING' | 'TERRITORY', string[]> = { ORG_REPORTING: [], TERRITORY: [] };
 
   beforeAll(async () => {
     h = await createHarness();
@@ -54,6 +64,20 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
         mobile: '9000007841',
         places: [['ORG_REPORTING', f.nodes.north]],
         grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW] }],
+      },
+      // the whole organization with everything the reports need, files too
+      filer: {
+        name: 'Viewer filer',
+        mobile: '9000007844',
+        places: [['ORG_REPORTING', f.nodes.root]],
+        grants: [{ scope: 'ORG', keys: [...STANDARD, ...VIEW, 'plan.record.view', 'report.export.run'] }],
+      },
+      // sees Root and one step below it, never deeper (§4.2c: levels within the depth only)
+      shallow: {
+        name: 'Viewer shallow',
+        mobile: '9000007843',
+        places: [['ORG_REPORTING', f.nodes.root]],
+        grants: [{ scope: 'REPORTING_SUBTREE', depth: 1, keys: [...STANDARD, ...VIEW] }],
       },
       // sees the whole organization, may export only North (a key of two roles has the wider scope: the export key
       // is in the role of North only)
@@ -68,6 +92,16 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
       },
     };
     for (const [k, v] of Object.entries(viewers)) ids[k] = await addFixViewer(h, f, v);
+    // a node of the third level below North, without people: the levels may lie in each other
+    org.n.North = f.nodes.north;
+    await org.node('NorthEast', 'North');
+    for (const tree of ['ORG_REPORTING', 'TERRITORY'] as const)
+      levels[tree] = (
+        await h.owner.hierarchyLevel.findMany({
+          where: { tenantId: org.tenantId, treeKey: tree, removedAt: null },
+          orderBy: { levelOrder: 'asc' },
+        })
+      ).map((l) => l.key);
     s.admin = await org.start();
     for (const [k, v] of Object.entries(viewers)) s[k] = await webLogin(h, f.T.code, v.mobile, DEMO_PASSWORD);
   }, 300_000);
@@ -182,6 +216,373 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
     expect(CODES.map((c) => [file.totals.cells[c] ?? null, file.totals.reasons?.[c] ?? null])).toEqual(
       CODES.map((c) => [of(c)?.value ?? null, of(c)?.reason ?? null]),
     );
+  });
+
+  /** The figures of one subject as /kpis/values answers them to the same caller, as a line like `ofReport` */
+  const valuesOf = async (subject: object | null, who = 'admin', codes = CODES) => {
+    const r = await h
+      .http()
+      .post('/api/v1/kpis/values')
+      .set(s[who]!.headers)
+      .send({ codes, period: WEEK, ...(subject ? { subject } : {}) });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const items = (r.body.data as { items: Value[] }).items;
+    return codes
+      .map((c) => {
+        const v = items.find((x) => x.code === c);
+        return v ? `${String(v.value)}${v.reason ? `(${v.reason})` : ''}` : 'undefined';
+      })
+      .join(' ');
+  };
+  const nodeName = (x: { cells: Record<string, Cell> }) => (x.cells.node as { name: string }).name;
+  const lineOf = (x: Line) =>
+    CODES.map((c) => `${shown(x.cells[c])}${x.reasons?.[c] ? `(${x.reasons[c]})` : ''}`).join(' ');
+  const node = (id: string) => ({ kind: 'NODE', id });
+  const idOf = (x: { cells: Record<string, Cell> }) => (x.cells.node as { id: string }).id;
+  /**
+   * Nodes of these levels in tree order, written here apart from the server: depth first from the top, children by
+   * name. `under`: strict descendants of that node only; `depth`: at most so many steps below `under`'s own top node.
+   */
+  const inTreeOrder = async (
+    tree: 'ORG_REPORTING' | 'TERRITORY',
+    keys: string[],
+    o: { under?: string; within?: { top: string; depth: number } } = {},
+  ) => {
+    const { tenantId } = org;
+    const nodes = await h.owner.hierarchyNode.findMany({
+      where: { tenantId, treeKey: tree, deletedAt: null },
+      select: { id: true, name: true, parentId: true, levelId: true },
+    });
+    const level = new Map(
+      (await h.owner.hierarchyLevel.findMany({ where: { tenantId, treeKey: tree } })).map((l) => [l.id, l.key]),
+    );
+    const out: string[] = [];
+    const walk = (parent: string | null, above: string[]) => {
+      const kids = nodes
+        .filter((n) => n.parentId === parent)
+        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1));
+      for (const n of kids) {
+        const path = [...above, n.id];
+        const below = o.under ? path.indexOf(o.under) >= 0 && n.id !== o.under : true;
+        const near = o.within
+          ? path.indexOf(o.within.top) >= 0 && path.length - 1 - path.indexOf(o.within.top) <= o.within.depth
+          : true;
+        if (below && near && keys.includes(level.get(n.levelId)!)) out.push(n.name);
+        walk(n.id, path);
+      }
+    };
+    walk(null, []);
+    return out;
+  };
+
+  describe('RPT-14 smallest number of planned visits (§4.2c)', () => {
+    const asked = { columns: ['person', ...CODES], sort: { key: 'person', dir: 'ASC' } };
+    /** People by the breakdown, with their planned visits: the expected rows come from it, not from the report */
+    const planned = async (who = 'admin') =>
+      (await parts({ by: 'PEOPLE', sort: { by: 'NAME', dir: 'ASC' } }, who)).rows.map((r) => {
+        const v = r.values.find((x) => x.code === 'planned_visits')!;
+        return { name: r.key.name, planned: v.value, reason: v.reason ?? null };
+      });
+    const names = (r: { rows: { cells: Record<string, unknown> }[] }) =>
+      r.rows.map((x) => (x.cells.person as { name: string }).name);
+    const kept = (all: Awaited<ReturnType<typeof planned>>, min: number) =>
+      all.filter((x) => x.planned !== null && Number(x.planned) >= min).map((x) => x.name);
+    const file = (filters: object, who = 'filer', batch = 2) =>
+      reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids[who]! },
+        'RPT-14',
+        {
+          ...asked,
+          filters: { period: WEEK, ...filters },
+        } as object,
+        batch,
+      );
+
+    it('a row below it is no row: not in the list, the order or the count; the totals stay those of the subject', async () => {
+      const all = await planned();
+      const counts = [...new Set(all.flatMap((x) => (x.planned === null ? [] : [Number(x.planned)])))].sort(
+        (a, b) => a - b,
+      );
+      expect(counts.length, JSON.stringify(all)).toBeGreaterThan(1);
+      const whole = await run('RPT-14', asked);
+      for (const min of [0, counts[1]!, counts.at(-1)!, counts.at(-1)! + 1]) {
+        const r = await run('RPT-14', { ...asked, filters: { min_planned: min } });
+        expect(names(r), `min ${min}`).toEqual(kept(all, min));
+        expect(r.pagination.total, `min ${min}`).toBe(kept(all, min).length);
+        expect(lineOf(r.totals), `min ${min}`).toBe(lineOf(whole.totals));
+        // people left out by the limit are not hidden people, and no row is missing for want of a value
+        expect([r.hiddenPeople ?? false, r.incomplete], `min ${min}`).toEqual([whole.hiddenPeople ?? false, undefined]);
+      }
+      // the order by a figure goes over the rows that are left
+      const min = counts[1]!;
+      const byValue = { columns: ['person', 'completed_visits'], sort: { key: 'completed_visits', dir: 'DESC' } };
+      const r = await run('RPT-14', { ...byValue, filters: { min_planned: min } });
+      const left = new Set(kept(all, min));
+      const order = (await parts({ by: 'PEOPLE', sort: { by: 'VALUE', code: 'completed_visits', dir: 'DESC' } })).rows
+        .map((x) => x.key.name)
+        .filter((n) => left.has(n));
+      expect(names(r)).toEqual(order);
+    });
+
+    it('the file has the same rows and totals, also when read one row at a time', async () => {
+      const all = await planned('filer');
+      const counts = all.flatMap((x) => (x.planned === null ? [] : [Number(x.planned)]));
+      for (const min of [Math.min(...counts) + 1, Math.max(...counts)]) {
+        const screen = await run('RPT-14', { ...asked, filters: { min_planned: min } }, 'filer');
+        expect(names(screen), `min ${min}`).toEqual(kept(all, min));
+        const f = await file({ min_planned: min }, 'filer', 1);
+        expect(names(f), `min ${min}`).toEqual(names(screen));
+        expect(lineOf(f.totals as Line), `min ${min}`).toBe(lineOf(screen.totals));
+        expect(f.totals.incomplete ?? undefined).toBeUndefined();
+      }
+    });
+
+    it('a row left out because its value is still being calculated: the answer and the file say BUILDING', async () => {
+      // somebody placed in North from Thursday on, beside the people of the week
+      const late = await h.owner.user.create({
+        data: {
+          tenantId: org.tenantId,
+          employeeCode: 'RPF-LATE',
+          name: 'Late joiner',
+          mobile: '9000007845',
+          status: 'ACTIVE',
+          createdAt: new Date('2026-01-01T06:00:00Z'),
+        },
+      });
+      await h.owner.nodeUserAssignment.create({
+        data: {
+          tenantId: org.tenantId,
+          treeKey: 'ORG_REPORTING',
+          nodeId: org.f.nodes.north,
+          userId: late.id,
+          isPrimary: true,
+          effectiveFrom: new Date('2027-01-07T00:00:00.000Z'),
+        },
+      });
+      const v = await h.owner.kpiVersion.findFirstOrThrow({
+        where: { tenantId: org.tenantId },
+        orderBy: { createdAt: 'asc' },
+      });
+      const tenant = await h.owner.tenant.findUniqueOrThrow({
+        where: { id: org.tenantId },
+        select: { createdAt: true },
+      });
+      await h.owner.tenant.update({
+        where: { id: org.tenantId },
+        data: { createdAt: new Date('2026-01-01T06:00:00Z') },
+      });
+      // upgraded on Thursday 7 January: the days before Wednesday are filled later (as phase11-reports-figures)
+      await h.owner.kpiVersion.update({
+        where: { id: v.id },
+        data: {
+          createdAt: new Date('2027-01-07T06:00:00Z'),
+          definition: { ...(v.definition as object), release: 'phase-11' },
+        },
+      });
+      try {
+        const all = await planned('filer');
+        // the expected answer comes from the breakdown: who is empty, and why
+        const empty = all.filter((x) => x.planned === null);
+        expect(empty.length, JSON.stringify(all)).toBeGreaterThan(0);
+        expect(new Set(empty.map((x) => x.reason)), JSON.stringify(all)).toEqual(new Set(['BUILDING']));
+        const whole = await run('RPT-14', asked, 'filer');
+        for (const min of [0, 1]) {
+          const r = await run('RPT-14', { ...asked, filters: { min_planned: min } }, 'filer');
+          expect([names(r), r.incomplete], `min ${min}`).toEqual([kept(all, min), 'BUILDING']);
+          for (const x of empty) expect(names(r), x.name).not.toContain(x.name);
+          expect(lineOf(r.totals), `min ${min}`).toBe(lineOf(whole.totals));
+          const f = await file({ min_planned: min });
+          expect([names(f), f.totals.incomplete], `file, min ${min}`).toEqual([kept(all, min), 'BUILDING']);
+        }
+        // without the limit no row is left out, so nothing is said about missing rows
+        expect(whole.incomplete).toBeUndefined();
+      } finally {
+        await h.owner.kpiVersion.update({
+          where: { id: v.id },
+          data: { createdAt: v.createdAt, definition: v.definition as object },
+        });
+        await h.owner.tenant.update({ where: { id: org.tenantId }, data: { createdAt: tenant.createdAt } });
+        await h.owner.nodeUserAssignment.deleteMany({ where: { tenantId: org.tenantId, userId: late.id } });
+      }
+    });
+
+    it('a whole number from 0; refused to whoever may not read the planned visits', async () => {
+      for (const min of [1.5, -1]) {
+        const r = await post('RPT-14', { ...asked, filters: { min_planned: min } });
+        expect(r.status, JSON.stringify(r.body)).toBe(400);
+        expect(r.body.error.details, String(min)).toEqual([expect.objectContaining({ path: 'filters.min_planned' })]);
+      }
+      // without plan.record.view the column of planned visits is closed: the filter is refused, never ignored
+      const north = await post(
+        'RPT-14',
+        // sorted by a column North may see: the default order is by a figure that needs plan.record.view too
+        { columns: ['person'], sort: { key: 'person', dir: 'ASC' }, filters: { min_planned: 1 } },
+        'north',
+      );
+      expect(north.status, JSON.stringify(north.body)).toBe(403);
+      expect(north.body.error.details).toMatchObject({ reason: 'FIELD_NOT_ALLOWED', field: 'planned_visits' });
+    });
+  });
+
+  describe('RPT-16 and RPT-17 level (§4.2c)', () => {
+    const asked = (filters: object, columns = ['node', ...CODES]) => ({ columns, filters });
+    /** Every row has the figures /kpis/values gives its node, for the same caller */
+    const ownFigures = async (r: Run, who = 'admin', codes = CODES) => {
+      for (const x of r.rows)
+        expect(
+          codes.map((c) => `${shown(x.cells[c])}${x.reasons?.[c] ? `(${x.reasons[c]})` : ''}`).join(' '),
+          nodeName(x),
+        ).toBe(await valuesOf(node(idOf(x)), who, codes));
+    };
+
+    it('RPT-16: every node of the levels below the chosen node, in tree order, each with its own figures', async () => {
+      const [head, region, area] = levels.ORG_REPORTING as [string, string, string];
+      const r = await run('RPT-16', asked({ nodeId: org.f.nodes.root, level: [head, region, area] }));
+      const expected = await inTreeOrder('ORG_REPORTING', [head, region, area], { under: org.f.nodes.root });
+      // without the chosen node itself; North before the node below it, then South
+      expect(r.rows.map(nodeName)).toEqual(expected);
+      expect(expected.indexOf('NorthEast')).toBe(expected.indexOf('North') + 1);
+      expect(expected.indexOf('South')).toBeGreaterThan(expected.indexOf('NorthEast'));
+      await ownFigures(r);
+      const ne = r.rows.find((x) => nodeName(x) === 'NorthEast')!;
+      expect((ne.cells.node as { level: { code: string } }).level.code).toBe(area);
+      // nothing is added up: the totals are Root's own figures, and they name Root
+      expect(lineOf(r.totals)).toBe(await valuesOf(node(org.f.nodes.root)));
+      expect(r.totals.cells.node).toMatchObject({ id: org.f.nodes.root });
+      // the organization: nodes of the level wherever they are, the totals are the organization's
+      const top = await run('RPT-16', asked({ level: [region] }));
+      expect(top.rows.map(nodeName)).toEqual(await inTreeOrder('ORG_REPORTING', [region]));
+      expect(lineOf(top.totals)).toBe(await valuesOf(null));
+      // the reverse order, and the same rows in a file read one row at a time
+      const both = { nodeId: org.f.nodes.root, level: [region, area] };
+      const desc = await run('RPT-16', { ...asked(both), sort: { key: 'node', dir: 'DESC' } });
+      expect(desc.rows.map(nodeName)).toEqual(
+        [...(await inTreeOrder('ORG_REPORTING', [region, area], { under: org.f.nodes.root }))].reverse(),
+      );
+      const f = await reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids.filer! },
+        'RPT-16',
+        { ...asked({ period: WEEK, ...both }), sort: { key: 'node', dir: 'DESC' } } as object,
+        1,
+      );
+      expect(f.rows.map((x) => [nodeName(x as Line), lineOf(x as Line)])).toEqual(
+        desc.rows.map((x) => [nodeName(x), lineOf(x)]),
+      );
+    });
+
+    it('RPT-16: only nodes the caller may open, within the depth of the scope', async () => {
+      const [, region, area] = levels.ORG_REPORTING as [string, string, string];
+      // North's own people: North itself and what lies below it, without choosing a node
+      const north = await run('RPT-16', asked({ level: [region, area] }), 'north');
+      expect(north.rows.map(nodeName)).toEqual(
+        await inTreeOrder('ORG_REPORTING', [region, area], { within: { top: org.f.nodes.north, depth: 99 } }),
+      );
+      expect(north.rows.map(nodeName)).toEqual(['North', 'NorthEast']);
+      await ownFigures(north, 'north');
+      // and their children as before, without levels
+      const kids = await run('RPT-16', asked({}), 'north');
+      expect(kids.rows.map(nodeName)).toEqual(['NorthEast']);
+      // depth 1 below Root: never the nodes two steps down
+      const shallow = await run('RPT-16', asked({ level: [region, area] }), 'shallow');
+      const near = await inTreeOrder('ORG_REPORTING', [region, area], { within: { top: org.f.nodes.root, depth: 1 } });
+      expect(shallow.rows.map(nodeName)).toEqual(near);
+      expect(near).not.toContain('NorthEast');
+      await ownFigures(shallow, 'shallow');
+    });
+
+    it('a level of the other tree or of another organization: 400', async () => {
+      const other = levels.TERRITORY.filter((k) => !levels.ORG_REPORTING.includes(k));
+      const ownTerritory = levels.ORG_REPORTING.filter((k) => !levels.TERRITORY.includes(k));
+      const T = await seedTestTenant(h, 'RPFL');
+      const foreign = 'RPFL_ONLY_LEVEL';
+      await h.owner.hierarchyLevel.create({
+        data: { tenantId: T.tenantId, treeKey: 'ORG_REPORTING', levelOrder: 9, key: foreign, labels: { en: foreign } },
+      });
+      const cases: [string, string][] = [
+        ...other.map((k): [string, string] => ['RPT-16', k]),
+        ...ownTerritory.map((k): [string, string] => ['RPT-17', k]),
+        ['RPT-16', foreign],
+        ['RPT-17', foreign],
+      ];
+      expect(cases.length).toBeGreaterThan(2);
+      for (const [code, key] of cases) {
+        const r = await post(code, asked({ level: [key] }, ['node']));
+        expect(r.status, `${code} ${key}`).toBe(400);
+        expect(r.body.error.details, `${code} ${key}`).toEqual([
+          expect.objectContaining({ path: 'filters.level', code: 'NOT_IN_LIST' }),
+        ]);
+      }
+    });
+
+    it('RPT-17: territory levels, in the file as on the screen', async () => {
+      const [country, state] = levels.TERRITORY as [string, string];
+      const codes = ['coverage_pct', 'completed_visits'];
+      const columns = ['node', ...codes];
+      const r = await run('RPT-17', asked({ level: [country, state] }, columns));
+      const expected = await inTreeOrder('TERRITORY', [country, state]);
+      expect(r.rows.map(nodeName)).toEqual(expected);
+      expect(expected).toEqual(expect.arrayContaining(['Area', 'T1', 'T2']));
+      await ownFigures(r, 'admin', codes);
+      const f = await reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids.filer! },
+        'RPT-17',
+        { columns, filters: { period: WEEK, level: [country, state] }, sort: { key: 'node', dir: 'ASC' } } as object,
+        1,
+      );
+      expect(f.rows.map((x) => [nodeName(x as Line), ...codes.map((c) => x.cells[c] ?? null)])).toEqual(
+        r.rows.map((x) => [nodeName(x), ...codes.map((c) => x.cells[c] ?? null)]),
+      );
+    });
+  });
+
+  describe('RPT-17 due and covered (§4.2c)', () => {
+    const columns = ['node', 'due', 'covered', 'coverage_pct'];
+
+    it('the two sides of Coverage %, of the same figure: covered ÷ due is the percentage beside them', async () => {
+      const r = await run('RPT-17', { columns, filters: { territoryNodeId: org.f.nodes.area } });
+      const p = await parts({ by: 'CHILD_NODES', subject: node(org.f.nodes.area), codes: ['coverage_pct'] });
+      const side = (v: Value | undefined) => [v?.denominator ?? null, v?.numerator ?? null, v?.value ?? null];
+      expect(r.rows.map((x) => [nodeName(x), x.cells.due, x.cells.covered, x.cells.coverage_pct])).toEqual(
+        p.rows.map((x) => [x.key.name, ...side(x.values[0])]),
+      );
+      expect([r.totals.cells.due, r.totals.cells.covered, r.totals.cells.coverage_pct]).toEqual(side(p.totals[0]));
+      let some = false;
+      for (const x of [...r.rows, r.totals]) {
+        const num = (c: Cell | undefined) => (typeof c === 'string' ? Number(c) : null);
+        const [due, covered, pct] = [num(x.cells.due), num(x.cells.covered), num(x.cells.coverage_pct)];
+        if (pct === null || due === null || covered === null) continue;
+        some = true;
+        expect(Math.abs((100 * covered) / due - pct), JSON.stringify(x.cells)).toBeLessThan(0.01);
+      }
+      expect(some).toBe(true);
+      // the same in the file
+      const f = await reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids.filer! },
+        'RPT-17',
+        {
+          columns,
+          filters: { period: WEEK, territoryNodeId: org.f.nodes.area },
+          sort: { key: 'node', dir: 'ASC' },
+        } as object,
+        1,
+      );
+      expect(f.rows.map((x) => columns.slice(1).map((c) => x.cells[c] ?? null))).toEqual(
+        r.rows.map((x) => columns.slice(1).map((c) => x.cells[c] ?? null)),
+      );
+      expect(columns.slice(1).map((c) => f.totals.cells[c] ?? null)).toEqual(
+        columns.slice(1).map((c) => r.totals.cells[c] ?? null),
+      );
+    });
+
+    it('never a column to sort by', async () => {
+      const r = await post('RPT-17', { columns, sort: { key: 'due', dir: 'ASC' } });
+      expect(r.status).toBe(400);
+      expect(r.body.error.details).toEqual([expect.objectContaining({ path: 'sort.key' })]);
+    });
   });
 
   it('another organization sees none of it', async () => {
