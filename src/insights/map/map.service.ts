@@ -192,11 +192,13 @@ export class MapService {
   private personSql(of: Of, user: Prisma.Sql, day: IsoDay): Prisma.Sql {
     if (of.kind === 'ALL') return Prisma.sql`TRUE`;
     if (of.kind === 'USER') return Prisma.sql`${user} = ${of.id}::uuid`;
-    // review B9 #1 (§2.8): the structure of the map's day, as the calendar and every figure
-    return Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments pa
-       WHERE pa.user_id = ${user} AND pa.tree_key = ${of.treeKey} AND pa.is_primary AND pa.effective_from <= ${day}::date
+    // review B9 #1 (§2.8): the structure of the map's day, as the calendar and every figure. Review of the speed (B9
+    // times): one set of people read once per statement, not the place looked up for every row (5 000 lookups of about
+    // 115 pages each for the beats of an area); IS TRUE keeps it a hashed subplan (see FigureReader.personWithin)
+    return Prisma.sql`(${user} IN (SELECT pa.user_id FROM node_user_assignments pa
+       WHERE pa.tree_key = ${of.treeKey} AND pa.is_primary AND pa.effective_from <= ${day}::date
          AND (pa.effective_to IS NULL OR pa.effective_to >= ${day}::date)
-         AND ${inSubtree(of.treeKey, of.id, Prisma.sql`pa.node_id`, Prisma.sql`${day}::date`)})`;
+         AND ${inSubtree(of.treeKey, of.id, Prisma.sql`pa.node_id`, Prisma.sql`${day}::date`)})) IS TRUE`;
   }
 
   /**
@@ -510,33 +512,30 @@ export class MapService {
     const [a] = await x.tx.$queryRaw<
       { total: number; without: number; nopos: { id: string; title: string }[] | null; paths: Path[] | null }[]
     >`
+      -- review of the speed (B9 times, no statistics after a large import): one pass over the stops, numbered and grouped
+      -- once by beat; never a join of two steps of this query to each other (without statistics PostgreSQL expects one
+      -- row in each and compared 5 000 beats with 50 000 stops one by one, over 60 s). Review M3 still holds.
       WITH k AS MATERIALIZED (
         SELECT b.id, b.name FROM beats b WHERE b.deleted_at IS NULL AND b.active AND ${visible} AND ${people}),
-      s AS MATERIALIZED (
-        SELECT bc.beat_id, bc.sequence, c.id::text AS stop, c.lat, c.lng, c.name
-          FROM k JOIN beat_customers bc ON bc.beat_id = k.id
-          JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${stopsOpen ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
+      s AS (
+        SELECT k.id AS beat_id, k.name AS beat, c.id::text AS stop, c.lat, c.lng, c.name,
+               row_number() OVER (PARTITION BY k.id ORDER BY (c.id IS NULL), bc.sequence, c.id::text) AS n
+          FROM k LEFT JOIN beat_customers bc ON bc.beat_id = k.id
+          LEFT JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${stopsOpen ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
                AND ${this.scope.customerSql(customers, 'c')} AND c.lat IS NOT NULL AND c.lng IS NOT NULL),
-      -- review M3: the stops are grouped once by beat, never searched again for every beat
       g AS MATERIALIZED (
-        SELECT k.id, k.name, COALESCE(bool_or(s.beat_id IS NOT NULL AND ${inBox}), FALSE) AS drawn, count(s.beat_id)::int AS stops
-          FROM k LEFT JOIN s ON s.beat_id = k.id GROUP BY k.id, k.name),
-      pick AS MATERIALIZED (SELECT g.id, g.name, g.stops FROM g WHERE g.drawn ORDER BY g.name, g.id LIMIT ${MAP_MAX_POINTS}),
-      st AS (
-        SELECT s.beat_id, s.sequence, s.stop, s.lat, s.lng, s.name,
-               row_number() OVER (PARTITION BY s.beat_id ORDER BY s.sequence, s.stop) AS n
-          FROM s JOIN pick ON pick.id = s.beat_id),
-      agg AS (
-        SELECT st.beat_id, json_agg(json_build_object('id', st.stop, 'lat', st.lat, 'lng', st.lng, 'title', COALESCE(st.name, ''))
-                                    ORDER BY st.n) AS stops
-          FROM st WHERE st.n <= ${MAP_BEAT_MAX_STOPS} GROUP BY st.beat_id)
+        SELECT s.beat_id AS id, s.beat AS name, count(s.stop)::int AS stops,
+               COALESCE(bool_or(s.stop IS NOT NULL AND ${inBox}), FALSE) AS drawn,
+               json_agg(json_build_object('id', s.stop, 'lat', s.lat, 'lng', s.lng, 'title', COALESCE(s.name, ''))
+                        ORDER BY s.n) FILTER (WHERE s.stop IS NOT NULL AND s.n <= ${MAP_BEAT_MAX_STOPS}) AS path
+          FROM s GROUP BY s.beat_id, s.beat)
       SELECT (SELECT count(*) FROM g WHERE g.drawn)::int AS total,
              (SELECT count(*) FROM g WHERE g.stops = 0)::int AS without,
              (SELECT json_agg(w ORDER BY w.title, w.id) FROM (SELECT g.id::text AS id, g.name AS title FROM g WHERE g.stops = 0
                                         ORDER BY g.name, g.id LIMIT ${MAP_WITHOUT_POSITION_ITEMS}) w) AS nopos,
-             (SELECT json_agg(json_build_object('id', p.id::text, 'title', p.name, 'stops', a.stops,
+             (SELECT json_agg(json_build_object('id', p.id::text, 'title', p.name, 'stops', p.path,
                                                 'cut', p.stops > ${MAP_BEAT_MAX_STOPS}) ORDER BY p.name, p.id)
-                FROM pick p LEFT JOIN agg a ON a.beat_id = p.id) AS paths`;
+                FROM (SELECT g.* FROM g WHERE g.drawn ORDER BY g.name, g.id LIMIT ${MAP_MAX_POINTS}) p) AS paths`;
     const paths = a?.paths ?? [];
     const total = a?.total ?? 0;
     return {
