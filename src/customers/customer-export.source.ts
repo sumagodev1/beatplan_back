@@ -5,7 +5,7 @@ import { CustomerExportFilters } from '../contracts/insights.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { type ExportSource, ExportSources, type ExportViewer } from '../insights/exports/source.js';
-import { narrowerLine, narrowerThan } from '../insights/exports/narrower.js';
+import { narrowerThan } from '../insights/exports/narrower.js';
 import { customersStillVisible, scopeHashOf } from '../insights/exports/subjects.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -78,7 +78,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
   };
 
   /** Can the file hold fewer customers than the list on the screen (`customer.record.view`)? By scopes, not by rows. */
-  narrower(viewer: ExportViewer): boolean {
+  narrower(_tx: Tx, viewer: ExportViewer): boolean {
     return narrowerThan(
       [this.scope.visible(viewer.auth, [PERM.customerView], 'all')],
       [this.scope.visible(viewer.auth, FILE_KEYS, 'all')],
@@ -101,10 +101,8 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
         ...(c.decimals === undefined ? {} : { decimals: c.decimals }),
       })),
       filters: filters as Prisma.InputJsonObject,
-      info: [
-        ...(await this.info(tx, viewer, filters, text, (key) => label.get(key)!, term)),
-        ...(this.narrower(viewer) ? [narrowerLine(locale)] : []),
-      ],
+      // the sentence about a narrower file is written by the frame, at the request and again when the file is made
+      info: await this.info(tx, viewer, filters, text, (key) => label.get(key)!, term),
     };
   }
 

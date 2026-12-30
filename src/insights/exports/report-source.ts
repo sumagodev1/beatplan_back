@@ -16,7 +16,6 @@ import { exportKeys, ReportAccess } from '../reports/report-access.js';
 import { type ReportCursor, ReportReader } from '../reports/report-reader.js';
 import type { ColumnDef } from '../reports/report-types.js';
 import { type PreparedRun, ReportsService } from '../reports/reports.service.js';
-import { narrowerLine } from './narrower.js';
 import { fileText, REASON_TEXT } from './report-texts.js';
 import {
   type ExportFileRef,
@@ -148,12 +147,21 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       info: [
         ...(await this.info(tx, report, run.q, locale)),
         ...(file.reordered ? [{ label: fileText('order', locale), value: fileText('reordered', locale) }] : []),
-        ...(file.narrower ? [narrowerLine(locale)] : []),
         ...(report.hiddenFields.length
           ? [{ label: fileText('hiddenFields', locale), value: report.hiddenFields.join(', ') }]
           : []),
       ],
     };
+  }
+
+  /**
+   * P11-C84: the scopes of the file's keys (§6.6) are narrower than those of the screen's: by the report's own rule
+   * (`ReportAccess.narrower`), as the report is defined now. The frame writes the sentence.
+   */
+  async narrower(tx: Tx, viewer: ExportViewer, d: Definition): Promise<boolean> {
+    const v = { permissions: viewer.authz.permissions, modules: viewer.modules };
+    const { report } = await this.reports.opened(tx, viewer.auth, v, d.code, 'EXPORT');
+    return this.reportAccess.narrower(viewer.auth, report.def, v) === true;
   }
 
   countQuery(g: Grant): Prisma.Sql {

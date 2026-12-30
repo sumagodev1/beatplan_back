@@ -101,8 +101,7 @@ export class ExportsService {
         const c = s && (await this.access.check(tx, auth.userId, auth.tenantId, s, definition));
         if (!s || !c?.allowed) continue;
         lists.push(list);
-        if (await this.access.as(c.viewer, () => Promise.resolve(s.narrower?.(c.viewer, definition) === true)))
-          narrower.push(list);
+        if (await this.access.as(c.viewer, async () => s.narrower(tx, c.viewer, definition))) narrower.push(list);
       }
       return {
         available: plan.entitlements.features[DATA_EXPORT] === true,
