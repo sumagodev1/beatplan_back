@@ -22,7 +22,8 @@ export const ATTENDANCE_COLUMNS = [
   'worked_off_days',
 ] as const;
 
-type Row = {
+/** One (person, day) of the attendance reading (the facts and the register, §2.9). */
+export type AttendanceInputRow = {
   user_id: string;
   date: string;
   employee: boolean;
@@ -37,8 +38,8 @@ type Row = {
   late_minutes: number | null;
   worked_minutes: number | null;
 };
-type Leave = { part: 'FULL' | 'MORNING' | 'AFTERNOON' } | null | undefined;
-type Off = { kind: 'HOLIDAY' | 'WEEKLY_OFF' } | null | undefined;
+export type Leave = { part: 'FULL' | 'MORNING' | 'AFTERNOON' } | null | undefined;
+export type Off = { kind: 'HOLIDAY' | 'WEEKLY_OFF' } | null | undefined;
 export type AttendanceFact = Record<(typeof ATTENDANCE_COLUMNS)[number], number>;
 
 const OFF_KINDS = new Set<StatusKind>(['ABSENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY']);
@@ -49,9 +50,9 @@ const OFF_KINDS = new Set<StatusKind>(['ABSENT', 'LEAVE', 'WEEKLY_OFF', 'HOLIDAY
  * decides attended / absent. Pure, so the rules have unit tests.
  */
 export function attendanceFact(
-  r: Pick<Row, 'employee' | 'active' | 'check_in' | 'source' | 'status_code' | 'status_codes' | 'note'> &
-    Pick<Row, 'late_minutes' | 'worked_minutes'> &
-    Partial<Pick<Row, 'idle'>>,
+  r: Pick<AttendanceInputRow, 'employee' | 'active' | 'check_in' | 'source' | 'status_code' | 'status_codes' | 'note'> &
+    Pick<AttendanceInputRow, 'late_minutes' | 'worked_minutes'> &
+    Partial<Pick<AttendanceInputRow, 'idle'>>,
   m: Pick<AttMasters, 'kindOfCode'>,
   off: Off,
   leave: Leave,
@@ -118,9 +119,18 @@ export function attendanceFact(
 export class AttendanceFacts {
   constructor(private readonly ctx: AttendanceContext) {}
 
-  async write(tx: Tx, c: FactContext, userIds: string[], days: IsoDay[]): Promise<void> {
-    if (!userIds.length) return;
-    const rows = await tx.$queryRaw<Row[]>`
+  /**
+   * What the facts and the register (§2.9 `totals()`) read of many (person, day) pairs: the person's state on the day
+   * (employee, active, the organization idle), the register row, and the calendar classification of each pair
+   * (`classifyMany`). One reading for both (B4b).
+   */
+  async read(
+    tx: Tx,
+    c: Pick<FactContext, 'tenantId' | 'today' | 'timezone'>,
+    userIds: string[],
+    days: IsoDay[],
+  ): Promise<{ rows: AttendanceInputRow[]; masters: AttMasters; cls: Map<string, { off: Off; leave: Leave }> }> {
+    const rows = await tx.$queryRaw<AttendanceInputRow[]>`
       WITH p AS (
         SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
       -- a past day on which the organization did not operate from its start to its end, in organization time: the
@@ -158,6 +168,12 @@ export class AttendanceFacts {
       rows.map((r) => r.user_id),
       rows.map((r) => r.date),
     );
+    return { rows, masters, cls };
+  }
+
+  async write(tx: Tx, c: FactContext, userIds: string[], days: IsoDay[]): Promise<void> {
+    if (!userIds.length) return;
+    const { rows, masters, cls } = await this.read(tx, c, userIds, days);
     const out: Record<string, (string | number)[]> = { user: [], date: [] };
     for (const k of ATTENDANCE_COLUMNS) out[k] = [];
     for (const r of rows) {

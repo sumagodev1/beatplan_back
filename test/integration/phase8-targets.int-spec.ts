@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import {
   createHarness,
@@ -228,8 +229,11 @@ describeDb('Phase 8 module 3 — targets, cascade allocations, publish, achievem
     for (const v of visits)
       await h.owner.visit.update({
         where: { id: v.id },
-        data: { status: 'COMPLETED', completedAt: new Date(), outcome: 'ORDER' },
+        // Phase 11 (§2.9): Productive % reads `visits.productive`, which the app sets with the outcome
+        data: { status: 'COMPLETED', completedAt: new Date(), outcome: 'ORDER', productive: true },
       });
+    // Phase 11 (B4b): actuals come from the facts; a new organization has a year of marks, which the job calculates
+    await h.app.get(InsightsFactsJob).runTenant(A.tenantId, { hhmm: '10:00', only: ['marks'] });
     const mine = (await get('/mobile/targets/me?periodKind=MONTH', field).expect(200)).body.data;
     expect(mine.items).toEqual([
       expect.objectContaining({ typeCode: 'VISIT', target: 60, actual: 2, gap: 58, achievementPct: 3.33 }),

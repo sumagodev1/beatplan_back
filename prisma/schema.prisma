@@ -3688,6 +3688,8 @@ model WeekSummary {
   /// primary reporting node during the week
   nodeId           String?  @map("node_id") @db.Uuid
   planned          Int      @default(0)
+  /// B4b: planned work to date (Adherence %); NULL in rows from before = planned
+  plannedToDate    Int?     @map("planned_to_date")
   completed        Int      @default(0)
   missed           Int      @default(0)
   pending          Int      @default(0)
@@ -4240,19 +4242,19 @@ model TrackingBatchReceipt {
 }
 
 model LocationAccessAudit {
-  id            String    @id @default(uuid()) @db.Uuid
-  tenantId      String    @map("tenant_id") @db.Uuid
-  actorUserId   String    @map("actor_user_id") @db.Uuid
-  subjectUserId String?   @map("subject_user_id") @db.Uuid
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  actorUserId    String    @map("actor_user_id") @db.Uuid
+  subjectUserId  String?   @map("subject_user_id") @db.Uuid
   /// Phase 11 (§2.8b): the people shown by a list, or the one person a node figure comes from
-  subjectUserIds String[] @default([]) @map("subject_user_ids") @db.Uuid
-  kind          String
-  rangeFrom     DateTime? @map("range_from") @db.Date
-  rangeTo       DateTime? @map("range_to") @db.Date
-  subjects      Int       @default(1)
-  ip            String?
-  channel       String?
-  at            DateTime  @default(now()) @db.Timestamptz(3)
+  subjectUserIds String[]  @default([]) @map("subject_user_ids") @db.Uuid
+  kind           String
+  rangeFrom      DateTime? @map("range_from") @db.Date
+  rangeTo        DateTime? @map("range_to") @db.Date
+  subjects       Int       @default(1)
+  ip             String?
+  channel        String?
+  at             DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
@@ -4662,6 +4664,9 @@ model KpiDailyFact {
   edition                String   @default("LIVE")
   orgNodeId              String?  @map("org_node_id") @db.Uuid
   territoryNodeId        String?  @map("territory_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement of that day (§2.7 v2.5)
+  orgPath                String[] @map("org_path") @db.Uuid
+  territoryPath          String[] @map("territory_path") @db.Uuid
   workingDay             Decimal? @map("working_day") @db.Decimal(14, 3)
   attendedDays           Decimal? @map("attended_days") @db.Decimal(14, 3)
   halfDays               Decimal? @map("half_days") @db.Decimal(14, 3)
@@ -4717,6 +4722,9 @@ model KpiPeriodFact {
   customerTerritoryNodeId String?  @map("customer_territory_node_id") @db.Uuid
   edition                 String   @default("LIVE")
   orgNodeId               String?  @map("org_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement on the last day (§2.7 v2.5)
+  orgPath                 String[] @map("org_path") @db.Uuid
+  territoryPath           String[] @map("territory_path") @db.Uuid
   coverageDue             Int      @default(0) @map("coverage_due")
   coverageVisited         Int      @default(0) @map("coverage_visited")
   coveragePlanned         Int      @default(0) @map("coverage_planned")

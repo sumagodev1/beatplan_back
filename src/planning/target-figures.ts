@@ -1,0 +1,310 @@
+import { Injectable } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import type { AuthContext } from '../common/decorators/auth-context.js';
+import { AppError } from '../common/errors/app-error.js';
+import { derive, kpiAccess, type KpiFormula, PLANNED_SOURCES } from '../insights/kpi/catalogue.js';
+import { type LoadedKpi, readMeta, versionOn } from '../insights/kpi/definitions.js';
+import { TOTAL } from '../insights/kpi/figure-reader.js';
+import {
+  type FigureContext,
+  type FigurePlan,
+  FiguresService,
+  type KpiValueView,
+} from '../insights/kpi/figures.service.js';
+import type { Tx } from '../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../rbac/authz.service.js';
+import { PERM } from '../rbac/permission-keys.js';
+import { achievementOf } from './target-rules.js';
+
+/** Why a value of the targets API is missing (the reasons of the figures, §2.8 / §2.8b). */
+export type TargetReason = 'NO_BASE' | 'RETENTION' | 'BUILDING' | 'SCOPE' | 'PARTIAL';
+export type TargetFigure = {
+  /** null = no value of the figures (the caller uses the target in force) */
+  target: number | null;
+  planned: number | null;
+  actual: number | null;
+  gap: number | null;
+  achievementPct: number | null;
+  reason?: TargetReason;
+  hiddenPeople?: true;
+  closedValueAvailable?: false;
+  /** the KPI of the type has a planned side of its own (`plannedSource`): `planned` is that figure, never a commitment */
+  ownPlanned?: true;
+};
+export type KpiFigure = { code: string; labels: Record<string, string>; unit: string; value: number | null };
+/** Who asks: the keys and modules of the request (the figures check them like for `/kpis/values`). */
+export type FigureCaller = { auth: AuthContext; authz: EffectiveAuthz; modules: ReadonlySet<string> };
+export type TargetAsk = FigureCaller & {
+  subject: { kind: 'NODE' | 'USER'; id: string };
+  periodId: string;
+  /**
+   * Target types of the subject in this period, with the KPI each is measured with (master `target_type`). `draftValue`:
+   * a target that is not in force (a draft, or waiting for approval) counts nowhere (P11-C61), so its detail compares
+   * this value with the actual of the KPI, by the same rules (2 decimals, PARTIAL, SCOPE).
+   */
+  types: readonly { code: string; kpiKey: string | null; draftValue?: number }[];
+  /** Also the list of KPIs of the subject (achievement route) */
+  kpis: boolean;
+};
+/** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is SCOPE. */
+export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[] } | null;
+
+/** Codes of the figures this class adds to the request; no KPI of an organization can have them (codes are snake_case). */
+const OWN = '#';
+const PCT = `${OWN}achievement`;
+const GAP = `${OWN}gap`;
+const plannedCode = (type: string) => `${OWN}planned:${type}`;
+const FIRST_DAY = '0001-01-01';
+
+const num = (x: string | null | undefined): number | null => (x == null ? null : Number(x));
+
+/** A KPI that exists only in this request: same engine, same rules, never stored. */
+function own(code: string, unit: string, formula: KpiFormula): LoadedKpi {
+  return {
+    id: '',
+    code,
+    labels: {},
+    unit,
+    aggregation: formula.kind,
+    active: true,
+    sortOrder: 0,
+    version: 0,
+    definition: {},
+    versions: [
+      {
+        version: 1,
+        effectiveFrom: FIRST_DAY,
+        formula,
+        direction: 'UP',
+        thresholds: null,
+        plannedSource: null,
+        changeNote: null,
+        release: null,
+        actorUserId: null,
+        createdAt: new Date(0),
+      },
+    ],
+  };
+}
+
+/**
+ * Values of the targets API from the facts (PHASE11_CONTRACT §2.5, §2.8, §2.8b, P11-C60, P11-C61, P11-K66): achievement
+ * and gap are the figures of kind TARGET for the type, so the route, the phone and `/kpis/values` say the same — the target
+ * in force or the frozen one, the frozen actual of a closed week, `PARTIAL` with a depth or hidden people, `SCOPE` when the
+ * subject is not open by the rule of the figures, the access log for GPS measures, target and actual as sent (2 decimals).
+ * The planned side is the KPI's `plannedSource` calculated by the same engine (COVERAGE: Σ coverage_planned ÷ Σ due).
+ * One answer = one state of the database (`FiguresService.answer`).
+ */
+@Injectable()
+export class TargetFigures {
+  constructor(private readonly refs: ModuleRef) {}
+
+  private figures(): FiguresService {
+    return this.refs.get(FiguresService, { strict: false });
+  }
+
+  async read(a: TargetAsk): Promise<TargetAnswer> {
+    const f = this.figures();
+    const subject = a.subject;
+    const period = { periodId: a.periodId };
+    const make = async (tx: Tx, c: FigureContext) => {
+      // the figures of a target are seen with the key that shows targets, in its scope (§2.8)
+      c.surfaces = a.authz.permissions.has(PERM.targetView) ? [PERM.targetView] : [];
+      c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
+      return f.plan(tx, c, { codes: a.kpis ? listed(c) : [], subject, filters: {}, period }, {});
+    };
+    try {
+      return await f.answer(a.auth, a.authz, a.modules, make, async (tx, p0) => {
+        const e0 = await f.evaluate(tx, p0, null);
+        const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+        const items = new Map<string, TargetFigure>();
+        const codes = new Set(p0.c.kpis.map((k) => k.code));
+        for (const { code: type, kpiKey, draftValue } of a.types) {
+          const draft = draftValue !== undefined;
+          const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
+          if (draft && !(kpiKey && codes.has(kpiKey))) {
+            items.set(type, { ...EMPTY, target: draftValue });
+            continue;
+          }
+          const asked = draft ? [kpiKey!, ...plan] : [PCT, GAP, ...plan];
+          let p;
+          try {
+            const which = draft ? {} : { targetType: type };
+            p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
+          } catch (err) {
+            // a type no longer in the list has no figures; not open: SCOPE
+            if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, scoped());
+            if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
+            throw err;
+          }
+          const e = await f.evaluate(tx, p, null);
+          const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+          for (const who of e.seen) e0.seen.add(who);
+          const planned = vals.get(plannedCode(type));
+          const own = plan.length ? { ownPlanned: true as const } : {};
+          if (draft) {
+            // a node figure with a depth is never the whole node (§2.8, P11-K70)
+            const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
+            items.set(type, { ...this.draft(draftValue, p.omitted, vals.get(kpiKey!), planned, cut), ...own });
+          } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
+        }
+        const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
+        await f.logLocation(tx, p0, e0);
+        return { items, kpis };
+      });
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'NOT_FOUND') return null;
+      throw err;
+    }
+  }
+
+  /** Achievement and gap of each type, and the planned side of the KPI of each type that has one. */
+  private added(c: FigureContext, types: TargetAsk['types']): LoadedKpi[] {
+    const out = [
+      own(PCT, 'PERCENT', { kind: 'TARGET', numerator: { actual: 1 }, denominator: { target: 1 }, scale: 100 }),
+      own(GAP, 'COUNT', { kind: 'TARGET', numerator: { target: 1, actual: -1 }, scale: 1 }),
+    ];
+    const byCode = new Map(c.kpis.map((k) => [k.code, k]));
+    for (const { code: type, kpiKey } of types) {
+      const kpi = byCode.get(kpiKey ?? '');
+      if (!kpi) continue;
+      const source = versionOn(kpi.versions, c.today)?.plannedSource ?? readMeta(kpi.definition).plannedSource;
+      const formula = source ? PLANNED_SOURCES[source] : undefined;
+      if (formula) out.push(own(plannedCode(type), kpi.unit, formula));
+    }
+    return out;
+  }
+
+  private draft(
+    target: number,
+    omitted: readonly { code: string; reason: string }[],
+    v: KpiValueView | undefined,
+    planned: KpiValueView | undefined,
+    cut: boolean,
+  ): TargetFigure {
+    const base = { ...EMPTY, target, planned: num(planned?.value) };
+    if (omitted.some((o) => o.reason === 'SCOPE')) return { ...base, reason: 'SCOPE' };
+    if (!v) return base;
+    const actual = num(v.value);
+    if (actual === null) return { ...base, ...(v.reason ? { reason: v.reason } : {}) };
+    if (cut || v.hiddenPeople)
+      return { ...base, actual, reason: 'PARTIAL', ...(v.hiddenPeople ? { hiddenPeople: true as const } : {}) };
+    // target and actual as sent, 2 decimals (P11-C60)
+    return { ...base, actual, ...achievementOf(target, actual) };
+  }
+
+  private figure(
+    omitted: readonly { code: string; reason: string }[],
+    pct: KpiValueView | undefined,
+    gap: KpiValueView | undefined,
+    planned: KpiValueView | undefined,
+  ): TargetFigure {
+    const out = omitted.find((o) => o.code === PCT);
+    const plan = planned?.value ?? null;
+    if (out?.reason === 'SCOPE') return { ...scoped(), planned: num(plan) };
+    if (!pct) return { target: null, planned: num(plan), actual: null, gap: null, achievementPct: null };
+    return {
+      target: num(pct.denominator),
+      planned: num(plan),
+      actual: num(pct.numerator),
+      gap: num(gap?.value),
+      achievementPct: num(pct.value),
+      ...(pct.reason ? { reason: pct.reason } : {}),
+      ...(pct.hiddenPeople ? { hiddenPeople: true as const } : {}),
+      ...(pct.closedValueAvailable === false ? { closedValueAvailable: false as const } : {}),
+    };
+  }
+
+  /**
+   * Every KPI of the organization with its value for the subject (the figures' rules: one without permission or module
+   * has none). A closed week answers with its frozen values (`kpi_snapshots`, "Closed weeks never change"), also for a KPI
+   * that is switched off by now, by the rules of §2.8 / §2.8b: only when the caller may see the KPI; the frozen value of a
+   * node is the whole node, so never with a depth and never for a GPS measure (those get the live value within the
+   * caller's scope); the frozen GPS value of a person is shown like a live one and writes the access log.
+   */
+  private async kpiList(
+    tx: Tx,
+    f: FiguresService,
+    p: FigurePlan,
+    seen: Set<string>,
+    periodId: string,
+    shown: Map<string, KpiValueView>,
+  ): Promise<KpiFigure[]> {
+    const { c } = p;
+    const subject = p.subject.subject as { kind: 'NODE' | 'USER'; id: string };
+    const frozen = await tx.kpiSnapshot.findMany({
+      where: { periodId, subjectKind: subject.kind, subjectId: subject.id, frozen: true },
+      select: { kpiCode: true, actualValue: true },
+    });
+    const fm = new Map(frozen.map((x) => [x.kpiCode, x.actualValue]));
+    const omitted = new Set(p.omitted.map((o) => o.code));
+    const items = new Map(p.items.map((i) => [i.kpi.code, i]));
+    const formulas = new Map(c.kpis.map((k) => [k.code, latest(k)]));
+    const viewer = { ...c.viewer, own: p.subject.own };
+    const out: KpiFigure[] = [];
+    for (const k of c.kpis
+      .filter((x) => !x.code.startsWith(OWN) && (x.active || fm.has(x.code)))
+      .sort((x, y) => x.sortOrder - y.sortOrder || x.code.localeCompare(y.code))) {
+      const v = shown.get(k.code);
+      const live = v && !omitted.has(k.code) ? num(v.value) : null;
+      const kept = fm.get(k.code);
+      let value = live;
+      if (kept !== undefined)
+        value = await this.frozenValue(tx, f, p, k.code, kept, formulas, viewer, items, live, seen);
+      else if (!k.active) value = null;
+      out.push({ code: k.code, labels: k.labels, unit: k.unit, value });
+    }
+    return out;
+  }
+
+  private async frozenValue(
+    tx: Tx,
+    f: FiguresService,
+    p: FigurePlan,
+    code: string,
+    kept: { toString(): string } | null,
+    formulas: Map<string, KpiFormula | null>,
+    viewer: FigureContext['viewer'] & { own: boolean },
+    items: Map<string, FigurePlan['items'][number]>,
+    live: number | null,
+    seen: Set<string>,
+  ): Promise<number | null> {
+    const formula = formulas.get(code) ?? null;
+    // a definition the upgrade could not translate has no formula: the rule of Phase 8 holds for its frozen value —
+    // whoever sees the targets (it has no GPS measure: Phase 8 had none)
+    if (
+      formula ? !kpiAccess(formula, formulas, viewer).allowed : !(viewer.own || viewer.permissions.has(PERM.targetView))
+    )
+      return null;
+    const requires = formula ? derive(formula, formulas).requires : [];
+    const gps = requires.includes(PERM.gpsTimelineView);
+    const subject = p.subject.subject as { kind: 'NODE' | 'USER'; id: string };
+    const value = kept == null ? null : Number(kept.toString());
+    if (subject.kind === 'USER') {
+      if (gps && value !== null && subject.id !== p.c.auth.userId) seen.add(subject.id);
+      return value;
+    }
+    // the frozen GPS value of a node: only with ORG scope on gps.timeline.view, and with no depth (§2.8b)
+    if (gps && f.access.scope.grantOf(PERM.gpsTimelineView).scope !== 'ORG') return live;
+    const opening =
+      items.get(code)?.opening ?? (await f.access.open(tx, p.c.auth, p.c.surfaces, requires, p.subject, {}, p.c.today));
+    if (!opening) return null;
+    return opening.limit === null ? value : live;
+  }
+}
+
+/** The formula of the last version of a KPI (also one that is switched off now). */
+function latest(k: LoadedKpi): KpiFormula | null {
+  return [...k.versions].reverse().find((v) => v.formula)?.formula ?? null;
+}
+
+const EMPTY: TargetFigure = { target: null, planned: null, actual: null, gap: null, achievementPct: null };
+const scoped = (): TargetFigure => ({ ...EMPTY, reason: 'SCOPE' });
+
+/** KPIs of the list: active ones that are not targets (a TARGET figure needs a type). */
+function listed(c: FigureContext): string[] {
+  return c.kpis
+    .filter((k) => k.active && !k.code.startsWith(OWN))
+    .filter((k) => versionOn(k.versions, c.today)?.formula?.kind !== 'TARGET')
+    .map((k) => k.code);
+}
