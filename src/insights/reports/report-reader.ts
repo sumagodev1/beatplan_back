@@ -87,7 +87,7 @@ export class ReportReader {
         SELECT g.*, NULL::uuid AS user_id, g.key AS "__name", NULL::text AS "__code", FALSE AS "__inactive", TRUE AS "__row"
           FROM (${ds.groups.sql(run, single)}) g`;
     }
-    if (ds.subject === 'RECORD') return this.records(tx, run, ds, ds, q);
+    if (ds.subject === 'RECORD') return this.records(tx, run, ds, q);
     const today = run.c.today;
     const like = pattern(q);
     const byCustomer = ds.subject === 'CUSTOMER';
@@ -174,16 +174,15 @@ export class ReportReader {
   private async records(
     tx: Tx,
     run: ReportRun,
-    ds: ReportDataset,
-    { open, search }: Extract<ReportDataset, { subject: 'RECORD' }>,
+    ds: Extract<ReportDataset, { subject: 'RECORD' }>,
     q: string | undefined,
   ): Promise<Prisma.Sql> {
     const like = pattern(q);
-    const found = [Prisma.sql`FALSE`, ...search.map((key) => Prisma.sql`${at('s', key)} ILIKE ${like}`)];
+    const found = [Prisma.sql`FALSE`, ...ds.search.map((key) => Prisma.sql`${at('s', key)} ILIKE ${like}`)];
     return Prisma.sql`
       SELECT s.*, NULL::uuid AS user_id, NULL::text AS "__name", NULL::text AS "__code", FALSE AS "__inactive", TRUE AS "__row"
         FROM (${await this.source(tx, run, ds)}) s
-       WHERE ${open(run)} ${like ? Prisma.sql`AND (${Prisma.join(found, ' OR ')})` : Prisma.empty}`;
+       WHERE ${ds.open(run)} ${like ? Prisma.sql`AND (${Prisma.join(found, ' OR ')})` : Prisma.empty}`;
   }
 
   /** The source of the rows, of the asked customer only. */
@@ -570,7 +569,8 @@ export class ReportReader {
       else if (r[`${key}__h`] === true) reasons[key] = 'SCOPE';
       if (reasons[key]) r[key] = null;
     }
-    const differs = (key: string) => r[key] !== null && String(r[key]) !== String(r[`${key}__l`]);
+    const text = (key: string) => String(r[key]);
+    const differs = (key: string) => r[key] !== null && text(key) !== text(`${key}__l`);
     const changed =
       this.hasToday(run, ds) && run.columns.some((c) => ds.frozen?.includes(c.key) === true && differs(c.key));
     const id = r.__customer_id as string | null | undefined;
