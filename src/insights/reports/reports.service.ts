@@ -23,7 +23,7 @@ import { TOTAL } from '../kpi/figure-reader.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import { columnOpen, refuseReport, ReportAccess, reportSets } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
-import { ReportGate } from './report-gate.js';
+import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
 import { type ReportCursor, ReportReader, type Sort } from './report-reader.js';
@@ -167,11 +167,14 @@ export class ReportsService {
       return { ...(await this.tiles(tx, c, report.run)), report };
     };
     try {
-      return await this.gate.run(`${auth.tenantId}|${auth.userId}`, () =>
-        this.figures.answer(auth, authz, modules, make, (tx, p) => this.answer(tx, p, input)),
+      return await this.gate.run(`${auth.tenantId}|${auth.userId}`, (signal) =>
+        this.figures.answer(auth, authz, modules, make, (tx, p) => {
+          signal.throwIfAborted();
+          return this.answer(tx, p, input);
+        }),
       );
     } catch (e) {
-      if (!isOverTime(e)) throw e;
+      if (!isOverTime(e) && !(e instanceof RunLostError)) throw e;
       throw new AppError('REPORT_TIMEOUT', 'The report took too long. Narrow the filters or export it', { code });
     }
   }
