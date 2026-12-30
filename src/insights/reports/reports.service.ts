@@ -33,6 +33,7 @@ import {
   reportSets,
 } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
+import { ReportFigureRows } from './report-figure-rows.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
@@ -82,6 +83,7 @@ export class ReportsService {
     private readonly reader: ReportReader,
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
+    private readonly figureRows: ReportFigureRows,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -390,6 +392,7 @@ export class ReportsService {
     // the plan may be older than this state of the database: its clock is the one of the answer
     const report = { ...p.report, run: { ...p.report.run, c: p.c } };
     const { run, ds, texts, sort } = report;
+    if (ds.breakdown) return this.figureAnswer(tx, p, report, input);
     const rows = await this.reader.rows(tx, run, ds, input.q);
     const drawn = this.chartOf(run);
     const { totals, ...page } = await this.reader.read(tx, run, ds, rows, {
@@ -466,6 +469,46 @@ export class ReportsService {
   }
 
   /**
+   * A report whose rows are the breakdown of the figures (RPT-14, 16, 17, §4.2c): rows, totals and `hiddenPeople` come
+   * from it, the figures above and the record of the view as for every report. No chart.
+   */
+  private async figureAnswer(tx: Tx, p: ReportPlan, report: PreparedRun, input: RunInput): Promise<Answer> {
+    const { run, ds, texts } = report;
+    const f = await this.figureRows.page(tx, report, { q: input.q, page: input.page, pageSize: input.pageSize });
+    const e = await this.figures.evaluate(tx, p, null);
+    const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
+    const head = await this.figures.head(tx, p, e, tiles);
+    await this.figures.logLocation(tx, p, e);
+    if (input.page === 1)
+      await this.audit.record(tx, {
+        tenantId: run.c.auth.tenantId,
+        actorUserId: run.c.auth.userId,
+        action: 'report.viewed',
+        entity: 'report',
+        entityId: run.def.code,
+        metadata: { code: run.def.code, filters: { ...input.filters, period: run.days }, rowCount: f.total },
+      });
+    const hidden = f.hidden || tiles.some((t) => t.hiddenPeople);
+    return {
+      code: run.def.code,
+      title: texts.text(run.def.labels, run.def.term),
+      subject: subjectOf(ds),
+      period: run.days,
+      currency: run.c.currency,
+      columns: run.columns.map((c) => this.column(c, texts)),
+      rows: f.rows,
+      totals: f.totals,
+      tiles,
+      chart: null,
+      pagination: { page: input.page, pageSize: input.pageSize, total: f.total },
+      generatedAt: head.generatedAt,
+      asOf: f.asOf < head.asOf ? f.asOf : head.asOf,
+      ...(hidden ? { hiddenPeople: true as const } : {}),
+      ...(report.hiddenFields.length ? { hiddenFields: report.hiddenFields } : {}),
+    };
+  }
+
+  /**
    * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into parts of some
    * days, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
    * whole period is one part, otherwise the file has the order of the report (`reordered`). The parts depend on nothing
@@ -490,6 +533,11 @@ export class ReportsService {
   /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
     const { run, ds } = forFile(report);
+    if (ds.breakdown) {
+      const f = await this.figureRows.page(tx, report, { q: o.q, page: 1, pageSize: 1 });
+      // the breakdown writes the location log of its figures itself
+      return { ...f.totals, count: f.total, hidden: f.hidden, behind: [] as string[] };
+    }
     const totals = await this.reader.totals(tx, run, ds, await this.reader.rows(tx, run, ds, o.q));
     const kpis = await this.kpiTotals(tx, report, totals.people);
     return {
@@ -522,6 +570,17 @@ export class ReportsService {
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
   ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
     const run = { ...forFile(report).run, days: o.part ?? report.run.days };
+    if (report.ds.breakdown) {
+      // rows of figures have no keyset: the cursor is the number of rows already read
+      const offset = Number(o.after?.[0] ?? 0);
+      const f = await this.figureRows.page(tx, report, {
+        q: o.q,
+        page: Math.floor(offset / o.limit) + 1,
+        pageSize: o.limit,
+      });
+      const next = offset + f.rows.length < f.total && f.rows.length ? [String(offset + f.rows.length)] : null;
+      return { rows: f.rows, userIds: f.userIds, next };
+    }
     const rows = await this.reader.rows(tx, run, report.ds, o.q);
     const page = await this.reader.page(tx, run, report.ds, rows, {
       sort: report.sort,

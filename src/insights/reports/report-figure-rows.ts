@@ -1,0 +1,186 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import type { KpiBreakdown, KpiBreakdownRequest, ReportResult } from '../../contracts/insights.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import { KpiBreakdownService } from '../kpi/breakdown.js';
+import { textIn } from '../kpi/definitions.js';
+import type { FigureContext } from '../kpi/figures.service.js';
+import type { ColumnDef, RawRow, ReportRun } from './report-types.js';
+import type { PreparedRun } from './reports.service.js';
+
+type Answer = z.output<typeof ReportResult>;
+type Cells = Answer['rows'][number]['cells'];
+type Reasons = NonNullable<Answer['totals']['reasons']>;
+type Breakdown = z.output<typeof KpiBreakdown>;
+type Value = Breakdown['totals'][number];
+
+/** One page of a report whose rows are a breakdown of the figures, with the totals line of the whole run. */
+export type FigurePage = {
+  rows: Answer['rows'];
+  totals: Answer['totals'];
+  total: number;
+  hidden: boolean;
+  asOf: string;
+  /** People of the rows of this page (PEOPLE) */
+  userIds: string[];
+};
+
+/**
+ * RPT-14, 16 and 17 (§4.2c): their rows ARE `/kpis/breakdown` in the state, context and transaction of the run. The KPI
+ * columns become its codes, the order by a KPI column its order by that value, and a file adds its export keys to
+ * every figure (`alsoKeys`, the narrowest scope of view and export, §6.1). Nothing here decides who may see a figure.
+ */
+@Injectable()
+export class ReportFigureRows {
+  constructor(private readonly breakdown: KpiBreakdownService) {}
+
+  async page(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }): Promise<FigurePage> {
+    const { run, ds, sort } = report;
+    const b = ds.breakdown!;
+    const kpiColumns = run.columns.filter((c) => c.kpi);
+    const codes = [...new Set(kpiColumns.map((c) => c.kpi!))];
+    const sorted = run.def.columns.find((c) => c.key === sort.key);
+    if (sorted?.kpi && !codes.includes(sorted.kpi)) codes.push(sorted.kpi);
+    // the breakdown needs one figure at least: then the first one the caller may see decides who is a row
+    if (!codes.length) {
+      const first = run.def.columns.find((c) => c.kpi && !c.off);
+      if (first) codes.push(first.kpi!);
+    }
+    const { nodeId, territoryNodeId, ...rest } = run.filters;
+    const node = b.tree === 'TERRITORY' ? territoryNodeId : nodeId;
+    const other = b.tree === 'TERRITORY' ? (nodeId ? { nodeId } : {}) : territoryNodeId ? { territoryNodeId } : {};
+    const filters = { ...other, ...rest };
+    const input: z.output<typeof KpiBreakdownRequest> = {
+      codes,
+      ...(node ? { subject: { kind: 'NODE' as const, id: node } } : {}),
+      ...(Object.keys(filters).length ? { filters } : {}),
+      period: { from: run.days.from, to: run.days.to },
+      ...(await this.targetType(tx, run, codes)),
+      by: b.by,
+      ...(node || b.by !== 'CHILD_NODES' ? {} : { tree: b.tree }),
+      ...(o.q ? { q: o.q } : {}),
+      sort: sorted?.kpi ? { by: 'VALUE', code: sorted.kpi, dir: sort.dir } : { by: 'NAME', dir: sort.dir },
+      page: o.page,
+      pageSize: o.pageSize,
+    };
+    // a file: every figure also needs the export keys, each with its scope (the narrowest one counts)
+    const c = { ...run.c, alsoKeys: [...run.fileKeys] } as FigureContext;
+    const a = await this.breakdown.inside(tx, c, input);
+
+    const nodeIds = [
+      ...(b.by === 'CHILD_NODES' ? a.rows.flatMap((r) => (r.key.kind === 'NODE' ? [r.key.id] : [])) : []),
+      ...(node ? [node] : []),
+    ];
+    const nodes = await this.nodes(tx, run, nodeIds);
+    const raw: RawRow[] = a.rows.map((r) => ({
+      key: 'id' in r.key ? r.key.id : r.key.date,
+      userId: r.key.kind === 'USER' ? r.key.id : null,
+      customer: null,
+      changed: false,
+      day: run.days.to,
+      values: {},
+      reasons: {},
+    }));
+    if (ds.late && run.columns.some((x) => ds.lateColumns?.includes(x.key))) await ds.late(run, tx, raw);
+    const rows = a.rows.map((r, i) => {
+      const line = this.line(kpiColumns, r.values);
+      const cells: Cells = { ...line.cells };
+      for (const col of run.columns) {
+        if (col.kpi) continue;
+        if (col.type === 'PERSON' && r.key.kind === 'USER')
+          cells[col.key] = {
+            id: r.key.id,
+            code: r.key.code,
+            name: r.key.name,
+            node: null,
+            ...(r.key.inactive ? { inactive: true as const } : {}),
+          };
+        else if (col.type === 'NODE' && r.key.kind === 'NODE') cells[col.key] = nodes.get(r.key.id) ?? null;
+        else cells[col.key] = plain(col, raw[i]!.values[col.key]);
+      }
+      return {
+        key: raw[i]!.key,
+        cells,
+        ...(Object.keys(line.reasons).length ? { reasons: line.reasons } : {}),
+        ...(line.changed ? { changedSinceClosure: true as const } : {}),
+      };
+    });
+    // with a chosen node the totals are that node's own figures, never the sum of the rows; the cell says whose they are
+    const totals = this.line(
+      kpiColumns.filter((x) => x.total),
+      a.totals,
+    );
+    const whose = node ? nodes.get(node) : undefined;
+    const nodeColumn = run.def.columns.find((x) => x.type === 'NODE');
+    return {
+      rows,
+      totals: {
+        cells: { ...totals.cells, ...(whose && nodeColumn ? { [nodeColumn.key]: whose } : {}) },
+        ...(Object.keys(totals.reasons).length ? { reasons: totals.reasons } : {}),
+        ...(totals.changed ? { changedSinceClosure: true as const } : {}),
+      },
+      total: a.pagination.total,
+      hidden: a.hiddenPeople === true,
+      asOf: a.asOf,
+      userIds: raw.flatMap((r) => r.userId ?? []),
+    };
+  }
+
+  /** KPI cells of one row or of the totals, with the reason of an empty one. */
+  private line(columns: readonly ColumnDef[], values: readonly Value[]) {
+    const cells: Cells = {};
+    const reasons: Reasons = {};
+    let changed = false;
+    for (const col of columns) {
+      const v = values.find((x) => x.code === col.kpi);
+      cells[col.key] = v?.value ?? null;
+      if (v?.reason) reasons[col.key] = v.reason;
+      changed ||= v?.changedSinceClosure === true;
+    }
+    return { cells, reasons, changed };
+  }
+
+  /** A KPI of kind TARGET needs a target type: the one chosen, else the first of the organization's list. */
+  private async targetType(tx: Tx, run: ReportRun, codes: readonly string[]): Promise<{ targetType?: string }> {
+    const needs = codes.some(
+      (code) => run.c.kpis.find((k) => k.code === code)?.versions.at(-1)?.formula?.kind === 'TARGET',
+    );
+    if (!needs) return {};
+    const chosen = run.own.target_type;
+    if (Array.isArray(chosen) && typeof chosen[0] === 'string') return { targetType: chosen[0] };
+    const first = await tx.$queryRaw<{ code: string }[]>`
+      SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
+       WHERE l.key = 'target_type' AND v.deleted_at IS NULL AND v.active ORDER BY v.sort_order, v.code LIMIT 1`;
+    return first[0] ? { targetType: first[0].code } : {};
+  }
+
+  /** NODE cells: code, name and level in the caller's language; a removed node is inactive. */
+  private async nodes(tx: Tx, run: ReportRun, ids: readonly string[]) {
+    if (!ids.length) return new Map<string, Cells[string]>();
+    const rows = await tx.$queryRaw<
+      { id: string; code: string; name: string; level: string; labels: Record<string, string>; gone: boolean }[]
+    >`
+      SELECT n.id::text AS id, n.code, n.name, l.key AS level, l.labels, (n.deleted_at IS NOT NULL) AS gone
+        FROM hierarchy_nodes n JOIN hierarchy_levels l ON l.id = n.level_id
+       WHERE n.id = ANY(${[...new Set(ids)]}::uuid[])`;
+    return new Map<string, Cells[string]>(
+      rows.map((r) => [
+        r.id,
+        {
+          id: r.id,
+          code: r.code,
+          name: r.name,
+          level: { code: r.level, label: textIn(r.labels, run.c.language, r.level) },
+          ...(r.gone ? { inactive: true as const } : {}),
+        },
+      ]),
+    );
+  }
+}
+
+/** A further column of a row (manager, people, customers): text or a whole number. */
+const plain = (col: ColumnDef, v: unknown): Cells[string] => {
+  if (typeof v === 'number') return col.type === 'COUNT' ? new Prisma.Decimal(v).toFixed(0) : String(v);
+  return typeof v === 'string' ? v : null;
+};

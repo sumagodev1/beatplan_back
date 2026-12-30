@@ -783,7 +783,95 @@ const EXPENSE_TYPE = {
   values: coded({ MIXED: L('Several types', 'कई प्रकार', 'अनेक प्रकार') }),
 };
 
+/** The KPI columns of RPT-14, 16 and 17: each one a figure with its own keys, and its total that of the subject (§4.2c) */
+const figure = (code: string, type: ColumnDef['type'], labels: Labels) =>
+  col(code, type, labels, { kpi: code, total: 'OWN' as const });
+const PERFORMANCE = [
+  figure('attendance_pct', 'PERCENT', L('Attendance %', 'उपस्थिति %', 'उपस्थिती %')),
+  figure('planned_visits', 'COUNT', L('Planned', 'नियोजित', 'नियोजित')),
+  figure('completed_visits', 'COUNT', L('Completed', 'पूरी हुई', 'पूर्ण')),
+  figure('visit_adherence_pct', 'PERCENT', L('Adherence %', 'पालन %', 'पालन %')),
+  figure('productive_visit_pct', 'PERCENT', L('Productive %', 'उत्पादक %', 'उत्पादक %')),
+  figure('coverage_pct', 'PERCENT', L('Coverage %', 'कवरेज %', 'व्याप्ती %')),
+  figure('unplanned_visits', 'COUNT', L('Unplanned', 'अनियोजित', 'अनियोजित')),
+  figure('task_completion_pct', 'PERCENT', L('Task completion %', 'कार्य पूर्णता %', 'काम पूर्णता %')),
+  figure('order_count', 'COUNT', L('Orders', 'ऑर्डर', 'ऑर्डर')),
+  figure('sales_value', 'MONEY', L('Sales', 'बिक्री', 'विक्री')),
+  figure('collection_value', 'MONEY', L('Collection', 'वसूली', 'वसुली')),
+  figure('new_customers', 'COUNT', L('New customers', 'नए ग्राहक', 'नवीन ग्राहक')),
+  figure('distance_travelled', 'DISTANCE', L('Distance', 'दूरी', 'अंतर')),
+  figure('target_achievement_pct', 'PERCENT', L('Achievement %', 'उपलब्धि %', 'साध्य %')),
+  figure('productivity_score', 'NUMBER', L('Productivity score', 'उत्पादकता स्कोर', 'उत्पादकता गुण')),
+];
+const TARGET_TYPE = pick('target_type', L('Target type', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार'), {
+  list: 'target_type',
+  single: true,
+});
+const NODE = col('node', 'NODE', L('Node', 'नोड', 'नोड'));
+const MANAGER = col('manager', 'TEXT', L('Manager', 'प्रबंधक', 'व्यवस्थापक'), { sortable: false });
+
 export const B6C_REPORTS: readonly SeedReport[] = [
+  {
+    ...base('THIS_MONTH', 366, null),
+    since: 'B6c',
+    code: 'RPT-14',
+    labels: L('Employee Productivity', 'कर्मचारी उत्पादकता', 'कर्मचारी उत्पादकता'),
+    group: 'performance',
+    module: 'visits',
+    viewKeys: ['visit.record.view'],
+    dataset: 'performance.people',
+    defaultSort: { key: 'visit_adherence_pct', dir: 'DESC' },
+    pickers: ['NODE', 'TERRITORY_NODE', 'TEAM'],
+    columns: [PERSON, ...PERFORMANCE],
+    filters: [TARGET_TYPE],
+    tiles: ['visit_adherence_pct', 'productive_visit_pct', 'coverage_pct'],
+    openWithDataView: true,
+    sortOrder: 140,
+  },
+  {
+    ...base('THIS_MONTH', 366, null),
+    since: 'B6c',
+    code: 'RPT-16',
+    labels: L('Team Performance', 'टीम प्रदर्शन', 'संघ कामगिरी'),
+    group: 'performance',
+    module: 'visits',
+    viewKeys: ['visit.record.view'],
+    dataset: 'performance.teams',
+    defaultSort: { key: 'node', dir: 'ASC' },
+    pickers: ['NODE', 'TEAM'],
+    columns: [NODE, MANAGER, col('people', 'COUNT', L('People', 'लोग', 'लोक'), { sortable: false }), ...PERFORMANCE],
+    filters: [TARGET_TYPE],
+    tiles: ['visit_adherence_pct', 'productive_visit_pct', 'coverage_pct'],
+    openWithDataView: true,
+    sortOrder: 160,
+  },
+  {
+    ...base('THIS_MONTH', 366, null),
+    since: 'B6c',
+    code: 'RPT-17',
+    labels: L('Territory Performance', 'क्षेत्र प्रदर्शन', 'प्रदेश कामगिरी'),
+    group: 'performance',
+    module: 'customers',
+    viewKeys: ['customer.record.view', 'visit.record.view'],
+    dataset: 'performance.territories',
+    defaultSort: { key: 'node', dir: 'ASC' },
+    pickers: ['TERRITORY_NODE'],
+    columns: [
+      NODE,
+      MANAGER,
+      col('customers', 'COUNT', L('Customers', 'ग्राहक', 'ग्राहक'), { sortable: false, term: 'customer' }),
+      // Coverage % by the customer's territory, the others by the territory place of the person on the day (§4.2)
+      ...PERFORMANCE.filter((c) => ['coverage_pct', 'completed_visits'].includes(c.key)),
+      figure('missed_visits', 'COUNT', L('Missed', 'छूटी', 'चुकलेल्या')),
+      ...PERFORMANCE.filter((c) =>
+        ['sales_value', 'collection_value', 'new_customers', 'target_achievement_pct'].includes(c.key),
+      ),
+    ],
+    filters: [TARGET_TYPE],
+    tiles: ['coverage_pct'],
+    openWithDataView: true,
+    sortOrder: 170,
+  },
   {
     ...base('THIS_MONTH', 366, { kind: 'SHARE', by: 'state', series: ['count'] }),
     since: 'B6c',
@@ -876,6 +964,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     // the audit trail belongs to no module of its own: that of the reports is enough
     module: 'reports',
     viewKeys: ['audit.log.view'],
+    exportKeys: ['audit.log.export'],
     dataset: 'audit.entries',
     defaultSort: { key: 'time', dir: 'DESC' },
     pickers: [],
@@ -910,6 +999,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     group: 'work',
     module: 'expenses',
     viewKeys: ['exp.claim.view'],
+    exportKeys: ['exp.claim.export'],
     dataset: 'expenses.claims',
     defaultSort: { key: 'item_date', dir: 'DESC' },
     columns: [

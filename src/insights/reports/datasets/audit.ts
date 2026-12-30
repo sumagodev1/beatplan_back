@@ -32,20 +32,14 @@ export const auditOpen = (scope: ScopeService, v: Visible, alias: 's'): Prisma.S
 const auditTrail = (scope: ScopeService): ReportDataset => ({
   key: 'audit.entries',
   subject: 'RECORD',
-  open: (run: ReportRun) => Prisma.sql`(${Prisma.join(run.open.map((v) => auditOpen(scope, v, 's')), ' OR ')})`,
+  open: (run: ReportRun) =>
+    Prisma.sql`(${Prisma.join(
+      run.open.map((v) => auditOpen(scope, v, 's')),
+      ' OR ',
+    )})`,
   // the actor, the action and the object are found by the search, as in the audit list (they have no fixed catalogue)
   search: ['actor', 'action', 'object', 'object_id', 'request_id'],
-  columns: [
-    'time',
-    'actor',
-    'action',
-    'object',
-    'object_id',
-    'result',
-    'ip',
-    'device',
-    'request_id',
-  ],
+  columns: ['time', 'actor', 'action', 'object', 'object_id', 'result', 'ip', 'device', 'request_id'],
   lateColumns: ['object_name', 'before', 'after'],
   extra: ['__actor', '__subject'],
   filters: ['result'],
@@ -83,6 +77,8 @@ const auditTrail = (scope: ScopeService): ReportDataset => ({
   },
 });
 
+/** The id of the object of an entry, as text */
+const idOf = (v: unknown): string => (typeof v === 'string' ? v : '');
 /** Strict: the id of a record, nothing else reaches the query */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -96,7 +92,7 @@ async function names(scope: ScopeService, run: ReportRun, tx: Tx, rows: RawRow[]
     ...new Set(
       rows
         .filter((r) => r.values.object === entity)
-        .map((r) => String(r.values.object_id ?? ''))
+        .map((r) => idOf(r.values.object_id))
         .filter((x) => UUID.test(x)),
     ),
   ];
@@ -119,10 +115,13 @@ async function names(scope: ScopeService, run: ReportRun, tx: Tx, rows: RawRow[]
         SELECT c.id::text AS id, c.name FROM customers c
          WHERE c.id = ANY(${shops}::uuid[]) AND c.deleted_at IS NULL AND ${scope.customerSql(see, 'c')}`
     : [];
-  const name = { user: new Map(users.map((x) => [x.id, x.name])), customer: new Map(customers.map((x) => [x.id, x.name])) };
+  const name = {
+    user: new Map(users.map((x) => [x.id, x.name])),
+    customer: new Map(customers.map((x) => [x.id, x.name])),
+  };
   for (const r of rows) {
     const of = r.values.object === 'user' ? name.user : r.values.object === 'customer' ? name.customer : null;
-    r.values.object_name = of?.get(String(r.values.object_id ?? '')) ?? null;
+    r.values.object_name = of?.get(idOf(r.values.object_id)) ?? null;
   }
 }
 const CUSTOMER_VIEW = 'customer.record.view';

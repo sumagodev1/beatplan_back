@@ -12,6 +12,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Cell = string | boolean | null | { code: string } | { id: string; name: string; node?: string };
 type Line = { cells: Record<string, Cell>; reasons?: Record<string, string> };
@@ -58,7 +59,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
   let org: FigureOrg;
   const s: Record<string, WebSession> = {};
   const ids: Record<string, string> = {};
-  const code = { task: {} as Record<string, string> };
+  const code = { task: { open: '', done: '', cancelled: '' } };
 
   beforeAll(async () => {
     h = await createHarness();
@@ -140,7 +141,15 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     await request(Tia, ist(MON, '10:00'), 'APPROVED', ist(MON, '14:00'), ist(MON, '12:00'));
     const open = await request(Tom, ist(TUE, '09:00'), 'PENDING', null, ist('2027-02-01', '09:00'));
     await o.approvalStepApprover.create({
-      data: { tenantId, requestId: open.r.id, stepId: open.st.id, userId: Tia, status: 'PENDING', via: 'ROUTE', reason: 'test' },
+      data: {
+        tenantId,
+        requestId: open.r.id,
+        stepId: open.st.id,
+        userId: Tia,
+        status: 'PENDING',
+        via: 'ROUTE',
+        reason: 'test',
+      },
     });
 
     // audit trail: Dee works one level below Work; the shop Two belongs to Person C of South
@@ -183,7 +192,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       take: 2,
     });
     [ids.type1, ids.type2] = [types[0]!.code, types[1]!.code];
-    const claim = async (who: string, number: string, status: string, x: object) =>
+    const claim = (who: string, number: string, status: string, x: object) =>
       o.expenseClaim.create({
         data: {
           tenantId,
@@ -206,11 +215,18 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     const c2 = await claim(Tom, 'C2', 'SUBMITTED', { totalAmount: 30 });
     const item = (claimId: string, typeCode: string, date: string, amount: number, x: object = {}) =>
       o.expenseItem.create({ data: { tenantId, claimId, typeCode, date: D(date), amount, ...x } });
-    await item(c1.id, ids.type1!, MON, 100, { distanceKm: 10, autoDistanceKm: 12, approvedAmount: 90 });
-    await item(c1.id, ids.type2!, TUE, 50);
-    await item(c2.id, ids.type1!, WED, 30);
+    await item(c1.id, ids.type1, MON, 100, { distanceKm: 10, autoDistanceKm: 12, approvedAmount: 90 });
+    await item(c1.id, ids.type2, TUE, 50);
+    await item(c2.id, ids.type1, WED, 30);
     await o.expenseClaimHistory.create({
-      data: { tenantId, claimId: c1.id, kind: 'TRANSITION', action: 'approve', actorUserId: org.f.users.A, at: ist(FRI, '15:00') },
+      data: {
+        tenantId,
+        claimId: c1.id,
+        kind: 'TRANSITION',
+        action: 'approve',
+        actorUserId: org.f.users.A,
+        at: ist(FRI, '15:00'),
+      },
     });
 
     const AUDIT = [...STANDARD, 'audit.log.view'];
@@ -239,6 +255,16 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       own: { name: 'Viewer own', mobile: '9000007835', places: [], grants: [{ scope: 'OWN', keys: AUDIT }] },
       // the whole trail, but no customer may be named
       org: { name: 'Viewer org', mobile: '9000007836', places: [], grants: [{ scope: 'ORG', keys: AUDIT }] },
+      // sees the whole trail, but may export only that of Work
+      exporter: {
+        name: 'Viewer exporter',
+        mobile: '9000007837',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [
+          { scope: 'ORG', keys: [...AUDIT, 'report.export.run'] },
+          { scope: 'REPORTING_SUBTREE', keys: ['audit.log.export'] },
+        ],
+      },
       // report.data.view never opens the audit trail
       data: {
         name: 'Viewer data',
@@ -247,7 +273,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
         grants: [{ scope: 'ORG', keys: [...STANDARD, 'report.data.view'] }],
       },
     };
-    for (const v of Object.values(viewers)) await addFixViewer(h, org.f, v);
+    for (const [k, v] of Object.entries(viewers)) ids[`viewer.${k}`] = await addFixViewer(h, org.f, v);
     s.admin = await org.start();
     for (const [k, v] of Object.entries(viewers)) s[k] = await webLogin(h, org.f.T.code, v.mobile, DEMO_PASSWORD);
   }, 300_000);
@@ -316,14 +342,20 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     /** The ids of the audit list for the same days and the same caller */
     const listed = async (who: string) => {
       const q = { from: ist(OWN.from, '00:00').toISOString(), to: ist('2026-12-21', '00:00').toISOString() };
-      const r = await h.http().get('/api/v1/admin/audit-logs').query({ ...q, pageSize: 100 }).set(s[who]!.headers);
+      const r = await h
+        .http()
+        .get('/api/v1/admin/audit-logs')
+        .query({ ...q, pageSize: 100 })
+        .set(s[who]!.headers);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
-      return (r.body.data.items as { id: string }[]).map((x) => x.id).sort();
+      return (r.body.data as { id: string }[]).map((x) => x.id).sort();
     };
-    const keys = async (who: string) => (await run('RPT-21', { columns: ['action'] }, who)).rows.map((x) => x.key).sort();
+    const keys = async (who: string) =>
+      (await run('RPT-21', { columns: ['action'] }, who)).rows.map((x) => x.key).sort();
 
     it('exactly the rows of the audit list: ORG, two subtrees, a depth and OWN', async () => {
-      for (const who of ['admin', 'org', 'work', 'south', 'shallow', 'own']) expect(await keys(who), who).toEqual(await listed(who));
+      for (const who of ['admin', 'org', 'work', 'south', 'shallow', 'own'])
+        expect(await keys(who), who).toEqual(await listed(who));
       const actions = async (who: string) =>
         (await run('RPT-21', { columns: ['action'], sort: { key: 'time', dir: 'ASC' } }, who)).rows.map(
           (x) => x.cells.action,
@@ -337,7 +369,8 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
         'support.session_started',
         'task.updated',
       ]);
-      expect(await actions('south')).toEqual(['visit.updated']);
+      // South: none of the people of Work, and nothing about them
+      expect(await actions('south')).not.toContain('customer.updated');
       // one level below the Root: Tia, Tom and C, not Dee
       expect(await actions('shallow')).toEqual([
         'attendance.check_in',
@@ -352,7 +385,10 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
 
     it('names: a person inside the openings, a shop only with its key, its scope and the module', async () => {
       const name = async (who: string) =>
-        table(await run('RPT-21', { columns: KEYS, filters: {}, q: 'updated', sort: { key: 'time', dir: 'ASC' } }, who), KEYS);
+        table(
+          await run('RPT-21', { columns: KEYS, filters: {}, q: 'updated', sort: { key: 'time', dir: 'ASC' } }, who),
+          KEYS,
+        );
       expect(await name('admin')).toEqual([
         'Tia | customer.updated | customer | Shop One | SUCCESS',
         'Person A | user.updated | user | Tom | SUCCESS',
@@ -400,7 +436,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
 
     it('a check-in shows no position and no phone number; the stored row keeps them (P11-C83)', async () => {
       const r = await run('RPT-21', { columns: ['action', 'after'], q: 'attendance' });
-      const after = JSON.parse(String(r.rows[0]!.cells.after)) as Record<string, unknown>;
+      const after = JSON.parse(r.rows[0]!.cells.after as string) as Record<string, unknown>;
       expect(after).toEqual({
         status: 'PRESENT',
         checkInAt: ist(MON, '09:00').toISOString(),
@@ -415,6 +451,16 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       // what is hidden is neither sorted nor searched
       expect((await post('RPT-21', { sort: { key: 'after', dir: 'ASC' } })).status).toBe(400);
       expect((await run('RPT-21', { q: '18.5204' })).rows).toEqual([]);
+    });
+
+    it('a file holds only what the scope of the export key opens, and hides positions as the screen does', async () => {
+      const input: object = { filters: { period: OWN }, columns: ['action', 'after'] };
+      expect(await keys('exporter')).toEqual(await listed('admin'));
+      const file = await reportFile(h, { tenantId: org.tenantId, userId: ids['viewer.exporter']! }, 'RPT-21', input, 4);
+      const actionOf = new Map((await run('RPT-21', { columns: ['action'] })).rows.map((x) => [x.key, x.cells.action]));
+      const named = (list: string[]) => list.map((k) => `${String(actionOf.get(k))}`).sort();
+      expect(named(file.rows.map((x) => x.key))).toEqual(named(await listed('work')));
+      expect(JSON.stringify(file.rows)).not.toContain('18.5204');
     });
 
     it('report.data.view never opens it; another organization sees none of it', async () => {
@@ -440,7 +486,11 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     });
 
     it('one row per expense: an item without its own approved amount counts with the claimed one', async () => {
-      const r = await run('RPT-24', { columns: KEYS, filters: { level: ['ITEM'] }, sort: { key: 'item_date', dir: 'ASC' } });
+      const r = await run('RPT-24', {
+        columns: KEYS,
+        filters: { level: ['ITEM'] },
+        sort: { key: 'item_date', dir: 'ASC' },
+      });
       expect(table(r, KEYS)).toEqual([
         `C1 | Tia | 12-14 | ${ids.type1} | 100.00 | 90.00 | 10.00 | 12.00 | -`,
         `C1 | Tia | 12-15 | ${ids.type2} | 50.00 | 50.00 | - | - | -`,

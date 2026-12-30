@@ -169,9 +169,15 @@ export type ReportDataset = DatasetBase & (PeopleRows | RecordRows);
 /**
  * PERSON: work of `user_id` on `day`. CUSTOMER: the customer in the column of that type; `user_id` is the person it was
  * assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is decided by the
- * customer, not by the person.
+ * customer, not by the person. NODE: a node of the hierarchy, only for rows that are a breakdown of the figures
+ * (`breakdown`).
  */
-type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined; applies?: undefined };
+type PeopleRows = {
+  subject?: 'PERSON' | 'CUSTOMER' | 'NODE';
+  open?: undefined;
+  search?: undefined;
+  applies?: undefined;
+};
 /**
  * Rows that belong to no person of the hierarchy (the audit list): the frame checks nobody, so the dataset has to say
  * which rows `s` the caller may see; `source` delivers no `user_id`. Such a report can have no location data and no column with keys of its own: both
@@ -200,6 +206,13 @@ type RecordRows = {
 };
 type DatasetBase = {
   key: string;
+  /**
+   * The rows ARE the breakdown of the figures (RPT-14, 16, 17, §4.2c): people or child nodes of the chosen node, with the
+   * KPI columns of the run, its filters and its order. No `source`: the frame asks `KpiBreakdownService`, so who is a
+   * row, what it counts, the totals (the chosen node's own figures) and `hiddenPeople` are those of /kpis/breakdown, and
+   * every figure keeps its own keys. `late` fills the other columns of a page.
+   */
+  breakdown?: { by: 'PEOPLE' | 'CHILD_NODES'; tree: 'ORG_REPORTING' | 'TERRITORY' };
   /**
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).

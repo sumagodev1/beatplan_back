@@ -28,6 +28,7 @@ import { ApprovalReports } from './reports/datasets/approvals.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
 import { AuditReports } from './reports/datasets/audit.js';
 import { ClaimReports } from './reports/datasets/claims.js';
+import { PerformanceReports } from './reports/datasets/performance.js';
 import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
 import { PlanReports } from './reports/datasets/plans.js';
@@ -37,6 +38,7 @@ import { VisitReports } from './reports/datasets/visits.js';
 import { ReportAccess } from './reports/report-access.js';
 import { ReportDatasets } from './reports/report-datasets.js';
 import { ReportDefinitions } from './reports/report-definitions.js';
+import { ReportFigureRows } from './reports/report-figure-rows.js';
 import { ReportGate } from './reports/report-gate.js';
 import { ReportReader } from './reports/report-reader.js';
 import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
@@ -75,6 +77,7 @@ import { ReportsService } from './reports/reports.service.js';
     ReportAccess,
     ReportReader,
     ReportGate,
+    ReportFigureRows,
     ReportsService,
     ReportSettingsService,
     AttendanceReports,
@@ -88,6 +91,7 @@ import { ReportsService } from './reports/reports.service.js';
     ApprovalReports,
     AuditReports,
     ClaimReports,
+    PerformanceReports,
     FactsBackfill,
     FactsRetention,
   ],
