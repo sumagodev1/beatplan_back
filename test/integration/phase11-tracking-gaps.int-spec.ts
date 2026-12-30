@@ -337,6 +337,36 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     }
   });
 
+  it('a day that can never be calculated does not stop the days before it, and says so in every run', async () => {
+    const fill = h.app.get(GapsFill);
+    const was = { ...fill.limits };
+    const due = await facts({ expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } });
+    const bad = due.reduce((x, y) => (y.date > x.date ? y : x));
+    const key = { tenantId: org.tenantId, userId: bad.userId, date: bad.date, edition: 'LIVE' };
+    const rule = (trackingRule: object) =>
+      h.owner.kpiDailyFact.updateMany({ where: key, data: { trackingRule: trackingRule as never } });
+    await forget();
+    try {
+      await rule({ ...(bad.trackingRule as object), intervalSec: 'often' });
+      // in one statement with the others, in statements of its own, and again after each transaction
+      for (const limits of [{}, { slice: 1 }, { chunk: 2, slice: 2, holdMs: 0 }]) {
+        await forget();
+        Object.assign(fill.limits, was, limits);
+        expect(await night(['gaps']), JSON.stringify(limits)).toMatchObject({
+          gapDaysFilled: due.length - 1,
+          gapDaysFailed: 1,
+        });
+        expect((await facts(key)).map((f) => f.trackingGaps)).toEqual([null]);
+      }
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFailed: 1 });
+      await rule(bad.trackingRule as object);
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+    } finally {
+      Object.assign(fill.limits, was);
+      await rule(bad.trackingRule as object);
+    }
+  });
+
   it('gone is not "no gaps": positions deleted before the gaps were stored, and after', async () => {
     const { tenantId, p } = org;
     const mon = { from: RPT.mon, to: RPT.mon };

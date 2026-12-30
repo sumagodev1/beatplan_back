@@ -10,6 +10,8 @@ import { TrackingService } from '../../../tracking/tracking.service.js';
 import type { FactContext } from '../facts-sql.js';
 
 type Pair = { user_id: string; date: string };
+/** A person-day whose gaps could not be calculated */
+export type FailedDay = Pair & { error: unknown };
 const group = (pairs: Pair[]) => {
   const by = new Map<string, string[]>();
   for (const p of pairs) by.set(p.date, [...(by.get(p.date) ?? []), p.user_id]);
@@ -31,6 +33,21 @@ const positionsOf = (c: Pick<FactContext, 'timezone'>) => Prisma.sql`
 /** … and whether some of them were deleted: the day can't be calculated again (see `write`). */
 const LOST = Prisma.sql`(l.raw_deleted_at IS NOT NULL OR raw.known < COALESCE(l.samples, 0)
   OR (raw.n = 0 AND f.tracked_minutes > 0))`;
+
+/** What failed in `work` is undone, and only that: the transaction, its locks and its settings go on. */
+async function underSavepoint<T>(tx: Tx, work: () => Promise<T>): Promise<{ value: T } | { error: unknown }> {
+  await tx.$executeRaw`SAVEPOINT gap_days`;
+  try {
+    const value = await work();
+    await tx.$executeRaw`RELEASE SAVEPOINT gap_days`;
+    return { value };
+  } catch (error) {
+    // on a lost connection this fails too, and with it the transaction
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT gap_days`;
+    await tx.$executeRaw`RELEASE SAVEPOINT gap_days`;
+    return { error };
+  }
+}
 
 /**
  * GPS figures of the daily facts (PHASE11 §2.4, §2.6 v2.3): `expected_minutes`, `tracked_minutes` with the stored
@@ -135,30 +152,44 @@ export class TrackingFacts {
    * the days from before the column. A day that has lost positions gets JSON null, so it isn't asked for again. The index
    * of these days is the progress: a stop goes on where it was. The people are locked until the transaction ends, and a
    * check-in of theirs waits for it, so no further `slice` of days is begun after `holdMs`; the rest is of the next
-   * transaction. Returns how many days it filled, and whether any can be left.
+   * transaction. A day that can't be calculated is left out, so it never blocks the others: it comes back in `failed`,
+   * and `but` are those that failed in this run already. Returns how many days it filled, and whether any can be left.
    */
   async fillGaps(
     tx: Tx,
     c: FactContext,
     o: { chunk: number; slice: number; holdMs: number },
     lock: (users: string[]) => Promise<void>,
-  ): Promise<{ filled: number; more: boolean }> {
+    but: readonly Pair[] = [],
+  ): Promise<{ filled: number; more: boolean; failed: FailedDay[] }> {
     const { rawFrom } = await this.cuts(tx, c);
+    const failed: FailedDay[] = [];
     const due = await tx.$queryRaw<Pair[]>`
       SELECT f.user_id::text, f.date::text FROM kpi_daily_facts f
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE' AND f.tracking_gaps IS NULL
          AND f.expected_minutes > 0 AND f.date >= ${rawFrom}::date AND f.date < ${c.today}::date
+         AND NOT EXISTS (SELECT 1 FROM unnest(${but.map((d) => d.user_id)}::uuid[], ${but.map((d) => d.date)}::date[])
+                                         AS x(user_id, date) WHERE x.user_id = f.user_id AND x.date = f.date)
        ORDER BY f.date DESC, f.user_id LIMIT ${o.chunk}`;
-    if (!due.length) return { filled: 0, more: false };
+    if (!due.length) return { filled: 0, more: false, failed };
     const since = performance.now();
     await lock([...new Set(due.map((d) => d.user_id))]);
     let filled = 0;
-    let done = 0;
-    while (done < due.length && (!done || performance.now() - since < o.holdMs)) {
-      filled += await this.fillDays(tx, c, due.slice(done, done + o.slice));
-      done += o.slice;
+    // the days in statements of `slice`; those of a statement that failed come again one by one
+    const lists: Pair[][] = [];
+    for (let i = 0; i < due.length; i += o.slice) lists.push(due.slice(i, i + o.slice));
+    let list: Pair[] | undefined;
+    // a statement that failed has stored nothing: the first day after it still belongs to this transaction
+    let began = false;
+    while ((!began || performance.now() - since < o.holdMs) && (list = lists.shift())) {
+      const days = list;
+      const r = await underSavepoint(tx, () => this.fillDays(tx, c, days));
+      if ('value' in r) filled += r.value;
+      else if (days.length > 1) lists.unshift(...days.map((d) => [d]));
+      else failed.push({ ...days[0]!, error: r.error });
+      began ||= 'value' in r || days.length === 1;
     }
-    return { filled, more: done < due.length || due.length === o.chunk };
+    return { filled, more: lists.length > 0 || due.length === o.chunk, failed };
   }
 
   /** The gaps of these person-days, whose people are locked; how many of them had none (others were first with the rest). */
