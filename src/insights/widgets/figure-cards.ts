@@ -288,6 +288,7 @@ export class FigureCards {
     o: Parameters<KpiBreakdownService['breakdown']>[4],
   ) {
     return this.parts.breakdown(c.auth, c.authz, c.modules, input, {
+      card: true,
       surfaces: c.surfaces,
       storedOnly: c.storedOnly,
       ...o,

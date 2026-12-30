@@ -1,6 +1,11 @@
 import { Module } from '@nestjs/common';
 import { AttendanceModule } from '../attendance/attendance.module.js';
+import { BeatsModule } from '../beats/beats.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
+import { CalendarItems } from './calendar/calendar-items.js';
+import { CalendarDaysOff } from './calendar/calendar-off.js';
+import { CalendarService } from './calendar/calendar.service.js';
 import { DashboardAdminService } from './dashboards/dashboard-admin.service.js';
 import {
   DashboardAdminController,
@@ -29,10 +34,12 @@ import { KpiDefinitionsController, KpisController, MobileKpisController } from '
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 import { FigureCards } from './widgets/figure-cards.js';
 import { WorkCards } from './widgets/work-cards.js';
+import { MapController, MobileMapController } from './map/map.controller.js';
+import { MapService } from './map/map.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B7a: export frame; B9: calendar and map. */
 @Module({
-  imports: [ExportsModule, AttendanceModule, TrackingModule],
+  imports: [ExportsModule, AttendanceModule, TrackingModule, BeatsModule],
   controllers: [
     KpiDefinitionsController,
     KpisController,
@@ -42,6 +49,10 @@ import { WorkCards } from './widgets/work-cards.js';
     DashboardsController,
     MobileDashboardController,
     DashboardAdminController,
+    CalendarController,
+    MobileCalendarController,
+    MapController,
+    MobileMapController,
   ],
   providers: [
     KpiDefinitionsService,
@@ -64,6 +75,10 @@ import { WorkCards } from './widgets/work-cards.js';
     FigureCards,
     DashboardsService,
     DashboardAdminService,
+    CalendarItems,
+    CalendarDaysOff,
+    CalendarService,
+    MapService,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

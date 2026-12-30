@@ -1,11 +1,18 @@
 import type { IsoDay } from '../../common/dates.js';
 import { AppError, invalid } from '../../common/errors/app-error.js';
 import type { DashboardFilter } from '../../contracts/dashboards.js';
-import { type FILTER_FOR, FILTER_KINDS, type FilterKind } from '../../contracts/insights.js';
+import {
+  CALENDAR_LAYERS,
+  type FILTER_FOR,
+  FILTER_KINDS,
+  type FilterKind,
+  MAP_LAYERS,
+} from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { compareGrants, type ScopeGrant } from '../../rbac/scope.js';
+import { layerAccess } from '../calendar/calendar-layers.js';
 import {
   alertsFor,
   cardOn,
@@ -19,6 +26,7 @@ import {
   widgetsOf,
 } from '../dashboards/store.js';
 import { derive, kpiAccess, type KpiFormula, type Viewer } from '../kpi/catalogue.js';
+import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { ALERT_ACCESS, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
@@ -39,7 +47,7 @@ export type SurfaceContext = {
   kind: FilterKind;
 };
 /**
- * Keys that open options together. `direct`: the ids are checked on their own (cards about work, §3.3). Otherwise they
+ * Keys that open options together. `direct`: the ids are checked on their own (cards about work, §3.3; the person or place of a calendar or map). Otherwise they
  * are filters of figures, which also need a subject that can be filtered (`FigureAccess.takesFilters`).
  */
 export type KeySet = string[] | { keys: string[]; direct: true };
@@ -138,8 +146,35 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
   return sets;
 }
 
-/** B6a adds REPORT, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
+/**
+ * B9 (§7.1, §7.2): one set per layer whose module is on and whose key the caller holds — the layer's own key, so a
+ * person or node is offered when one layer of the screen opens it. No layer at all: the screen refuses the caller (one's
+ * own calendar needs no filter). `direct`: the choice names the screen's subject, not a filter of figures, so it is offered
+ * wherever the scope opens it, also when the caller's figures could not be filtered (P11-B9-10).
+ */
+function layerSets(layers: readonly { key: string; module: string | null }[]) {
+  return (c: SurfaceContext): Promise<KeySet[]> => {
+    const on = layers.filter((l) => !l.module || c.viewer.modules.has(l.module));
+    const sets = [...new Set(on.filter((l) => c.viewer.permissions.has(l.key)).map((l) => l.key))].map((k): KeySet => ({
+      keys: [k],
+      direct: true,
+    }));
+    if (sets.length) return Promise.resolve(sets);
+    if (!on.length && layers.length)
+      return Promise.reject(new AppError('MODULE_NOT_ENABLED', 'This module is not enabled'));
+    return Promise.reject(new AppError('FORBIDDEN', 'You do not have access to this function'));
+  };
+}
+/** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
+const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
+
+/** B6a adds REPORT, B8 DATASET: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
   DASHBOARD: { kinds: () => Promise.resolve(FILTER_KINDS), sets: dashboardSets },
+  CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
+  MAP: {
+    kinds: () => Promise.resolve(PLACE_KINDS),
+    sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])),
+  },
 };

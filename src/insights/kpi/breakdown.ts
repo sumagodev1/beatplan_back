@@ -29,6 +29,7 @@ import {
   FiguresService,
   type KpiValueView,
   type Planned,
+  type FigureOptions,
   type ValueOptions,
 } from './figures.service.js';
 
@@ -51,9 +52,9 @@ const refuse = (path: string, code = 'NOT_ALLOWED', params?: Record<string, unkn
 };
 
 /** What a card of a dashboard needs on top of the request of the API. */
-export type BreakdownOptions = {
-  /** The keys of the dashboard; left out: every surface key held */
-  surfaces?: readonly string[];
+export type BreakdownOptions = FigureOptions & {
+  /** The rules of a card: figures that need the caller as subject are not in it, a figure without days shows no trend */
+  card?: true;
   /** View keys on top of those of the figures */
   also?: readonly string[];
   /** The tree of the first nodes when the answer is about the organization; ignored for any other subject */
@@ -82,18 +83,17 @@ export class KpiBreakdownService {
     const f = this.figures;
     this.combination(input);
     const make = async (tx: Tx, c: FigureContext) => {
-      if (o.surfaces) c.surfaces = [...o.surfaces];
       c.storedOnly = o.storedOnly;
       const p = await f.plan(tx, c, input, {
         ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
-        ...(o.surfaces ? { card: 'PARTS' as const, also: o.also } : {}),
+        ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
       });
       const { kind } = p.subject.subject;
       if (kind === 'USER' && input.by !== 'DAY') refuse('by');
       if (kind !== 'ORG' && input.tree) refuse('tree');
       return p;
     };
-    return f.answer(auth, authz, modules, make, async (tx, plan) => {
+    const work = async (tx: Tx, plan: FigurePlan) => {
       const top = plan.subject.subject.kind === 'ORG' ? (input.tree ?? o.topTree) : undefined;
       const rows = await this.rows(tx, plan, { ...input, tree: top });
       const e = await f.evaluate(tx, plan, rows.of, rows.first);
@@ -130,7 +130,37 @@ export class KpiBreakdownService {
         belowBase,
         ...(hidden ? { hiddenPeople: true as const } : {}),
       };
-    });
+    };
+    return f.answer(auth, authz, modules, make, work, o);
+  }
+
+  /**
+   * Only `hiddenPeople` of the PEOPLE breakdown of `input` (§2.8a): whether people out of scope today worked in the
+   * subject's period, without calculating any figure or row. Stops at the first such person; false at once for figures
+   * the caller sees for the whole organization. For callers that need the yes/no only (the calendar of a node, B9).
+   */
+  async hasHiddenPeople(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+    opts: FigureOptions = {},
+  ): Promise<boolean> {
+    const f = this.figures;
+    const asked = { ...input, by: 'PEOPLE' as const, page: 1, pageSize: 1 };
+    this.combination(asked);
+    return f.answer(
+      auth,
+      authz,
+      modules,
+      (tx, c) => f.plan(tx, c, asked, {}),
+      (tx, plan) => {
+        // the asks of each figure, as evaluate() makes them (no figure is read or calculated here)
+        for (const i of plan.items) i.asks ??= f.asksOf(plan, i);
+        return this.hiddenPeople(tx, plan);
+      },
+      opts,
+    );
   }
 
   private combination(input: Input): void {

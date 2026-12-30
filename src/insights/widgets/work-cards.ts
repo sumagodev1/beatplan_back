@@ -497,7 +497,7 @@ export class WorkCards {
         }`;
       case 'BEATS':
         return Prisma.sql`beats b WHERE b.deleted_at IS NULL AND b.active
-          AND ${this.beats.visibleSql(c.visible, c.today)} AND ${place(Prisma.sql`b.territory_node_id`)}`;
+          AND ${this.beats.beatSql({ actorId: c.auth.userId, today: c.today, visible: c.visible })} AND ${place(Prisma.sql`b.territory_node_id`)}`;
     }
   }
 

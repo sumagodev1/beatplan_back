@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { addDays, dayToDate, localTimeIn, startOfDayIn } from '../../src/common/dates.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
-import { AttendanceService } from '../../src/attendance/attendance.service.js';
+import { DayCloseService } from '../../src/attendance/day-close.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
@@ -382,7 +382,7 @@ describeDb('Phase 10 — H1 re-check S1–S6', () => {
   describe('S2 day close and a check-in of the same moment', () => {
     /** today's day close (after the auto check-out time); `during` runs once the chunk has chosen its people */
     const closeWith = async (who: string, during: () => Promise<Res[]>) => {
-      const svc = h.app.get(AttendanceService);
+      const svc = h.app.get(DayCloseService);
       const prisma = h.app.get(PrismaService);
       // today's chunk only (the person exists since today); the check-in starts after the chunk chose its people
       const hook = whileClassifying(who, A.today, during);
@@ -445,7 +445,7 @@ describeDb('Phase 10 — H1 re-check S1–S6', () => {
     it('day close: a person created at 00:30 IST today gets no row for yesterday', async () => {
       const p = await person();
       await h.owner.user.update({ where: { id: p.id }, data: { createdAt: localTimeIn(A.today, '00:30', TZ) } });
-      const svc = h.app.get(AttendanceService);
+      const svc = h.app.get(DayCloseService);
       const prisma = h.app.get(PrismaService);
       await prisma.withTenant(A.tenantId, (tx) => svc.dayClose(tx, A.tenantId, A.today, '23:59', new Date()), {
         timeoutMs: 60_000,
