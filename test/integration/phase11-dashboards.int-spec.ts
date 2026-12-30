@@ -1039,7 +1039,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
         if (a && b && typeof a === 'object' && typeof b === 'object') {
           const name = (k: string) => {
             const x = (a as Record<string, Json>)[k] ?? (b as Record<string, Json>)[k];
-            return Array.isArray(a) && x && typeof x === 'object' && 'code' in x ? String(x.code) : k;
+            return Array.isArray(a) && x && typeof x === 'object' && 'code' in x ? (x.code as string) : k;
           };
           const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== 'asOf');
           return keys.flatMap((k) =>
