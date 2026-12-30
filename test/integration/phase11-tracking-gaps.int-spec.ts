@@ -238,7 +238,7 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
           userId: (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id,
         },
         'RPT-07',
-        { columns, filters: { nodeId: org.n.RX!, period: d, userId: org.p.P3! } },
+        { columns, filters: { nodeId: org.n.RX, period: d, userId: org.p.P3 } } as object,
         5,
       );
       expect(file.rows).toEqual(r.rows);

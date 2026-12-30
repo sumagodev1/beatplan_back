@@ -294,7 +294,8 @@ export class MapService {
   private completedSql(x: LayerCtx): Prisma.Sql {
     const gps = x.authz.permissions.has(PERM.gpsTimelineView)
       ? this.figures.whoCounts(
-          { auth: x.auth, today: x.today },
+          // a screen: no export keys
+          { auth: x.auth, today: x.today, alsoKeys: [] },
           this.scope.visible(x.auth, [PERM.visitView, PERM.gpsTimelineView]),
         )
       : (user: Prisma.Sql) => Prisma.sql`${user} = ${x.auth.userId}::uuid`;

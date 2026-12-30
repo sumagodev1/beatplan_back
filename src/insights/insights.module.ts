@@ -7,6 +7,13 @@ import { CalendarController, MobileCalendarController } from './calendar/calenda
 import { CalendarItems } from './calendar/calendar-items.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
 import { CalendarService } from './calendar/calendar.service.js';
+import { DashboardAdminService } from './dashboards/dashboard-admin.service.js';
+import {
+  DashboardAdminController,
+  DashboardsController,
+  MobileDashboardController,
+} from './dashboards/dashboards.controller.js';
+import { DashboardsService } from './dashboards/dashboards.service.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
@@ -27,6 +34,8 @@ import { FiguresService } from './kpi/figures.service.js';
 import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
+import { FigureCards } from './widgets/figure-cards.js';
+import { WorkCards } from './widgets/work-cards.js';
 import { MapController, MobileMapController } from './map/map.controller.js';
 import { MapService } from './map/map.service.js';
 
@@ -46,7 +55,7 @@ import { ReportSettingsController, ReportsController } from './reports/reports.c
 import { ReportSettingsService } from './reports/report-settings.service.js';
 import { ReportsService } from './reports/reports.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: reports; B7a: export frame; B9: calendar and map. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule, BeatsModule],
   controllers: [
@@ -55,6 +64,9 @@ import { ReportsService } from './reports/reports.service.js';
     MobileKpisController,
     FilterOptionsController,
     MobileFilterOptionsController,
+    DashboardsController,
+    MobileDashboardController,
+    DashboardAdminController,
     ReportsController,
     ReportSettingsController,
     CalendarController,
@@ -69,6 +81,8 @@ import { ReportsService } from './reports/reports.service.js';
     FactsReader,
     AttendanceFacts,
     TrackingFacts,
+    FactsBackfill,
+    FactsRetention,
     FigureReader,
     FigureEngine,
     FigureAccess,
@@ -77,6 +91,10 @@ import { ReportsService } from './reports/reports.service.js';
     KpiValuesService,
     KpiBreakdownService,
     FilterOptionsService,
+    WorkCards,
+    FigureCards,
+    DashboardsService,
+    DashboardAdminService,
     ReportDatasets,
     ReportDefinitions,
     ReportAccess,

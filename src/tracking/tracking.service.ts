@@ -477,9 +477,15 @@ export class TrackingService {
           speedKmh: last.speed === null ? null : Math.round(last.speed * 3.6 * 10) / 10,
         });
       } else await tx.locationLatest.update({ where: { userId: auth.userId }, data: { geofenceState: [...state] } });
-      // a sample ends OFFLINE / GPS_OFF episodes
+      // a sample ends OFFLINE / GPS_OFF episodes that had begun when it was recorded: one recorded before says nothing
+      // about them (kept on the phone and uploaded late), and an episode never ends before its start
       await tx.trackingAlert.updateMany({
-        where: { userId: auth.userId, kind: { in: ['OFFLINE', 'GPS_OFF'] }, endedAt: null },
+        where: {
+          userId: auth.userId,
+          kind: { in: ['OFFLINE', 'GPS_OFF'] },
+          endedAt: null,
+          startedAt: { lte: last.t },
+        },
         data: { endedAt: last.t },
       });
     }

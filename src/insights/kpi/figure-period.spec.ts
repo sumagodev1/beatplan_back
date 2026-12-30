@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compareDec, levelOf } from './figure-math.js';
-import { figureDays, kindOf, previousDays, trendDays } from './figure-period.js';
+import { calculatedDays, figureDays, kindOf, previousDays, trendDays } from './figure-period.js';
 
 const MONDAY = 1;
 const today = '2027-01-13'; // a Wednesday
@@ -84,5 +84,13 @@ describe('comparisons of decimals', () => {
       'LOW',
     ]);
     expect(levelOf('99.00', t, 'NONE')).toBeUndefined();
+  });
+});
+
+describe('the longest period with coverage that is calculated (P11-K71)', () => {
+  it('counts the whole periods first, and names no length when they leave room for one step only', () => {
+    expect([0, 1, 2].map((others) => calculatedDays('WEEK', others))).toEqual([21, 14, 7]);
+    expect(calculatedDays('MONTH', 1)).toBe(56);
+    expect([3, 4].map((others) => calculatedDays('MONTH', others))).toEqual([null, null]);
   });
 });

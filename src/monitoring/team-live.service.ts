@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { AppError } from '../common/errors/app-error.js';
 import { todayIn } from '../common/dates.js';
+import { attendanceEmployeeSql } from '../attendance/attendance-context.js';
 import type {
   BootstrapTeam,
   TeamLiveQuery,
@@ -28,6 +29,8 @@ type Flag = Person['flags'][number];
 
 /** Who may open the tree at all (each block also needs its own key + module). */
 export const TEAM_LIVE_KEYS = [PERM.gpsLiveView, PERM.attendanceView, PERM.visitView] as const;
+/** The key of each block of the summary */
+export const TEAM_LIVE_BLOCKS = [...TEAM_LIVE_KEYS, PERM.taskView, PERM.exceptionView] as const;
 
 /**
  * PHASE9_CONTRACT §10.1: the reporting tree below a root (reports-to chain, ≤ 6 levels) with today's live blocks.
@@ -210,11 +213,17 @@ export class TeamLiveService {
     auth: AuthContext,
     authz: EffectiveAuthz,
     q: In<typeof TeamLiveSummaryQuery>,
+    /**
+     * A card of a dashboard: only people `id` in here, only the blocks of `keys`, and `everybody` in the field instead
+     * of the people below me
+     */
+    card?: { only: (id: Prisma.Sql) => Prisma.Sql; keys: ReadonlySet<string>; everybody: boolean },
   ): Promise<z.infer<typeof TeamLiveSummary>> {
     const modules = new Set(await this.entitlements.enabledModules(auth.tenantId));
-    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod);
+    const open = (perm: string) => !card || card.keys.has(perm);
+    const has = (perm: string, mod: string) => authz.permissions.has(perm) && modules.has(mod) && open(perm);
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, TEAM_LIVE_KEYS, 'any');
+      const v = this.scope.visible(auth, TEAM_LIVE_KEYS.filter(open), 'any');
       const now = new Date();
       const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
       const today = todayIn(t.timezone, now);
@@ -225,8 +234,13 @@ export class TeamLiveService {
           UNION
           SELECT u.id, t.depth + 1 FROM users u JOIN team t ON u.reports_to_user_id = t.id
            WHERE u.status = 'ACTIVE' AND t.depth < ${q.depth} AND u.id <> ${auth.userId}::uuid
-        ), people AS MATERIALIZED (SELECT DISTINCT id FROM team)
-        SELECT p.id::text FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}`;
+        ), people AS MATERIALIZED (${
+          card?.everybody
+            ? Prisma.sql`SELECT u.id FROM users u WHERE u.status = 'ACTIVE' AND ${attendanceEmployeeSql(Prisma.sql`u.id`)}`
+            : Prisma.sql`SELECT DISTINCT id FROM team`
+        })
+        SELECT p.id::text FROM people p WHERE ${this.scope.sql(v, Prisma.sql`p.id`)}
+           ${card ? Prisma.sql`AND ${card.only(Prisma.sql`p.id`)}` : Prisma.empty}`;
       const ids = rows.map((r) => r.id);
       const within = async (perm: string): Promise<string[]> => {
         if (!ids.length) return [];
