@@ -132,6 +132,7 @@ const base = (preset: Preset, days: number, chart: ChartDef | null) => ({
   pickers: ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE'] as SeedReport['pickers'],
   defaultPeriod: preset,
   maxDays: days,
+  fileMaxDays: days,
   chart,
   settings: {},
   exportKeys: [] as string[],
@@ -352,7 +353,9 @@ const B6A_B6B_REPORTS: readonly SeedReport[] = [
     sortOrder: 40,
   },
   {
-    ...base('THIS_WEEK', 366, { kind: 'LINE', by: 'DAY', series: ['planned', 'done'] }),
+    ...base('THIS_WEEK', 92, { kind: 'LINE', by: 'DAY', series: ['planned', 'done'] }),
+    // the page has less time than a file, which is made in parts (20270228130000)
+    fileMaxDays: 366,
     code: 'RPT-05',
     labels: L('Employee Activity', 'कर्मचारी गतिविधि', 'कर्मचारी कामकाज'),
     group: 'activity',

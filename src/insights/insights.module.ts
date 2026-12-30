@@ -13,6 +13,7 @@ import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
 import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { GapsFill } from './facts/gaps-fill.js';
 import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
@@ -52,7 +53,7 @@ import { ReportSettingsController, ReportsController } from './reports/reports.c
 import { ReportSettingsService } from './reports/report-settings.service.js';
 import { ReportsService } from './reports/reports.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: standard reports; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule, LeaveModule, BeatsModule],
   controllers: [
@@ -110,6 +111,7 @@ import { ReportsService } from './reports/reports.service.js';
     MapService,
     FactsBackfill,
     FactsRetention,
+    GapsFill,
   ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })

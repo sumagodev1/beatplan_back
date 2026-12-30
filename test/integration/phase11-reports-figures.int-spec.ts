@@ -217,6 +217,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
 
   it('a closed week: frozen measures as they were closed, all others as they are today, and the rows of both', async () => {
     const [mon, tue, wed] = ['2026-11-23', '2026-11-24', '2026-11-25'];
+    // the node was there when the week was closed: one made later has no closed figures (§2.7)
+    await h.owner.hierarchyNode.update({ where: { id: org.n.Shut }, data: { createdAt: D('2026-11-01') } });
     const frozen = { plannedToDate: 4, completedVisits: 3, completedPlannedVisits: 3 };
     // a visit came later, attendance was corrected after the closure
     await day(

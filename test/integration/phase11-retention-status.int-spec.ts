@@ -340,7 +340,16 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       // and an organization that operates gets every step
       ran.length = 0;
       await h.app.get(InsightsFactsJob).run({ ...ctx(orgs.active!.tenantId), trigger: 'MANUAL' });
-      expect(ran.sort()).toEqual(['backfill', 'marks', 'partitions', 'period', 'retention', 'rollover', 'today']);
+      expect(ran.sort()).toEqual([
+        'backfill',
+        'gaps',
+        'marks',
+        'partitions',
+        'period',
+        'retention',
+        'rollover',
+        'today',
+      ]);
     } finally {
       for (const s of spies) s.mockRestore();
     }
@@ -403,7 +412,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     // B3d: the KPI facts' retention runs for every organization, and (security review S2) the backfill it waits for
     expect(groups(h.app.get(InsightsFactsJob))).toEqual({
       retention: ['backfill', 'retention'],
-      work: ['marks', 'partitions', 'period', 'rollover', 'today'],
+      work: ['gaps', 'marks', 'partitions', 'period', 'rollover', 'today'],
     });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),

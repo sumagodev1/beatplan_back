@@ -79,18 +79,11 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[],
                           AND m.user_id = x.user_id AND m.date = x.date AND ${marked})`
           : Prisma.empty
       }),
-    -- the visits and items of these people and days only: unbounded, the inner side of a nested loop held every done
-    -- visit of the organization for each pair (84 million rows compared at 1 000 people)
-    ${countedVisitsCte(
-      Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`,
-      Prisma.sql`AND v.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`v.user_id`)} AND ${inDates(Prisma.sql`v.planned_date`)}`,
-    )},
+    -- both bounded to the slice: unbounded, the inner side of a nested loop held every done visit of the organization
+    -- for each pair (84 million rows compared at 1 000 people)
+    ${countedVisitsCte(Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`, Prisma.sql`AND v.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`v.user_id`)} AND ${inDates(Prisma.sql`v.planned_date`)}`)},
     va AS (SELECT user_id, date, ${countEach(visitMeasures)} FROM vv GROUP BY user_id, date),
-    ${countedItemsCte(
-      c.liveKeys,
-      Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`,
-      Prisma.sql`AND i.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`i.user_id`)} AND ${inDates(Prisma.sql`i.date`)}`,
-    )},
+    ${countedItemsCte(c.liveKeys, Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`, Prisma.sql`AND i.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`i.user_id`)} AND ${inDates(Prisma.sql`i.date`)}`)},
     ia AS (SELECT user_id, date, ${countEach(items)} FROM ii GROUP BY user_id, date),
     -- new customers: the day the customer became valid (first VERIFIED history row; the creation day when created
     -- without a verification state or directly in a DONE state), organization day; each customer once

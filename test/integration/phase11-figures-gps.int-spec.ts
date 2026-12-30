@@ -609,7 +609,14 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         });
         // the chosen node's own figures are the totals, and they name it
         expect(shown.totals.cells).toMatchObject({ subject: { kind: 'NODE', id: x }, actual: '48.00' });
+        const logged = () =>
+          h.owner.locationAccessAudit.findMany({ where: { tenantId: f.tenantId, kind: 'DISTANCE_VIEW' } });
+        const before = new Set((await logged()).map((r) => r.id));
         const file = await reportFile(h, { tenantId: f.tenantId, userId: leadId }, 'RPT-23', input, 2);
+        // the figures of the file write the access log themselves, as the person who asked for it (`behind` stays empty)
+        const added = (await logged()).filter((r) => !before.has(r.id));
+        expect(added.length).toBeGreaterThan(0);
+        expect(new Set(added.map((r) => r.actorUserId))).toEqual(new Set([leadId]));
         expect(row(file.rows)).toEqual({
           subject: 'GX',
           target: '120.00',
@@ -619,7 +626,15 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           frozen: true,
           reasons: { gap: 'PARTIAL', achievement_pct: 'PARTIAL' },
         });
-        expect(file.totals).toMatchObject({ cells: { actual: '30.00', gap: null }, hidden: true });
+        expect(file.totals).toMatchObject({
+          cells: { actual: '30.00', gap: null },
+          hidden: true,
+          // somebody is missing, the figures do not say why; the people come with the batches
+          hiddenWhy: null,
+          people: null,
+          behind: [],
+          structureChanged: false,
+        });
       } finally {
         // the role stays (its history refers to it); without its holder it opens nothing
         await h.owner.userRole.deleteMany({ where: { roleId: exporter.id } });

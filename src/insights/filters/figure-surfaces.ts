@@ -103,7 +103,7 @@ function layerSets(layers: readonly { key: string; module: string | null }[]) {
 /** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
 const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
 
-/** B5 adds DASHBOARD, B6a REPORT, B8 DATASET, B9 CALENDAR and MAP: one entry each. */
+/** B5 adds DASHBOARD, B8 DATASET: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
   REPORT: { kinds: async (c, key) => pickersOf((await reportOf(c, key)).def, c.viewer), sets: reportSetsOf },

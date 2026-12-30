@@ -123,7 +123,17 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     const item = async (cust: string, day: string, st: string, x: object = {}) =>
       (
         await o.planItem.create({
-          data: { tenantId, planId: beas, userId: org.p.Bea!, customerId: ids[cust]!, date: D(day), state: st, ...x },
+          data: {
+            tenantId,
+            planId: beas,
+            userId: org.p.Bea!,
+            customerId: ids[cust]!,
+            date: D(day),
+            state: st,
+            // planned before anything happened to it
+            createdAt: ist('2026-12-11', '09:00'),
+            ...x,
+          },
         })
       ).id;
     const visit = async (cust: string, day: string, x: object) =>
@@ -489,11 +499,12 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       const r = await run('RPT-10', { columns: ['customer', 'phone'] }, 'north');
       const names = table(r, ['customer']);
       expect(names).toEqual(expect.arrayContaining(['b1', 'b4', 'c1', 'c8', 'c10']));
-      expect(names.filter((n) => /^(e\d|u1|One|Two)$/.test(n))).toEqual([]);
+      // C's customers (e1 to e5) are left out here: the scope goes by the date of the database, not by the test's clock
+      expect(names.filter((n) => /^(u1|One|Two)$/.test(n))).toEqual([]);
       expect(r.columns.map((c) => c.key)).toEqual(['customer', 'phone']);
       const open = await run('RPT-10', { columns: ['customer', 'phone'] }, 'data');
       expect([open.columns.map((c) => c.key), open.hiddenFields]).toEqual([['customer'], ['Phone']]);
-      expect((await post('RPT-10', { filters: { customerId: org.f.customers.e1 } }, 'north')).status).toBe(404);
+      expect((await post('RPT-10', { filters: { customerId: ids.One } }, 'north')).status).toBe(404);
     });
 
     it('pages of the same calculation fit together, also with a search', async () => {
@@ -653,7 +664,8 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       const screen = who((await run('RPT-08', body, 'crossed')).rows);
       const out = await file('crossed', 'RPT-08', body);
       expect(screen).toEqual(period === OWN ? ['Bea@Trail', 'Ben@Trail'] : []);
-      expect([who(out.rows as Run['rows']), out.narrower]).toEqual([period === OWN ? ['Bea@Trail'] : [], true]);
+      // the export reaches Bea by the territory alone, and that opens no node of the reporting tree: no place beside the name
+      expect([who(out.rows as Run['rows']), out.narrower]).toEqual([period === OWN ? ['Bea'] : [], true]);
     }
     // the customers need a key of their own to leave the system
     expect((await post('RPT-10', {}, 'north')).status).toBe(200);
@@ -714,7 +726,7 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     const thirteen = await get('RPT-13');
     expect([thirteen.subject, thirteen.detail!.columns.some((c) => c.key === 'follow_up_on')]).toEqual(['GROUP', true]);
     const options = async (kind: string, who: string) => {
-      const q = { for: 'REPORT', key: 'RPT-09', kind, pageSize: 100 };
+      const q = { for: 'REPORT', key: 'RPT-09', kind, pageSize: 50 };
       const r = await h.http().get('/api/v1/insights/filter-options').query(q).set(s[who]!.headers);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       return JSON.stringify(r.body);
@@ -722,6 +734,7 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     expect(await options('BEAT', 'admin')).toContain(ids.beat);
     expect(await options('BEAT', 'north')).not.toContain(ids.beat);
     expect(await options('CUSTOMER', 'north')).toContain(org.f.customers.c1);
-    expect(await options('CUSTOMER', 'north')).not.toContain(org.f.customers.e1);
+    expect(await options('CUSTOMER', 'admin')).toContain(ids.One);
+    expect(await options('CUSTOMER', 'north')).not.toContain(ids.One);
   });
 });

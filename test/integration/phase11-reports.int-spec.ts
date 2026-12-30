@@ -5,6 +5,7 @@ import { Prisma } from '../../src/generated/prisma/client.js';
 import { ReportDatasets } from '../../src/insights/reports/report-datasets.js';
 import { ReportReader } from '../../src/insights/reports/report-reader.js';
 import { type PreparedRun, ReportsService } from '../../src/insights/reports/reports.service.js';
+import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -382,8 +383,14 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     ((await get(who, '/reports')).body.data as { reports: { code: string }[] }).reports.map((r) => r.code);
 
   it('the list has only what the caller may open now', async () => {
-    expect(await codes('admin')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07']);
-    expect(await codes('auditor')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05']);
+    const days = ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05'];
+    const planning = ['RPT-08', 'RPT-09', 'RPT-10', 'RPT-11', 'RPT-12', 'RPT-13', 'RPT-22'];
+    // B6c: figures (14, 16, 17), tasks (15), approvals (18), claims (24), targets (23); the audit trail (21)
+    const work = ['RPT-14', 'RPT-15', 'RPT-16', 'RPT-17', 'RPT-18', 'RPT-23', 'RPT-24'];
+    const sorted = (list: string[]) => [...list].sort();
+    expect(await codes('admin')).toEqual(sorted([...days, 'RPT-06', 'RPT-07', ...planning, ...work, 'RPT-21']));
+    // report.data.view opens every report without locations, never the audit trail
+    expect(await codes('auditor')).toEqual(sorted([...days, ...planning, ...work]));
     expect(await codes('self')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04']);
     expect(await codes('bare')).toEqual([]);
     expect((await get('settings', '/reports')).status).toBe(403);
@@ -532,6 +539,21 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     ]);
     const long = await post('RPT-06', { filters: { period: { from: '2026-09-01', to: '2026-12-31' } } });
     expect(long.body.error.details[0]).toMatchObject({ path: 'filters.period', params: { maxDays: 92 } });
+    // a year of RPT-05 is a file: the page would run out of time
+    const year = await post('RPT-05', { filters: { period: { from: '2026-01-01', to: '2026-12-31' } } });
+    expect([year.status, year.body.error.details]).toEqual([
+      400,
+      [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    ]);
+    const days = async (code: string) => {
+      const { data } = (await get('admin', `/reports/${code}`)).body as { data: Record<string, number> };
+      return [data.maxDays, data.fileMaxDays];
+    };
+    expect([await days('RPT-05'), await days('RPT-01'), await days('RPT-07')]).toEqual([
+      [92, 366],
+      [366, 366],
+      [92, 92],
+    ]);
   });
 
   it('searches names and codes as written', async () => {
@@ -664,7 +686,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       org.send('patch', `/admin/reports/${code}`, body, s[who]!);
     expect((await patch('RPT-03', { version: 0, hidden: true }, 'lead')).status).toBe(403);
     const list = (await get('settings', '/admin/reports')).body.data as { code: string; version: number }[];
-    expect(list.map((x) => x.code)).toHaveLength(7);
+    expect(list.map((x) => x.code)).toHaveLength(22);
     const hid = await patch('RPT-03', { version: 0, hidden: true });
     expect([hid.status, hid.body.data.version, hid.body.data.hidden]).toEqual([200, 1, true]);
     for (const version of [0, 2]) {
@@ -703,6 +725,103 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   // ───────────────────────────── the frame for later modules ─────────────────────────────
 
+  describe('RPT-03 and RPT-05 without statistics, as right after a large import', () => {
+    const setting = async (tx: Tx) =>
+      (await tx.$queryRaw<{ v: string }[]>`SELECT current_setting('enable_nestloop') AS v`)[0]!.v;
+    const inTx = <T>(fn: (tx: Tx) => Promise<T>) => h.app.get(PrismaService).withTenant(org.tenantId, fn);
+
+    it('the setting holds for one statement: it is gone after an answer, an error and a timeout', async () => {
+      const reader = h.app.get(ReportReader);
+      for (const key of ['attendance.exceptions', 'activity.days'])
+        expect(h.app.get(ReportDatasets).get(key)!.once).toBe(true);
+      await inTx(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('statement_timeout', '300', true)`;
+        const after = async () => [
+          await setting(tx),
+          (await tx.$queryRaw<{ v: string }[]>`SELECT current_setting('statement_timeout') AS v`)[0]!.v,
+        ];
+        expect(await reader.hashed(tx, true, () => setting(tx))).toBe('off');
+        expect(await after()).toEqual(['on', '300ms']);
+        await expect(reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 / 0`)).rejects.toThrow(/division by zero/);
+        expect(await after()).toEqual(['on', '300ms']);
+        await expect(reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 FROM pg_sleep(3)`)).rejects.toThrow();
+        expect(await after()).toEqual(['on', '300ms']);
+        expect(await reader.hashed(tx, false, () => setting(tx))).toBe('on');
+      });
+      // and a transaction that ends in the error leaves nothing on its connection
+      await expect(inTx((tx) => reader.hashed(tx, true, () => tx.$queryRaw`SELECT 1 / 0`))).rejects.toThrow();
+      expect(await Promise.all(Array.from({ length: 12 }, () => inTx(setting)))).toEqual(Array(12).fill('on'));
+    });
+
+    it('two results made on the way are never joined row by row', async () => {
+      type Plan = { 'Node Type': string; Plans?: Plan[]; 'Index Cond'?: string; [k: string]: unknown };
+      const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
+      /**
+       * Nested loops whose inner side is no lookup in an index: they read all of it once per row of the outer side. The
+       * elements of a list that the outer row itself holds (a function in FROM) and a list written in the statement
+       * (VALUES) are no such result. Side plans come first in the list, so the inner side is found by its name.
+       */
+      const inner = (p: Plan) => p.Plans!.find((s) => s['Parent Relationship'] === 'Inner')!;
+      const loops = (p: Plan) =>
+        nodes(p).filter(
+          (x) =>
+            x['Node Type'] === 'Nested Loop' &&
+            !['Function Scan', 'Values Scan'].includes(inner(x)['Node Type']) &&
+            !nodes(inner(x)).some((y) => y['Index Cond']),
+        );
+      const tables = [
+        'visits',
+        'attendance_days',
+        'location_daily_summaries',
+        'visit_participants',
+        'form_submissions',
+      ];
+      await h.owner.$executeRaw`DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class
+        WHERE relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
+      await h.owner.$executeRaw`UPDATE pg_class SET reltuples = -1, relpages = 0
+        WHERE relkind = 'r' AND (relname = ANY(${tables}::text[]) OR relname LIKE 'kpi_daily_facts%')`;
+      const seen: { now: string[]; before: string[] }[] = [];
+      const reader = h.app.get(ReportReader);
+      const read = reader.read.bind(reader);
+      const spy = vi.spyOn(reader, 'read').mockImplementation((tx, ...rest) => {
+        const plan = async (sql: Prisma.Sql) => {
+          const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
+          return loops(x!['QUERY PLAN'][0]!.Plan).map((l) => {
+            const said = (n: Plan) => [n['Node Type'], n['Relation Name'], n['CTE Name'], n['Alias'], n['Plan Rows']];
+            return JSON.stringify([l['Join Type'], ...l.Plans!.map((s) => nodes(s).map(said))]);
+          });
+        };
+        const watched = new Proxy(tx, {
+          get(target, key) {
+            const v: unknown = Reflect.get(target, key);
+            if (key !== '$queryRaw') return typeof v === 'function' ? (v.bind(target) as unknown) : v;
+            return async (text: TemplateStringsArray, ...values: unknown[]) => {
+              const sql = Prisma.sql(text, ...values);
+              const now = await plan(sql);
+              await target.$executeRaw`SET LOCAL enable_nestloop = on`;
+              seen.push({ now, before: await plan(sql) });
+              await target.$executeRaw`SET LOCAL enable_nestloop = off`;
+              return target.$queryRaw(text, ...values);
+            };
+          },
+        });
+        return read(watched, ...rest);
+      });
+      try {
+        for (const code of ['RPT-03', 'RPT-05']) {
+          expect((await run(code, { filters: { period: BOTH } })).rows.length).toBeGreaterThan(0);
+          const { now, before } = seen.pop()!;
+          expect(now, code).toEqual([]);
+          // without the setting it would be planned that way
+          expect(before.length, code).toBeGreaterThan(0);
+        }
+      } finally {
+        spy.mockRestore();
+        await h.owner.$executeRaw`ANALYZE`;
+      }
+    });
+  });
+
   const file = async (who: string, code: string, input: object, limit: number) => {
     const userId =
       who === 'admin' ? (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id : ids[who]!;
@@ -738,7 +857,8 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   it('the totals of a file are those of the screen, whatever its order', async () => {
     for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
-      for (const period of [WEEK, BOTH]) {
+      // the last one is added up in two parts
+      for (const period of [WEEK, BOTH, { from: '2026-11-01', to: RPT.to }]) {
         const body = { filters: { period, nodeId: org.n.RX } };
         const screen = await run(code, body);
         const { totals, rows } = await file('admin', code, body, 50);
@@ -748,7 +868,42 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
           reasons: screen.totals.reasons,
         });
         expect([totals.count, rows.length], name).toEqual([screen.pagination.total, screen.pagination.total]);
+        const said = [totals.hidden, totals.hiddenWhy, totals.incomplete, totals.structureChanged];
+        expect(said, name).toEqual([
+          screen.hiddenPeople === true,
+          screen.hiddenPeopleWhy ?? [],
+          (screen as { incomplete?: string }).incomplete ?? null,
+          false,
+        ]);
+        const people = rows.flatMap((r) => (r.cells.person as { id: string } | undefined)?.id ?? []);
+        expect([...(totals.people ?? ['not said'])].sort(), name).toEqual([...new Set(people)].sort());
       }
+  });
+
+  it('a file of RPT-05 may hold a year, the page 92 days: the same rows and sums as its quarters on the page', async () => {
+    const body = (from: string, to: string) => ({
+      columns: ['day', 'person', 'done', 'distance'],
+      sort: { key: 'day', dir: 'ASC' },
+      filters: { period: { from, to }, nodeId: org.n.RX },
+    });
+    const year = await file('admin', 'RPT-05', body('2026-01-01', '2026-12-31'), 50);
+    const quarters: Run[] = [];
+    for (const [from, to] of [
+      ['01-01', '03-31'],
+      ['04-01', '06-30'],
+      ['07-01', '09-30'],
+      ['10-01', '12-31'],
+    ])
+      quarters.push(await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100 }));
+    expect(year.rows.length).toBeGreaterThan(5);
+    expect(year.rows).toEqual(quarters.flatMap((x) => x.rows));
+    expect(year.totals.count).toBe(year.rows.length);
+    const done = quarters.map((x) => Number(x.totals.cells.done ?? 0)).reduce((x, y) => x + y, 0);
+    expect(year.totals.cells.done).toBe(String(done));
+    await expect(file('admin', 'RPT-05', body('2025-12-30', '2026-12-31'), 50)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
+    });
   });
 
   it('the rights of the file are those of the screen', async () => {
@@ -851,7 +1006,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       ]);
       expect((await run('RPT-90', {}, 'lead')).totals.cells).toEqual({ pieces: '7.50' });
       expect((await run('RPT-90', { filters: { state: ['OPEN'] } })).pagination.total).toBe(1);
-      expect((await file('lead', 'RPT-90', { filters: { period: WEEK } }, 1)).rows).toHaveLength(2);
+      expect((await file('narrow', 'RPT-90', { filters: { period: WEEK } }, 1)).rows).toHaveLength(3);
       // report.data.view does not open a report that was not released for it
       expect((await post('RPT-90', {}, 'auditor')).status).toBe(403);
       // … and a location report can never be released for it
