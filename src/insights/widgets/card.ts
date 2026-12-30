@@ -4,6 +4,7 @@ import type { DashboardFilter } from '../../contracts/dashboards.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { Viewer } from '../kpi/catalogue.js';
 import type { FigureAccess } from '../kpi/figure-access.js';
@@ -52,8 +53,8 @@ export function chosenSql(f: CardFilters, id: Prisma.Sql, today: IsoDay): Prisma
 }
 
 /**
- * Opens a card through one of the keys of the dashboard AND every key of the card. Every filter must be in that scope;
- * null = none of the keys opens them all.
+ * Opens a card through one of the keys of the dashboard AND every key of the card. Every filter must be in that scope,
+ * a customer also in the scope of the key of customers; null = none of the keys opens them all.
  */
 export async function openCard(
   access: FigureAccess,
@@ -64,7 +65,13 @@ export async function openCard(
 ): Promise<Card | null> {
   for (const surface of surfaces) {
     const visible = access.scope.visible(base.auth, [surface, ...requires], 'all');
-    if (await access.filtersOpen(base.tx, visible, filters, base.today)) return card(access, base, visible, filters);
+    const { customerId, ...people } = filters;
+    if (!(await access.filtersOpen(base.tx, visible, people, base.today))) continue;
+    if (customerId) {
+      const customers = access.scope.visible(base.auth, [surface, ...requires, PERM.customerView], 'all');
+      if (!(await access.filtersOpen(base.tx, customers, { customerId }, base.today))) continue;
+    }
+    return card(access, base, visible, filters);
   }
   return null;
 }

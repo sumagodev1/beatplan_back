@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { DASHBOARD_FILTERS, type DashboardFilter } from '../../src/contracts/dashboards.js';
 import { DASHBOARD_TEMPLATES, widgetRows } from '../../src/insights/dashboards/defaults.js';
-import { D, figureOrg, type FigureOrg, type Figures, show } from '../fixtures/figure-org.js';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { D, figureOrg, type FigureOrg, type Figures, type Parts, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS, grantFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
@@ -41,6 +42,8 @@ const ORG = 'dashboard.org.view';
 const WEB = 'portal.org.access';
 const PHONE = 'portal.mobile.access';
 const WEEK = { from: FIX.from, to: FIX.to };
+
+const PRESETS = 'TODAY YESTERDAY THIS_WEEK LAST_WEEK THIS_MONTH LAST_MONTH LAST_7_DAYS LAST_30_DAYS'.split(' ');
 
 /**
  * Dashboards (PHASE11_CONTRACT §3, §8.2). Reporting tree: Root > Region > Team T, Team U; Root > Other. Territory tree:
@@ -188,6 +191,16 @@ describeDb('Phase 11 B5 — dashboards', () => {
       places: places('Region'),
       grants: [{ scope: sub, keys: [WEB, TEAM, 'gps.live.view'] }],
     };
+    // attendance and visits of everybody; customers and positions only of the own region
+    viewers.crossed = {
+      name: 'Crossed',
+      mobile: '9000007808',
+      places: places('Region'),
+      grants: [
+        { scope: 'ORG', keys: [WEB, TEAM, 'att.record.view', 'visit.record.view'] },
+        { scope: sub, keys: ['customer.record.view', 'gps.live.view'] },
+      ],
+    };
     for (const [who, v] of Object.entries(viewers)) id[who] = await addFixViewer(h, o.f, v);
     const visits = (planned: number, done: number) => ({
       ...{ plannedVisits: planned, plannedToDate: planned, completedVisits: done, completedPlannedVisits: done },
@@ -273,6 +286,21 @@ describeDb('Phase 11 B5 — dashboards', () => {
         const { data: d } = await data<Figures>('narrow', w.id, { period: WEEK });
         expect([...d.items, ...d.omitted].map((x) => x.code)).toEqual(['planned_visits', 'sales_value']);
       });
+    });
+
+    it('the type of target is in the settings only next to a figure about targets', async () => {
+      const w = await stored('MANAGER', 'kpi_row');
+      const type = async (who: string, codes: string[]) => {
+        let found: unknown;
+        await with_(w.id, { config: { codes, period: null, targetType: 'VISITS' } }, async () => {
+          found = (await card(who, 'MANAGER', 'kpi_row')).config.targetType;
+        });
+        return found;
+      };
+      const codes = ['planned_visits', 'target_achievement_pct'];
+      expect(await type('manager', codes)).toBe('VISITS');
+      expect(await type('narrow', codes)).toBeNull();
+      expect(await type('manager', ['planned_visits'])).toBeNull();
     });
 
     it('a module that is off takes its cards away', async () => {
@@ -384,10 +412,10 @@ describeDb('Phase 11 B5 — dashboards', () => {
         });
         return out;
       };
-      // the five viewers in the region have no planned visits at all
-      expect(await names({})).toEqual([['Tina', 'Uma'], 5]);
-      expect(await names({ direction: 'LAST' })).toEqual([['Uma', 'Tina'], 5]);
-      expect(await names({ minBase: 15 })).toEqual([['Uma'], 6]);
+      // the six viewers in the region have no planned visits at all
+      expect(await names({})).toEqual([['Tina', 'Uma'], 6]);
+      expect(await names({ direction: 'LAST' })).toEqual([['Uma', 'Tina'], 6]);
+      expect(await names({ minBase: 15 })).toEqual([['Uma'], 7]);
     });
 
     it('trend: a single day is shown with the six before it, a long period in weeks', async () => {
@@ -414,6 +442,50 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect((await o.ask(s.head as WebSession, 'values', body)).status).toBe(400);
     });
 
+    it('figures about targets on every card that can have them: about the first type, and calm without any type', async () => {
+      const codes = ['target_achievement_pct', 'gap'];
+      const cards = [
+        ['my_kpis', 'EMPLOYEE', 'worker', { codes }],
+        ['ranking', 'BUSINESS_HEAD', 'head', { code: codes[0], minBase: 0 }],
+        ['node_comparison', 'BUSINESS_HEAD', 'head', { codes, tree: 'ORG_REPORTING' }],
+        ['kpi_row', 'BUSINESS_HEAD', 'head', { codes, targetType: null }],
+      ] as const;
+      const types = await h.owner.masterValue.findMany({
+        where: { tenantId: o.tenantId, list: { key: 'target_type' }, deletedAt: null, active: true },
+        orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+      });
+      const first = types[0]!;
+      const where = { id: { in: types.map((x) => x.id) } };
+      const without = async <T>(run: () => Promise<T>) => {
+        await h.owner.masterValue.updateMany({ where, data: { active: false } });
+        try {
+          return await run();
+        } finally {
+          await h.owner.masterValue.updateMany({ where, data: { active: true } });
+        }
+      };
+      type Answer = Partial<Parts & Figures> & { rows?: unknown[] };
+      const shown = (d: Answer) => (d.items ?? d.totals!).map((x) => x.code);
+      for (const [widget, key, who, config] of cards) {
+        const w = await stored(key, widget);
+        const before = (await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: w.id } })).config as object;
+        await with_(w.id, { config: { ...before, ...config, period: null } }, async () => {
+          for (const preset of ['THIS_WEEK', 'THIS_MONTH', 'TODAY']) {
+            const r = await data<Answer>(who, w.id, { period: { preset } });
+            expect(shown(r.data), `${widget} ${preset}`).toContain(codes[0]);
+            expect(r).toMatchObject({ targetType: { code: first.code, label: (first.labels as { en: string }).en } });
+          }
+          const r = await without(() => data<Answer>(who, w.id, { period: { preset: 'THIS_WEEK' } }));
+          expect(r, widget).toMatchObject({ targetType: null });
+          expect(shown(r.data), widget).toEqual([]);
+          if (widget === 'ranking') expect(r.data.rows).toEqual([]);
+        });
+      }
+      // a card without such a figure says nothing about targets
+      const other = await stored('MANAGER', 'visit_trend');
+      expect(await data('head', other.id, { period: { preset: 'THIS_WEEK' } })).not.toHaveProperty('targetType');
+    });
+
     it('comparison starts below the only top node, or at my own node', async () => {
       const w = await stored('ORG_ADMIN', 'node_comparison');
       const rows = async (who: string, cardId: string) => {
@@ -423,6 +495,53 @@ describeDb('Phase 11 B5 — dashboards', () => {
       const all = await rows('admin', w.id);
       expect(all).toEqual(expect.arrayContaining(['Region', 'Other']));
       expect(all).not.toContain('Team T');
+    });
+
+    it('two dashboards with different scopes: a card counts with the key of its own dashboard only', async () => {
+      const mobile = '9000007810';
+      // names of people in the ranking need the key of employees
+      const figures = ['visit.record.view', 'plan.record.view', 'employee.record.view'];
+      const userId = await addFixViewer(h, o.f, {
+        name: 'Both dashboards',
+        mobile,
+        places: [['ORG_REPORTING', o.n.Region!]],
+        grants: [
+          { scope: 'ORG', keys: [WEB, ORG, ...figures] },
+          { scope: 'REPORTING_SUBTREE', keys: [TEAM] },
+        ],
+      });
+      s.both = await webLogin(h, o.f.T.code, mobile, DEMO_PASSWORD);
+      try {
+        const row = async (key: string) => {
+          const w = await stored(key, 'kpi_row');
+          let out: unknown;
+          await with_(w.id, { config: { codes: ['planned_visits'], period: null, targetType: null } }, async () => {
+            const { data: d } = await data<Figures>('both', w.id, { period: WEEK });
+            out = show(d.items[0]!);
+          });
+          return out;
+        };
+        const people = async (key: string) => {
+          const w = await stored(key, 'ranking');
+          const config = { code: 'visit_adherence_pct', direction: 'FIRST', length: 5, minBase: 1, period: null };
+          let out: string[] = [];
+          await with_(w.id, { config }, async () => {
+            const { data: d } = await data<{ rows: { key: { name: string } }[] }>('both', w.id, { period: WEEK });
+            out = d.rows.map((r) => r.key.name).sort();
+          });
+          return out;
+        };
+        // Tina 10 and Uma 20 in the region; outside of it Omar 3 and the people of KPI-FIX 23
+        expect([await row('MANAGER'), await row('BUSINESS_HEAD')]).toEqual(['30.00', '56.00']);
+        expect(await people('MANAGER')).toEqual(['Tina', 'Uma']);
+        expect(await people('BUSINESS_HEAD')).toContain('Omar');
+        // and a node that only the wider key opens is not there on the card of the other
+        const at = { period: WEEK, nodeId: o.n.Other };
+        const status = async (key: string) => (await ask('both', (await stored(key, 'kpi_row')).id, at)).status;
+        expect([await status('MANAGER'), await status('BUSINESS_HEAD')]).toEqual([404, 200]);
+      } finally {
+        await h.owner.user.update({ where: { id: userId }, data: { status: 'INACTIVE' } });
+      }
     });
 
     it('every card of every default dashboard answers for everybody who has it', async () => {
@@ -463,6 +582,23 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(d.points.map((p) => p.userId)).toEqual([o.p.Tina]);
       expect(await seen()).toEqual([{ subjectUserId: o.p.Tina }]);
       expect((await ask('manager', w.id)).status).toBe(404);
+
+      // a customer is no filter of the map: whom somebody visits today needs the key of visits
+      const visit = await h.owner.visit.create({
+        data: {
+          ...{ id: randomUUID(), tenantId: o.tenantId, userId: o.p.Tina!, customerId: customer['Cust Tina']! },
+          ...{ plannedDate: D(FIX.today), status: 'PLANNED' },
+        },
+      });
+      for (const name of ['Cust Tina', 'Cust Omar']) {
+        const r = await data<{ points: { userId: string }[] }>('mapper', w.id, { customerId: customer[name] });
+        expect([r.data.points.map((p) => p.userId), r.filterIgnored], name).toEqual([[o.p.Tina], ['customerId']]);
+      }
+      const map = await card('crossed', 'MANAGER', 'live_map');
+      expect(map.usesFilters).toEqual(['nodeId', 'territoryNodeId', 'teamId', 'userId']);
+      const q = { for: 'DASHBOARD', key: 'MANAGER', kind: 'CUSTOMER', ids: customer['Cust Tina']! };
+      expect((await get('mapper', '/insights/filter-options', q)).body.data).toMatchObject({ items: [] });
+      await h.owner.visit.delete({ where: { id: visit.id } });
       await h.owner.dashboardWidget.delete({ where: { id: w.id } });
     });
   });
@@ -593,6 +729,39 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(await of('head', 'MANAGER', 'visits_today')).toMatchObject({ done: 3 });
     });
 
+    it('a customer can be chosen only with the key of customers, and only one in its scope', async () => {
+      const [cTina, cOmar] = [customer['Cust Tina']!, customer['Cust Omar']!];
+      const w = await stored('MANAGER', 'visits_today');
+      const names = async (who: string) => {
+        const q = { for: 'DASHBOARD', key: 'MANAGER', kind: 'CUSTOMER', q: 'cust', pageSize: '50' };
+        const r = await get(who, '/insights/filter-options', q);
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        return (r.body.data as Options).items.map((x) => x.name);
+      };
+      // sees the visits, not the customers: no names, no filter, and a guessed id changes nothing
+      expect(await names('narrow')).toEqual([]);
+      expect((await layout('narrow', 'MANAGER')).filters).toEqual(['nodeId', 'territoryNodeId', 'teamId', 'userId']);
+      const all = await data('narrow', w.id);
+      for (const customerId of [cTina, cOmar, randomUUID()]) {
+        const r = await data('narrow', w.id, { customerId });
+        expect([r.data, r.filterIgnored]).toEqual([all.data, ['customerId']]);
+      }
+      // sees every visit but only the customers of the region
+      expect(await names('crossed')).toEqual(['Cust Tina']);
+      expect((await data('crossed', w.id, { customerId: cTina })).data).toMatchObject({ planned: 3, done: 2 });
+      for (const customerId of [cOmar, randomUUID()])
+        expect((await ask('crossed', w.id, { customerId })).status).toBe(404);
+    });
+
+    it('the team now: a block whose key does not reach the choice is not open, which is not 0', async () => {
+      const w = await stored('MANAGER', 'team_live');
+      const blocks = async (body: object) => (await data('crossed', w.id, body)).data;
+      const open = await blocks({ nodeId: o.n.Region });
+      expect(open).toMatchObject({ attendance: { late: 1 }, visits: { done: 2 }, tracking: expect.any(Object) });
+      const other = await blocks({ nodeId: o.n.Other });
+      expect(other).toMatchObject({ total: 1, attendance: { checkedIn: 1 }, visits: { done: 1 }, tracking: null });
+    });
+
     it('exceptions, tasks, issues and alerts: only rows of the scope, open ones, with what is late', async () => {
       const manager = (
         await h.owner.dashboardTemplate.findFirstOrThrow({ where: { tenantId: o.tenantId, key: 'MANAGER' } })
@@ -667,7 +836,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
     } as const;
     let offered = 0;
     let refused = 0;
-    for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'worker'])
+    for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'crossed', 'worker'])
       for (const key of await list(who)) {
         const { widgets } = await layout(who, key);
         for (const [kind, [filter, ids]] of Object.entries(kinds)) {
@@ -745,6 +914,17 @@ describeDb('Phase 11 B5 — dashboards', () => {
     expect(await layout('manager', 'MANAGER')).toEqual(before);
   });
 
+  it('a choice belongs to a person of the same organization and goes with that person', async () => {
+    const save = (userId: string) =>
+      h.owner.userDashboard.create({
+        data: { tenantId: o.tenantId, userId, templateKey: 'MANAGER', hidden: [], order: [] },
+      });
+    await expect(save(randomUUID())).rejects.toThrow(/user_dashboards_user_fk|[Ff]oreign key/);
+    const rule = await h.owner.$queryRaw`
+      SELECT confdeltype::text AS del FROM pg_constraint WHERE conname = 'user_dashboards_user_fk'`;
+    expect(rule).toEqual([{ del: 'c' }]);
+  });
+
   // ───────────────────────────── the phone ─────────────────────────────
 
   describe('the phone', () => {
@@ -816,6 +996,154 @@ describeDb('Phase 11 B5 — dashboards', () => {
       )!;
       expect(items(mine.data!).map((x) => x[2])).not.toContain('BUILDING');
       await h.owner.kpiPeriodCalculated.createMany({ data: calculated });
+    });
+
+    it('coverage of every period: as the web, BUILDING only for days that the next run stores, the comparison only when it is stored', async () => {
+      const { tenantId } = o;
+      const row = await stored('BUSINESS_HEAD', 'kpi_row');
+      const { templateId } = await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: row.id } });
+      const card2 = await h.owner.dashboardWidget.create({
+        data: { tenantId, templateId, widgetKey: 'coverage', config: {}, sortOrder: 999 },
+      });
+      type Item = Figures['items'][number] & {
+        previous?: string | null;
+        previousReason?: string;
+        previousPeriod?: { from: string; to: string };
+      };
+      const coverage = (d: Data): Item[] => {
+        const all = ('value' in d.data ? [(d.data as { value: Item }).value] : (d.data as Figures).items) as Item[];
+        return all.filter((i) => i.code === 'coverage_pct');
+      };
+      const both = (list: Item[]) => list.map((i) => [i.value, i.reason, i.previous, i.previousReason]);
+      const onPhone = async (period: string) => {
+        const d = (await phone('headPhone', { period })).body.data as Phone;
+        return both([row.id, card2.id].flatMap((x) => coverage(d.data.find((y) => y.id === x)!.data!)));
+      };
+      const onWeb = async (preset: string) => {
+        const cards = [
+          await data('head', row.id, { period: { preset } }),
+          await data('head', card2.id, { period: { preset } }),
+        ];
+        return cards.flatMap(coverage);
+      };
+      /** Planning periods with exactly these days: stored, or stored by the next run because of a mark */
+      const kept = async (d: { from: string; to: string }) => {
+        const p = await h.owner.planningPeriod.findFirst({
+          where: { tenantId, startDate: D(d.from), endDate: D(d.to) },
+          select: { id: true },
+        });
+        if (!p) return { stored: false, marked: false };
+        const where = { tenantId, periodId: p.id };
+        const [stored, marked] = [
+          await h.owner.kpiPeriodCalculated.count({ where }),
+          await h.owner.kpiPeriodMark.count({ where }),
+        ];
+        return { stored: stored > 0, marked: marked > 0 };
+      };
+      /** Coverage is compared with the whole week or month before, which can be one that waits too */
+      const before: Record<string, string> = { THIS_WEEK: 'LAST_WEEK', THIS_MONTH: 'LAST_MONTH' };
+      let webOnly: string[] = [];
+      const waiting = async () => {
+        const seen = new Map<string, unknown[][]>();
+        for (const p of PRESETS) seen.set(p, await onPhone(p));
+        const out = PRESETS.filter((p) => seen.get(p)!.some(([, reason]) => reason === 'BUILDING'));
+        webOnly = PRESETS.filter((p) => seen.get(p)!.some((x) => x[3] === 'WEB_ONLY'));
+        const waits = (p: string | undefined) => out.includes(p ?? '');
+        for (const p of PRESETS) {
+          const web = await onWeb(p);
+          expect(web, p).toHaveLength(2);
+          expect(both(web).flat(), p).not.toContain('BUILDING');
+          expect(both(web).flat(), p).not.toContain('WEB_ONLY');
+          const old = await kept(web[0]!.previousPeriod!);
+          const missing = waits(before[p]) || old.marked ? 'BUILDING' : 'WEB_ONLY';
+          const expected = both(web).map(([value, reason, previous, why]) => [
+            ...(waits(p) ? [null, 'BUILDING'] : [value, reason]),
+            ...(old.stored ? [previous, why] : [null, missing]),
+          ]);
+          expect(seen.get(p), p).toEqual(expected);
+        }
+        return out;
+      };
+      const job = () =>
+        h.app
+          .get(InsightsFactsJob)
+          .runTenant(tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['period'] });
+      const forget = () => h.owner.kpiPeriodCalculated.deleteMany({ where: { tenantId } });
+      try {
+        await forget();
+        expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH', 'LAST_MONTH']);
+        await job();
+        expect(await waiting()).toEqual([]);
+        // a comparison that no run stores is only on the web, one that is stored is there
+        expect(webOnly).toEqual(expect.arrayContaining(['TODAY', 'YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']));
+        expect(webOnly.filter((p) => before[p])).toEqual([]);
+        // an organization created this month: nothing keeps the month before, so nobody waits for it
+        const december = { tenantId, kind: 'MONTH', startDate: D('2026-12-01') };
+        await h.owner.planningPeriod.updateMany({
+          where: december,
+          data: { startDate: D('1990-12-01'), endDate: D('1990-12-31') },
+        });
+        await forget();
+        expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH']);
+        expect(webOnly).toContain('THIS_MONTH');
+        await job();
+        expect(await waiting()).toEqual([]);
+        await h.owner.planningPeriod.updateMany({
+          where: { ...december, startDate: D('1990-12-01') },
+          data: { startDate: D('2026-12-01'), endDate: D('2026-12-31') },
+        });
+        await job();
+      } finally {
+        await h.owner.dashboardWidget.delete({ where: { id: card2.id } });
+      }
+    });
+
+    it('every card of every period on the phone says what the web says, except coverage that is not stored', async () => {
+      const { tenantId } = o;
+      type Json = null | string | number | boolean | Json[] | { [k: string]: Json };
+      /** Paths where two answers differ, an item of a figure named by its code; times of the answer itself left out */
+      const differs = (a: Json | undefined, b: Json | undefined, at = ''): string[] => {
+        if (a && b && typeof a === 'object' && typeof b === 'object') {
+          const name = (k: string) => {
+            const x = (a as Record<string, Json>)[k] ?? (b as Record<string, Json>)[k];
+            return Array.isArray(a) && x && typeof x === 'object' && 'code' in x ? (x.code as string) : k;
+          };
+          const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== 'asOf');
+          return keys.flatMap((k) =>
+            differs((a as Record<string, Json>)[k], (b as Record<string, Json>)[k], `${at}.${name(k)}`),
+          );
+        }
+        return a === b ? [] : [at.slice(1)];
+      };
+      const all = async () => {
+        const out: Record<string, string[]> = {};
+        for (const period of PRESETS) {
+          const { data: cards } = (await phone('headPhone', { period })).body.data as Phone;
+          for (const c of cards.filter((x) => x.data)) {
+            const web = await data('head', c.id, { period: { preset: period } });
+            const d = differs(c.data!.data as Json, web.data as Json);
+            if (d.length) out[`${period} ${c.data!.widget}`] = d;
+          }
+        }
+        return out;
+      };
+      const job = () =>
+        h.app
+          .get(InsightsFactsJob)
+          .runTenant(tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['period'] });
+      await h.owner.kpiPeriodCalculated.deleteMany({ where: { tenantId } });
+      const before = await all();
+      await job();
+      const after = await all();
+      // otherwise nothing was compared: this week waits for the job, the days before today are never stored
+      expect([before['THIS_WEEK kpi_row'], after['TODAY kpi_row']]).not.toContain(undefined);
+      const fields = (x: Record<string, string[]>) => [...new Set(Object.values(x).flat())].sort();
+      const comparison = ['changePct', 'changePoints', 'previous', 'previousReason'].map(
+        (k) => `items.coverage_pct.${k}`,
+      );
+      const figure = ['denominator', 'level', 'numerator', 'reason', 'value'].map((k) => `items.coverage_pct.${k}`);
+      expect(fields(after).filter((x) => !comparison.includes(x))).toEqual([]);
+      expect(fields(before).filter((x) => ![...comparison, ...figure].includes(x))).toEqual([]);
     });
 
     it('somebody without any dashboard key has the own day, and no other', async () => {

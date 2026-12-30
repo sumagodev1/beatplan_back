@@ -1,4 +1,4 @@
-import { complianceMany, complianceRuleOf } from './compliance.js';
+import { complianceMany, complianceRuleOf, gapLimitSec } from './compliance.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { visitInCategory } from '../visits/visit-states.js';
@@ -446,7 +446,7 @@ export class TrackingAdminService implements OnModuleInit {
         },
       });
       // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min)
-      const gapMs = Math.max(3 * expectedIntervalSec(p) * 1000, 15 * 60_000);
+      const gapMs = gapLimitSec(expectedIntervalSec(p)) * 1000;
       const gaps: { from: string; to: string; reason: 'NO_DATA' | 'OFFLINE' | 'GPS_OFF' }[] = [];
       if (day?.checkInAt) {
         const end = Math.min((day.checkOutAt ?? new Date()).getTime(), to.getTime());

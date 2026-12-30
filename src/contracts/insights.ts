@@ -319,8 +319,8 @@ export const KpiValue = z
     definitionChanged: z.object({ from: z.string(), version: z.number().int() }).optional(),
     // only with compare
     previous: Dec.nullable().optional(),
-    /** Exactly when previous is null */
-    previousReason: NoValue.optional(),
+    /** Exactly when previous is null; WEB_ONLY: the phone leaves this comparison out, the web shows it */
+    previousReason: z.enum([...NoValue.options, 'WEB_ONLY']).optional(),
     previousPeriod: Days.optional(),
     changePct: Dec.nullable().optional(),
     changePoints: Dec.nullable().optional(),
@@ -458,6 +458,226 @@ export const FilterOptions = z
   })
   .meta({ id: 'FilterOptions' });
 
+// ───────────────────────────── Standard reports (§4, §8.2, B6a) ─────────────────────────────
+
+export const ReportCode = z.string().regex(/^RPT-[0-9]{2}$/, 'a report code, e.g. "RPT-01"');
+/**
+ * How to read a cell: TEXT string; NUMBER, MONEY, PERCENT, DISTANCE (km) a decimal string with two places; COUNT and
+ * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON
+ */
+export const REPORT_COLUMN_TYPES = [
+  'TEXT',
+  'COUNT',
+  'NUMBER',
+  'MONEY',
+  'PERCENT',
+  'DISTANCE',
+  'DURATION',
+  'DATE',
+  'DATETIME',
+  'BOOLEAN',
+  'LABEL',
+  'LABELS',
+  'PERSON',
+] as const;
+const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
+const CodedValue = z.object({ code: z.string(), label: z.string() });
+export const ReportCell = z
+  .union([
+    z.string(),
+    z.boolean(),
+    z.null(),
+    CodedValue,
+    z.array(CodedValue),
+    z.object({
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+      /** Name of the node of that day, when I may see the node */
+      node: z.string().nullable(),
+      inactive: z.literal(true).optional(),
+    }),
+  ])
+  .meta({ id: 'ReportCell' });
+const ReportColumn = z.object({
+  key: z.string(),
+  /** In the person's language, with the organization's terms */
+  label: z.string(),
+  type: ReportColumnType,
+  sortable: z.boolean(),
+  /** Has a value in the line of totals */
+  total: z.boolean(),
+  /** What the column means, in the person's language */
+  helpText: z.string().nullable(),
+});
+const ReportFilterField = z.object({
+  /** Name of the field in `filters` of the run */
+  key: z.string(),
+  label: z.string(),
+  /** SELECT: some of `options` (an array); NUMBER: a whole number from `min` to `max`; BOOLEAN: true or false */
+  kind: z.enum(['SELECT', 'NUMBER', 'BOOLEAN']),
+  options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
+  min: z.number().int().optional(),
+  max: z.number().int().optional(),
+});
+const ReportHead = {
+  code: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  /** Heading of the list */
+  group: z.object({ code: z.string(), label: z.string() }),
+};
+export const ReportList = z
+  .object({
+    /** In the order to show, only what I may open now */
+    reports: z.array(z.object(ReportHead)),
+    /** Shared and system views (B8) */
+    views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
+  })
+  .meta({ id: 'ReportList' });
+export const ReportDefinition = z
+  .object({
+    ...ReportHead,
+    /** Only columns I may see; the others are in `hiddenFields` */
+    columns: z.array(ReportColumn),
+    defaultColumns: z.array(z.string()),
+    /** Labels of the columns I may not see */
+    hiddenFields: z.array(z.string()),
+    /** The order without `sort` */
+    defaultSort: z.object({ key: z.string(), dir: z.enum(['ASC', 'DESC']) }),
+    defaultPeriod: PeriodPreset,
+    /** Longest period of a run on the page, in days */
+    maxDays: z.number().int(),
+    /** Longest period of a file, in days: it can be longer than that of the page */
+    fileMaxDays: z.number().int(),
+    /** Common filters of this report; the choices come from /insights/filter-options?for=REPORT&key=<code> */
+    pickers: z.array(z.enum(FILTER_KINDS)),
+    /** May I ask for people who are not active any more? */
+    includeInactive: z.boolean(),
+    filters: z.array(ReportFilterField),
+    pageSizes: z.array(z.number().int()),
+  })
+  .meta({ id: 'ReportDefinition' });
+
+const ReportFilterValue = z.union([
+  z.boolean(),
+  z.number().int(),
+  z.string().max(64),
+  z.array(z.string().max(64)).min(1).max(50),
+]);
+export const ReportRunFilters = z
+  .object({
+    /** Left out: the default period of the report */
+    period: FigurePeriod.optional(),
+    ...FigureFilters.shape,
+    includeInactive: z.boolean().optional(),
+  })
+  /** The own filters of the report, by their `key`; an unknown one answers 400 */
+  .catchall(ReportFilterValue)
+  .meta({ id: 'ReportRunFilters' });
+export const ReportRunRequest = z
+  .object({
+    filters: ReportRunFilters.default({}),
+    /** Left out: the default columns */
+    columns: z
+      .array(z.string().max(64))
+      .min(1)
+      .max(60)
+      .refine(unique, 'a column can be asked for only once')
+      .optional(),
+    sort: z
+      .object({ key: z.string().max(64), dir: z.enum(['ASC', 'DESC']) })
+      .strict()
+      .optional(),
+    /** Only names and codes are searched */
+    q: z.string().trim().min(1).max(80).optional(),
+    page: z.number().int().min(1).max(100_000).default(1),
+    pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
+  })
+  .strict()
+  .meta({ id: 'ReportRunRequest' });
+export const HIDDEN_WHY = ['LEFT', 'NOT_VISIBLE'] as const;
+/** Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing */
+const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE']);
+const ReportCells = z.record(z.string(), ReportCell);
+export const ReportResult = z
+  .object({
+    code: z.string(),
+    title: z.string(),
+    period: Days,
+    currency: z.string(),
+    /** The columns of this answer, in the order asked for */
+    columns: z.array(ReportColumn),
+    rows: z.array(z.object({ key: z.string(), cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() })),
+    /** Of all rows that match, not only of this page; only columns with `total` */
+    totals: z.object({ cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() }),
+    /** Figures of the same people, period and filters, as POST /kpis/values gives them */
+    tiles: z.array(KpiValue),
+    chart: z
+      .object({
+        kind: z.enum(['BAR', 'LINE', 'SHARE']),
+        /** The columns whose values the points have */
+        series: z.array(z.object({ key: z.string(), label: z.string(), type: ReportColumnType })),
+        /** One value per series, written as a cell of that type */
+        points: z.array(z.object({ key: z.string(), label: z.string(), values: z.array(z.string().nullable()) })),
+      })
+      .nullable(),
+    pagination: z.object({
+      page: z.number().int(),
+      pageSize: z.number().int(),
+      total: z.number().int(),
+    }),
+    generatedAt: z.string(),
+    /** Older than generatedAt when changes are still waiting to be calculated */
+    asOf: z.string(),
+    /** Work of somebody is missing in the list or in a value; never who or how much */
+    hiddenPeople: z.literal(true).optional(),
+    /**
+     * Whose work is in the figures but not in the list (P11-C64): people I may see who are not active any more, people I
+     * can't see here, or both. Not sent when only a value leaves somebody out (then `hiddenPeople` is on that value).
+     */
+    hiddenPeopleWhy: z.array(z.enum(HIDDEN_WHY)).min(1).optional(),
+    /** Labels of columns I asked for (or default ones) that I may not see */
+    hiddenFields: z.array(z.string()).optional(),
+    /**
+     * Rows can be missing: some days of the period are still being calculated (BUILDING) or are older than what was
+     * calculated (RETENTION)
+     */
+    incomplete: z.enum(['BUILDING', 'RETENTION']).optional(),
+  })
+  .meta({ id: 'ReportResult' });
+
+/** PATCH /admin/reports/:code — null = back to the value of the platform. */
+export const ReportSettingsRequest = z
+  .object({
+    /** 0 = never saved */
+    version: z.number().int().min(0),
+    hidden: z.boolean().optional(),
+    defaultColumns: z
+      .array(z.string().max(64))
+      .min(1)
+      .max(60)
+      .refine(unique, 'a column can be named only once')
+      .nullish(),
+    defaultPeriod: PeriodPreset.nullish(),
+  })
+  .strict()
+  .meta({ id: 'ReportSettingsRequest' });
+export const ReportSettings = z
+  .object({
+    code: z.string(),
+    title: z.string(),
+    hidden: z.boolean(),
+    columns: z.array(z.object({ key: z.string(), label: z.string() })),
+    defaultColumns: z.array(z.string()),
+    defaultPeriod: PeriodPreset,
+    /** Differs from the platform */
+    changed: z.boolean(),
+    version: z.number().int(),
+  })
+  .meta({ id: 'ReportSettings' });
+export const ReportSettingsList = z.array(ReportSettings).meta({ id: 'ReportSettingsList' });
+
 // ───────────────────────────── Exports as background jobs (§6, §13.B7b) ─────────────────────────────
 
 const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);
@@ -537,3 +757,257 @@ export const ExportOptions = z
     monthlyRows: z.object({ used: z.number().int(), limit: z.number().int().nullable() }),
   })
   .meta({ id: 'ExportOptions' });
+
+// ───────────────────────────── calendar and map (§7, B9) ─────────────────────────────
+
+export const CALENDAR_LAYERS = [
+  'planned_visits',
+  'completed_visits',
+  'pending_visits',
+  'tasks',
+  'leave',
+  'attendance',
+] as const;
+export const CalendarLayer = z.enum(CALENDAR_LAYERS);
+/** A comma list of layers; empty or left out = all of them */
+const LayerList = <T extends readonly [string, ...string[]]>(all: T) =>
+  z
+    .string()
+    .max(500)
+    .optional()
+    .transform((s, ctx) => {
+      const list = [
+        ...new Set(
+          (s ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const bad = list.filter((x) => !(all as readonly string[]).includes(x));
+      if (bad.length) {
+        ctx.addIssue({ code: 'custom', message: 'Unknown layer', params: { code: 'NOT_IN_LIST', values: bad } });
+        return z.NEVER;
+      }
+      const out: T[number][] = list.length ? all.filter((x: T[number]) => list.includes(x)) : [...all];
+      return out;
+    });
+const Flag = z.enum(['1', 'true']).optional();
+
+export const CalendarQuery = z
+  .object({
+    from: IsoDate,
+    to: IsoDate,
+    userId: z.uuid().optional(),
+    nodeId: z.uuid().optional(),
+    /** One's own calendar (also when nothing is named) */
+    mine: Flag,
+    layers: LayerList(CALENDAR_LAYERS),
+  })
+  .strict();
+export const CalendarDayQuery = z
+  .object({
+    date: IsoDate,
+    nodeId: z.uuid(),
+    layer: CalendarLayer,
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
+const LayerOmitted = <T extends z.ZodTypeAny>(layer: T) =>
+  z.array(z.object({ layer, reason: z.enum(['PERMISSION', 'MODULE', 'SCOPE']) }));
+/** A count of the day: a §2.4 measure through the KPI figures, as a decimal without trailing zeros ("3", "0.5") */
+const Count = z.string().regex(/^-?\d+(\.\d+)?$/);
+const NoCount = z.enum(['NO_BASE', 'BUILDING', 'RETENTION']);
+const CalendarLink = z.object({
+  kind: z.enum(['VISIT', 'PLAN_ITEM', 'TASK', 'LEAVE', 'ATTENDANCE']),
+  id: z.string(),
+  date: z.string(),
+});
+export const CalendarItem = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    /** ISO time when the item has one (check-in, completion, due time) */
+    time: z.string().nullable(),
+    /** Code of the state (plan item state, workflow state, attendance status, leave status) */
+    state: z.string(),
+    /** The state in the person's language, when the organization names it */
+    stateLabel: z.string().optional(),
+    link: CalendarLink,
+  })
+  .meta({ id: 'CalendarItem' });
+const CountParts = {
+  count: Count.nullable(),
+  /** Exactly when count is null */
+  reason: NoCount.optional(),
+  /** planned_visits: of these, moved on (carried forward) */
+  movedOn: Count.optional(),
+  /** pending_visits: of these, missed */
+  missed: Count.optional(),
+};
+export const CalendarCell = z
+  .object({
+    layer: CalendarLayer,
+    ...CountParts,
+    /** One person only: at most 50 per day and layer */
+    items: z.array(CalendarItem).optional(),
+    /** Items of this day and layer beyond those 50 */
+    more: z.number().int().optional(),
+  })
+  .meta({ id: 'CalendarCell' });
+export const CalendarDayOff = z.object({
+  kind: z.enum(['WEEKLY_OFF', 'HOLIDAY']),
+  name: z.string().nullable(),
+  half: z.boolean(),
+  optional: z.boolean(),
+});
+export const CalendarAnswer = z
+  .object({
+    subject: z.object({
+      kind: z.enum(['ME', 'USER', 'NODE']),
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+    }),
+    from: z.string(),
+    to: z.string(),
+    today: z.string(),
+    /** 1 = Monday … 7 = Sunday: the organization's first day of the week */
+    weekStart: z.number().int(),
+    /**
+     * Whose holidays and weekly offs `off` shows: the person's own calendar, or for a node the organization's default
+     * calendar with the holidays that are not tied to a territory. `mixed`: somebody in the node has another calendar
+     * or a territory holiday in these days, so `off` is not true for everybody.
+     */
+    calendarBasis: z.enum(['PERSON', 'ORG_DEFAULT']),
+    mixed: z.boolean(),
+    layers: z.array(CalendarLayer),
+    omitted: LayerOmitted(CalendarLayer),
+    asOf: z.string(),
+    /** A node: work of people who are not in the caller's scope today is in the counts (§2.8) */
+    hiddenPeople: z.literal(true).optional(),
+    days: z.array(z.object({ date: z.string(), off: z.array(CalendarDayOff), cells: z.array(CalendarCell) })),
+  })
+  .meta({ id: 'CalendarAnswer' });
+export const CalendarDayPeople = z
+  .object({
+    date: z.string(),
+    layer: CalendarLayer,
+    node: z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
+    rows: z.array(
+      z.object({
+        user: z.object({
+          id: z.string(),
+          code: z.string().nullable(),
+          name: z.string(),
+          inactive: z.literal(true).optional(),
+        }),
+        ...CountParts,
+      }),
+    ),
+    /** Of all rows, not only this page; can be less than the node's cell (§2.8a) */
+    total: z.object(CountParts),
+    pagination: z.object({ page: z.number().int(), pageSize: z.number().int(), total: z.number().int() }),
+    hiddenPeople: z.literal(true).optional(),
+  })
+  .meta({ id: 'CalendarDayPeople' });
+
+export const MAP_LAYERS = [
+  'customers',
+  'visits_planned',
+  'visits_completed',
+  'visits_pending',
+  'territories',
+  'beats',
+  'geofences',
+] as const;
+export const MapLayer = z.enum(MAP_LAYERS);
+export const MapQuery = z
+  .object({
+    layers: LayerList(MAP_LAYERS),
+    /** minLng,minLat,maxLng,maxLat */
+    bbox: z
+      .string()
+      .regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/)
+      .optional(),
+    /** The visit layers; today when left out */
+    date: IsoDate.optional(),
+    nodeId: z.uuid().optional(),
+    userId: z.uuid().optional(),
+  })
+  .strict();
+const MapLink = z.object({
+  kind: z.enum(['CUSTOMER', 'VISIT', 'PLAN_ITEM', 'TERRITORY', 'BEAT', 'GEOFENCE']),
+  id: z.string(),
+});
+export const MapPoint = z
+  .object({
+    id: z.string(),
+    lat: z.number(),
+    lng: z.number(),
+    title: z.string(),
+    state: z.string().optional(),
+    stateLabel: z.string().optional(),
+    /** Completed visits: CHECK_IN where the check-in position may be shown, else CUSTOMER (also without any check-in position) */
+    at: z.enum(['CHECK_IN', 'CUSTOMER']).optional(),
+    link: MapLink,
+  })
+  .meta({ id: 'MapPoint' });
+export const MapShape = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    link: MapLink,
+    kind: z.enum(['POLYGON', 'CIRCLE']),
+    /** GeoJSON Polygon or MultiPolygon, [lng, lat] */
+    geometry: z.unknown().optional(),
+    center: z.object({ lat: z.number(), lng: z.number() }).optional(),
+    radiusM: z.number().optional(),
+  })
+  .meta({ id: 'MapShape' });
+export const MapAnswer = z
+  .object({
+    date: z.string(),
+    bbox: z.object({ minLat: z.number(), minLng: z.number(), maxLat: z.number(), maxLng: z.number() }).nullable(),
+    omitted: LayerOmitted(MapLayer),
+    layers: z.array(
+      z.object({
+        layer: MapLayer,
+        /** Objects of the layer in scope and in the box */
+        total: z.number().int(),
+        /** At most 2 000; above that `clusters` instead */
+        points: z.array(MapPoint).optional(),
+        clusters: z.array(z.object({ lat: z.number(), lng: z.number(), count: z.number().int() })).optional(),
+        shapes: z.array(MapShape).optional(),
+        /** Beats: their customers in the beat's order */
+        paths: z
+          .array(
+            z.object({
+              id: z.string(),
+              title: z.string(),
+              link: MapLink,
+              stops: z.array(z.object({ id: z.string(), lat: z.number(), lng: z.number(), title: z.string() })),
+            }),
+          )
+          .optional(),
+        /**
+         * Territories, geofences, beats: more than 2 000 in the box, only the first 2 000 (by name) are sent and `total`
+         * is the true number — "zoom in to see everything"
+         */
+        truncated: z.literal(true).optional(),
+        /**
+         * Beats: the caller may not see customers (key or module), so no beat has stops; they are listed without a
+         * position for that reason, not because their customers have none
+         */
+        stopsHidden: z.literal(true).optional(),
+        /** For the list beside the map: objects of the layer without a position (at most 200 named) */
+        withoutPosition: z.object({
+          count: z.number().int(),
+          items: z.array(z.object({ id: z.string(), title: z.string(), state: z.string().optional(), link: MapLink })),
+        }),
+      }),
+    ),
+  })
+  .meta({ id: 'MapAnswer' });

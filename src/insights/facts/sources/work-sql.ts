@@ -23,6 +23,8 @@ export const WORK_COLUMNS = [
  * than the summaries that retention keeps (`cuts.summaryFrom`) keeps its stored value, NULL included.
  */
 export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], cuts: RetentionCuts): Prisma.Sql {
+  // each source read for these people only, through its (tenant, person, …) index (P11-B112, as writeFactsSql)
+  const people = [...new Set(userIds)];
   return Prisma.sql`
     WITH p AS (
       SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)
@@ -37,7 +39,8 @@ export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], 
       SELECT p.user_id, p.date, count(*) AS due,
              count(*) FILTER (WHERE k.category = 'DONE') AS closed,
              count(*) FILTER (WHERE k.category = 'DONE' AND t.closed_at <= t.due_at) AS on_time
-        FROM p JOIN tasks t ON t.assignee_user_id = p.user_id AND t.deleted_at IS NULL
+        FROM p JOIN tasks t ON t.tenant_id = ${c.tenantId}::uuid AND t.assignee_user_id = p.user_id
+             AND t.assignee_user_id = ANY(${people}::uuid[]) AND t.deleted_at IS NULL
              AND (t.due_at AT TIME ZONE ${c.timezone})::date = p.date
         JOIN cat k ON k.key = 'task' AND k.version = t.workflow_version AND k.code = t.status
        WHERE k.category <> 'CANCELLED'
@@ -48,7 +51,8 @@ export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], 
     ap AS (
       SELECT p.user_id, p.date, count(*) AS decided,
              round(COALESCE(sum(extract(epoch FROM (r.decided_at - r.created_at))), 0) / 60, 3) AS minutes
-        FROM p JOIN approval_requests r ON r.requester_user_id = p.user_id AND r.decided_at IS NOT NULL
+        FROM p JOIN approval_requests r ON r.tenant_id = ${c.tenantId}::uuid AND r.requester_user_id = p.user_id
+             AND r.requester_user_id = ANY(${people}::uuid[]) AND r.decided_at IS NOT NULL
              AND (r.decided_at AT TIME ZONE ${c.timezone})::date = p.date
        WHERE r.status IN ('APPROVED', 'REJECTED')
        GROUP BY p.user_id, p.date),
@@ -56,7 +60,8 @@ export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], 
     -- has none); an item without its own approved amount counts with the claimed amount (v2.3)
     ex AS (
       SELECT p.user_id, p.date, COALESCE(sum(COALESCE(i.approved_amount, i.amount)), 0) AS approved
-        FROM p JOIN expense_claims cl ON cl.user_id = p.user_id AND cl.deleted_at IS NULL
+        FROM p JOIN expense_claims cl ON cl.tenant_id = ${c.tenantId}::uuid AND cl.user_id = p.user_id
+             AND cl.user_id = ANY(${people}::uuid[]) AND cl.deleted_at IS NULL
              AND cl.decided_at IS NOT NULL AND cl.approved_amount IS NOT NULL
         JOIN cat k ON k.key = 'expense_claim' AND k.version = cl.workflow_version AND k.code = cl.status
         JOIN expense_items i ON i.claim_id = cl.id AND i.date = p.date
@@ -64,7 +69,8 @@ export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], 
        GROUP BY p.user_id, p.date),
     ds AS (
       SELECT p.user_id, p.date, round(s.distance_km::numeric, 3) AS km
-        FROM p JOIN location_daily_summaries s ON s.user_id = p.user_id AND s.date = p.date)
+        FROM p JOIN location_daily_summaries s ON s.tenant_id = ${c.tenantId}::uuid AND s.user_id = p.user_id
+             AND s.user_id = ANY(${people}::uuid[]) AND s.date = p.date)
     UPDATE kpi_daily_facts f
        SET tasks_due = COALESCE(tk.due, 0), tasks_closed = COALESCE(tk.closed, 0),
            tasks_on_time = COALESCE(tk.on_time, 0), approvals_decided = COALESCE(ap.decided, 0),
@@ -87,7 +93,7 @@ export function zeroFutureSql(c: FactContext, userIds: string[], days: IsoDay[])
        SET working_day = 0, attended_days = 0, half_days = 0, absent_days = 0, leave_days = 0, late_days = 0,
            early_exit_days = 0, late_minutes = 0, worked_minutes = 0, worked_off_days = 0, tasks_due = 0,
            tasks_closed = 0, tasks_on_time = 0, approvals_decided = 0, approval_minutes = 0, expense_approved = 0,
-           distance_km = 0, expected_minutes = 0, tracked_minutes = 0, tracking_rule = NULL
+           distance_km = 0, expected_minutes = 0, tracked_minutes = 0, tracking_rule = NULL, tracking_gaps = NULL
       FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)
      WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'
        AND x.date > ${c.today}::date`;

@@ -1393,6 +1393,8 @@ model Visit {
   @@unique([tenantId, id])
   @@index([tenantId, userId, updatedAt, id])
   @@index([tenantId, userId, plannedDate])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, plannedDate])
   @@map("visits")
 }
 
@@ -3262,6 +3264,8 @@ model PlanItem {
   @@index([tenantId, originItemId])
   @@index([tenantId, sourceItemId])
   @@index([tenantId, originIssueId])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, date])
   @@map("plan_items")
 }
 
@@ -3688,6 +3692,8 @@ model WeekSummary {
   /// primary reporting node during the week
   nodeId           String?  @map("node_id") @db.Uuid
   planned          Int      @default(0)
+  /// B4b: planned work to date (Adherence %); NULL in rows from before = planned
+  plannedToDate    Int?     @map("planned_to_date")
   completed        Int      @default(0)
   missed           Int      @default(0)
   pending          Int      @default(0)
@@ -3923,6 +3929,27 @@ model PushToken {
   @@unique([tenantId, tokenHash])
   @@index([tenantId, userId])
   @@map("push_tokens")
+}
+
+/// Phase 11 B3e (§2.6): how far an organization's days are closed; written by the job, `refresh_*` also by triggers
+model AttendanceCloseState {
+  tenantId         String    @id @map("tenant_id") @db.Uuid
+  /// every day up to here is closed; null = 4 days before the first run
+  closedThrough    DateTime? @map("closed_through") @db.Date
+  /// rows written so far for the day after closed_through (the number in its audit row)
+  dayRows          Int       @default(0) @map("day_rows")
+  lastRunAt        DateTime? @map("last_run_at") @db.Timestamptz(3)
+  /// days that wait for the phones after a stop of the server, until wait_until
+  waitFrom         DateTime? @map("wait_from") @db.Date
+  waitTo           DateTime? @map("wait_to") @db.Date
+  waitUntil        DateTime? @map("wait_until") @db.Timestamptz(3)
+  moduleOffThrough DateTime? @map("module_off_through") @db.Date
+  /// first day whose calendar changed after it may have been closed
+  refreshFrom      DateTime? @map("refresh_from") @db.Date
+  refreshRev       Int       @default(0) @map("refresh_rev")
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("attendance_close_state")
 }
 
 /// Phase 9 (§3.1): append-only attendance event log (server time = authority, client time = evidence)
@@ -4162,6 +4189,7 @@ model LocationDailySummary {
   rawDeletedAt  DateTime? @map("raw_deleted_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, date])
+  @@index([tenantId, date])
   @@map("location_daily_summaries")
 }
 
@@ -4240,19 +4268,19 @@ model TrackingBatchReceipt {
 }
 
 model LocationAccessAudit {
-  id            String    @id @default(uuid()) @db.Uuid
-  tenantId      String    @map("tenant_id") @db.Uuid
-  actorUserId   String    @map("actor_user_id") @db.Uuid
-  subjectUserId String?   @map("subject_user_id") @db.Uuid
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  actorUserId    String    @map("actor_user_id") @db.Uuid
+  subjectUserId  String?   @map("subject_user_id") @db.Uuid
   /// Phase 11 (§2.8b): the people shown by a list, or the one person a node figure comes from
-  subjectUserIds String[] @default([]) @map("subject_user_ids") @db.Uuid
-  kind          String
-  rangeFrom     DateTime? @map("range_from") @db.Date
-  rangeTo       DateTime? @map("range_to") @db.Date
-  subjects      Int       @default(1)
-  ip            String?
-  channel       String?
-  at            DateTime  @default(now()) @db.Timestamptz(3)
+  subjectUserIds String[]  @default([]) @map("subject_user_ids") @db.Uuid
+  kind           String
+  rangeFrom      DateTime? @map("range_from") @db.Date
+  rangeTo        DateTime? @map("range_to") @db.Date
+  subjects       Int       @default(1)
+  ip             String?
+  channel        String?
+  at             DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
@@ -4401,6 +4429,8 @@ model Task {
   @@index([tenantId, assignedByUserId, createdAt])
   @@index([tenantId, batchId])
   @@index([tenantId, customerId])
+  /// B9: tasks of a due day, done ones too (tasks_tenant_id_due_at_idx is partial, raw SQL)
+  @@index([tenantId, dueAt], map: "tasks_tenant_id_due_at_any_idx")
   @@map("tasks")
 }
 
@@ -4662,6 +4692,9 @@ model KpiDailyFact {
   edition                String   @default("LIVE")
   orgNodeId              String?  @map("org_node_id") @db.Uuid
   territoryNodeId        String?  @map("territory_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement of that day (§2.7 v2.5)
+  orgPath                String[] @map("org_path") @db.Uuid
+  territoryPath          String[] @map("territory_path") @db.Uuid
   workingDay             Decimal? @map("working_day") @db.Decimal(14, 3)
   attendedDays           Decimal? @map("attended_days") @db.Decimal(14, 3)
   halfDays               Decimal? @map("half_days") @db.Decimal(14, 3)
@@ -4696,6 +4729,8 @@ model KpiDailyFact {
   trackedMinutes         Int?     @map("tracked_minutes")
   expenseApproved        Decimal? @map("expense_approved") @db.Decimal(18, 2)
   trackingRule           Json?    @map("tracking_rule")
+  /// times without a position, [[from, to], …] in ms, no coordinates; [] = none, JSON null = lost, NULL = not calculated (P11-C89)
+  trackingGaps           Json?    @map("tracking_gaps")
   dyn                    Json     @default("{}")
   computedAt             DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
 
@@ -4717,6 +4752,9 @@ model KpiPeriodFact {
   customerTerritoryNodeId String?  @map("customer_territory_node_id") @db.Uuid
   edition                 String   @default("LIVE")
   orgNodeId               String?  @map("org_node_id") @db.Uuid
+  /// B4b: CLOSED rows only — path from the top node down to the placement on the last day (§2.7 v2.5)
+  orgPath                 String[] @map("org_path") @db.Uuid
+  territoryPath           String[] @map("territory_path") @db.Uuid
   coverageDue             Int      @default(0) @map("coverage_due")
   coverageVisited         Int      @default(0) @map("coverage_visited")
   coveragePlanned         Int      @default(0) @map("coverage_planned")
@@ -4978,6 +5016,7 @@ model DashboardWidget {
 model UserDashboard {
   id           String   @id @default(uuid()) @db.Uuid
   tenantId     String   @map("tenant_id") @db.Uuid
+  /// FK (tenant_id, user_id) → users(tenant_id, id) in raw SQL (user_dashboards_user_fk)
   userId       String   @map("user_id") @db.Uuid
   templateKey  String   @map("template_key")
   hidden       String[] @default([]) @db.Uuid
@@ -4987,4 +5026,81 @@ model UserDashboard {
 
   @@unique([tenantId, userId, templateKey])
   @@map("user_dashboards")
+}
+
+/// Phase 11 (§4): the platform's standard reports; read-only for the API role, no RLS
+model ReportDefinition {
+  code             String   @id
+  labels           Json
+  descriptions     Json     @default("{}")
+  /// Terminology key of the organization that stands in place of the title
+  term             String?
+  groupKey         String   @map("group_key")
+  groupLabels      Json     @map("group_labels")
+  module           String
+  viewKeys         String[] @default([]) @map("view_keys")
+  dataset          String?
+  columns          Json     @default("[]")
+  defaultColumns   String[] @default([]) @map("default_columns")
+  defaultSort      Json?    @map("default_sort")
+  filters          Json     @default("[]")
+  pickers          String[] @default([])
+  tiles            String[] @default([])
+  chart            Json?
+  defaultPeriod    String   @default("THIS_MONTH") @map("default_period")
+  maxDays          Int      @default(366) @map("max_days")
+  /// longest period of a file; NULL = as on the page
+  fileMaxDays      Int?     @map("file_max_days")
+  settings         Json     @default("{}")
+  available        Boolean  @default(false)
+  openWithDataView Boolean  @default(false) @map("open_with_data_view")
+  sortOrder        Int      @default(0) @map("sort_order")
+  updatedAt        DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("report_definitions")
+}
+
+/// What an organization changed about a standard report; no row = as the platform delivers it
+model ReportSetting {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  code           String
+  hidden         Boolean  @default(false)
+  /// NULL = the platform's
+  defaultColumns Json?    @map("default_columns")
+  defaultPeriod  String?  @map("default_period")
+  version        Int      @default(1)
+  updatedBy      String?  @map("updated_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, code])
+  @@unique([tenantId, id])
+  @@map("report_settings")
+}
+
+/// Saved views of standard reports and of the builder (§5.4); used from module B8
+model SavedReportView {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  /// NULL = the organization (system views, views of people who left)
+  ownerUserId   String?   @map("owner_user_id") @db.Uuid
+  name          String
+  /// STANDARD | BUILDER
+  source        String
+  reportCode    String?   @map("report_code")
+  query         Json
+  /// PRIVATE | SHARED
+  visibility    String    @default("PRIVATE")
+  sharedRoleIds String[]  @default([]) @map("shared_role_ids") @db.Uuid
+  isSystem      Boolean   @default(false) @map("is_system")
+  version       Int       @default(1)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  /// one live name per owner: partial unique index saved_report_views_live_name
+  @@unique([tenantId, id])
+  @@index([sharedRoleIds], type: Gin)
+  @@map("saved_report_views")
 }

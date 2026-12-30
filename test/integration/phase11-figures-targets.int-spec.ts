@@ -6,8 +6,15 @@ import { TargetsService } from '../../src/planning/targets.service.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { D, figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
-import { addFixTargets, FIX } from '../fixtures/kpi-fix.js';
-import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
+import { addFixTargets, addFixViewer, FIX } from '../fixtures/kpi-fix.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  type WebSession,
+  webLogin,
+} from '../support/harness.js';
 
 type Item = { typeCode: string; target: number; actual: number | null; achievementPct: number | null };
 
@@ -256,13 +263,95 @@ describeDb('Phase 11 B4a — targets, form values and one state per answer', () 
         metadata: { kpiKey: 'completed_visits', unit: 'COUNT', aggregation: 'SUM' },
       },
     });
-    await target(o.f.nodes.north, 'VISITS2', 20, [{ userId: A, value: 20 }]);
+    const visits2 = await target(o.f.nodes.north, 'VISITS2', 20, [{ userId: A, value: 20 }]);
     const all = [types.sales, coverage, types.visits, 'VISITS2'];
     const now = async () => ({
       figures: Object.fromEntries(await Promise.all(all.map(async (t) => [t, await figure(t)] as const))),
       route: Object.fromEntries(await Promise.all(all.map(async (t) => [t, await item(t)] as const))),
     });
-    await tx((t) => h.app.get(WeekClosureService).closeIn(t, o.tenantId, o.f.periods.week, null, FIX.today));
+    // B4b (P11-B93): a node target on tasks; A closes a task shortly before the closure, its mark still open. The
+    // closure calculates the open marks of the week in full before it freezes the node targets
+    await h.owner.masterValue.create({
+      data: {
+        tenantId: o.tenantId,
+        listId: list.id,
+        code: 'TASKS_DONE',
+        labels: { en: 'Tasks done' },
+        metadata: { kpiKey: 'task_completion_pct', unit: 'PERCENT', aggregation: 'AVG' },
+      },
+    });
+    await target(o.f.nodes.north, 'TASKS_DONE', 80, []);
+    const tasksOfNorth = async () =>
+      (await o.values(admin, { codes: ['task_completion_pct'], subject: { kind: 'NODE', id: o.f.nodes.north } }))
+        .items[0]!.value;
+    const before = await tasksOfNorth();
+    const open = await h.owner.task.findFirstOrThrow({
+      where: { tenantId: o.tenantId, assigneeUserId: A, dueAt: { gte: D('2027-01-07'), lt: D('2027-01-08') } },
+    });
+    const done = await h.owner.task.findFirstOrThrow({
+      where: { tenantId: o.tenantId, assigneeUserId: A, closedAt: { not: null } },
+    });
+    await h.owner.task.update({
+      where: { id: open.id },
+      data: { status: done.status, closedAt: new Date('2027-01-10T10:00:00Z') },
+    });
+    expect(await h.owner.kpiDirtyMark.count({ where: { tenantId: o.tenantId, userId: A } })).toBeGreaterThan(0);
+
+    // B4b (P11-C61, a race): a target created or unpublished while the closure runs waits for it, then is refused. The
+    // closure is held after the people's targets were frozen (step 4) and before the period is closed (step 6)
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let worked!: () => void;
+    const inside = new Promise<void>((r) => (worked = r));
+    const closure = h.app.get(WeekClosureService);
+    const step5 = Reflect.get(closure, 'completePlans') as (...a: unknown[]) => Promise<unknown>;
+    Reflect.set(closure, 'completePlans', async (...a: unknown[]) => {
+      worked();
+      await gate;
+      return step5.apply(closure, a);
+    });
+    const closing = tx((t) => closure.closeIn(t, o.tenantId, o.f.periods.week, null, FIX.today));
+    await inside;
+    const create = h
+      .http()
+      .post('/api/v1/admin/targets')
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ periodKind: 'WEEK', periodId: o.f.periods.week, nodeId: o.f.nodes.north, typeCode: 'VISITS2', value: 5 })
+      .then((r) => r);
+    const v2 = (await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } })).version;
+    const unpublished = h
+      .http()
+      .post(`/api/v1/admin/targets/${visits2}/transitions`)
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ version: v2, action: 'unpublish' })
+      .then((r) => r);
+    const first = await Promise.race([
+      Promise.race([create, unpublished]).then(() => 'answered'),
+      new Promise((r) => setTimeout(() => r('waits'), 1_500)),
+    ]);
+    expect(first).toBe('waits');
+    release();
+    await closing;
+    Reflect.deleteProperty(closure, 'completePlans'); // the method of the class again
+    for (const raced of [await create, await unpublished])
+      expect([raced.status, raced.body.error?.details?.reason], JSON.stringify(raced.body)).toEqual([
+        409,
+        'PERIOD_CLOSED',
+      ]);
+    expect((await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } })).status).toBe('PUBLISHED');
+    // the node target on tasks froze the value with the task closed, the one the figure shows now
+    const frozen = await h.owner.kpiSnapshot.findFirstOrThrow({
+      where: {
+        periodId: o.f.periods.week,
+        subjectKind: 'NODE',
+        subjectId: o.f.nodes.north,
+        kpiCode: 'task_completion_pct',
+      },
+    });
+    const tasksNow = await tasksOfNorth();
+    expect(tasksNow).not.toBe(before);
+    expect(frozen.actualValue?.toFixed(2)).toBe(tasksNow);
+    expect(await h.owner.target.count({ where: { periodId: o.f.periods.week, typeCode: 'VISITS2' } })).toBe(1);
     await facts();
     const closed = await now();
     expect(closed.figures[types.sales]).toEqual(['3200.00', '1700.25', '53.13']);
@@ -284,5 +373,143 @@ describeDb('Phase 11 B4a — targets, form values and one state per answer', () 
     const live = await o.values(admin, { codes: ['sales_value'], subject: { kind: 'USER', id: A } });
     expect(live.items[0]!.current ?? live.items[0]!.value).toBe('2700.25');
     expect(await now()).toEqual(closed);
+
+    // B4b (security review): a frozen value of a person needs the scope of every key of the KPI, as the live value;
+    // visit.record.view OWN does not open A's visits, sales and coverage, attendance with ORG does
+    await addFixViewer(h, o.f, {
+      name: 'Own visits',
+      mobile: '9100000992',
+      places: [['ORG_REPORTING', o.f.nodes.root]],
+      grants: [
+        { scope: 'ORG', keys: ['portal.org.access', 'target.record.view', 'att.record.view'] },
+        { scope: 'OWN', keys: ['visit.record.view'] },
+      ],
+    });
+    const own = await webLogin(h, o.f.T.code, '9100000992', DEMO_PASSWORD);
+    const kpisOf = async (s: WebSession) => {
+      const r = await h
+        .http()
+        .get(`/api/v1/admin/targets/achievement?periodId=${o.f.periods.week}&periodKind=WEEK&userId=${A}`)
+        .set(s.headers);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(r.body.data.frozen).toBe(true);
+      const list = r.body.data.kpis as { code: string; value: number | null }[];
+      return Object.fromEntries(list.map((k) => [k.code, k.value]));
+    };
+    const [mine, every] = [await kpisOf(own), await kpisOf(admin)];
+    for (const code of ['completed_visits', 'sales_value', 'coverage_pct']) {
+      expect(every[code], code).not.toBeNull();
+      expect(mine[code] ?? null, code).toBeNull();
+    }
+    expect(mine.attendance_pct).toBe(every.attendance_pct);
+
+    // B4b (P11-C61): the target in force of a closed period cannot change — value, publish, unpublish; notes can
+    const send = (m: 'patch' | 'post', path: string, body: object) =>
+      h
+        .http()
+        [m](`/api/v1/admin/targets/${visits2}${path}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const version = async () => (await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } })).version;
+    const value = await send('patch', '', { version: await version(), value: 25, reason: 'late' });
+    expect([value.status, value.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+    const unpublish = await send('post', '/transitions', { version: await version(), action: 'unpublish' });
+    expect([unpublish.status, unpublish.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+    const notes = await send('patch', '', { version: await version(), notes: 'closed with 20', reason: 'note' });
+    expect(notes.status, JSON.stringify(notes.body)).toBe(200);
+    expect(notes.body.data).toMatchObject({ value: 20, notes: 'closed with 20', status: 'PUBLISHED' });
+    await h.owner.target.update({ where: { id: visits2 }, data: { status: 'DRAFT', publishedAt: null } });
+    const publish = await send('post', '/transitions', { version: await version(), action: 'publish' });
+    expect([publish.status, publish.body.error?.details?.reason]).toEqual([409, 'PERIOD_CLOSED']);
+
+    // an approval decided after the closure does not publish the target; its history says why
+    const req = randomUUID();
+    await h.owner.target.update({
+      where: { id: visits2 },
+      data: { status: 'PENDING_APPROVAL', approvalRequestId: req },
+    });
+    const decided = Reflect.get(h.app.get(TargetsService), 'approvalDecided') as (...a: unknown[]) => Promise<void>;
+    await tx((t) =>
+      decided.call(h.app.get(TargetsService), t, { id: req, recordId: visits2 }, 'APPROVED', null, 'late yes'),
+    );
+    const after = await h.owner.target.findUniqueOrThrow({ where: { id: visits2 } });
+    expect([after.status, after.approvalRequestId, after.publishedAt]).toEqual(['DRAFT', null, null]);
+    // (the request clock of this spec is fixed: rows are found by their action, not by time)
+    const last = await h.owner.targetHistory.findFirstOrThrow({
+      where: { targetId: visits2, action: { in: ['PUBLISH_REJECTED', 'PUBLISHED'] } },
+    });
+    expect(last).toMatchObject({ action: 'PUBLISH_REJECTED' });
+    expect(last.after).toMatchObject({ outcome: 'APPROVED', blocked: 'PERIOD_CLOSED' });
+  });
+  it('a write answers with the saved target, also to somebody who may edit targets but not see their figures', async () => {
+    await addFixViewer(h, o.f, {
+      name: 'Target editor',
+      mobile: '9100000991',
+      places: [['ORG_REPORTING', o.f.nodes.root]],
+      grants: [{ scope: 'ORG', keys: ['portal.org.access', 'target.record.edit'] }],
+    });
+    const editor = await webLogin(h, o.f.T.code, '9100000991', DEMO_PASSWORD);
+    const r = await h
+      .http()
+      .post('/api/v1/admin/targets')
+      .set({ ...editor.headers, 'Idempotency-Key': randomUUID() })
+      .send({ periodKind: 'MONTH', date: '2027-01-20', nodeId: o.f.nodes.south, typeCode: types.visits, value: 40 });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.data).toMatchObject({ value: 40, typeCode: types.visits });
+    expect(r.body.data.achievement).toMatchObject({
+      target: 40,
+      actual: null,
+      achievementPct: null,
+      reason: 'NOT_OPEN',
+    });
+    expect(await h.owner.target.count({ where: { id: r.body.data.id } })).toBe(1);
+  });
+  it('a target whose figures are not open: NOT_OPEN beside the target (P11-C81), never SCOPE', async () => {
+    // target.record.view without any visit key (PERMISSION), and with visit.record.view OWN only (the scope of the
+    // key does not open the node); attendance with ORG opens its own KPI
+    await addFixViewer(h, o.f, {
+      name: 'Targets only',
+      mobile: '9100000989',
+      places: [['ORG_REPORTING', o.f.nodes.root]],
+      grants: [{ scope: 'ORG', keys: ['portal.org.access', 'target.record.view'] }],
+    });
+    await addFixViewer(h, o.f, {
+      name: 'Targets, own visits',
+      mobile: '9100000988',
+      places: [['ORG_REPORTING', o.f.nodes.root]],
+      grants: [
+        { scope: 'ORG', keys: ['portal.org.access', 'target.record.view'] },
+        { scope: 'OWN', keys: ['visit.record.view'] },
+      ],
+    });
+    // the month target of South that the test before saved, now in force
+    const month = await h.owner.target.findFirstOrThrow({
+      where: { tenantId: o.tenantId, nodeId: o.f.nodes.south, typeCode: types.visits, value: 40 },
+    });
+    await h.owner.target.update({
+      where: { id: month.id },
+      data: { status: 'PUBLISHED', publishedAt: D('2027-01-02') },
+    });
+    const item = async (mobile: string | null) => {
+      const s = mobile ? (await webLogin(h, o.f.T.code, mobile, DEMO_PASSWORD)).headers : admin.headers;
+      const r = await h
+        .http()
+        .get(`/api/v1/admin/targets/achievement?periodId=${month.periodId}&periodKind=MONTH&nodeId=${o.f.nodes.south}`)
+        .set(s);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const items = r.body.data.items as { typeCode: string; target: number | null; reason?: string }[];
+      return items.find((i) => i.typeCode === types.visits)!;
+    };
+    const all = await item(null);
+    expect(all.target).toBe(40);
+    expect(all.reason).not.toBe('NOT_OPEN'); // the admin sees the figures of the KPI
+    for (const mobile of ['9100000989', '9100000988'])
+      expect(await item(mobile), mobile).toMatchObject({
+        target: 40,
+        actual: null,
+        gap: null,
+        achievementPct: null,
+        reason: 'NOT_OPEN',
+      });
   });
 });

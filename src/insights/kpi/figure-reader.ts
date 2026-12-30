@@ -89,7 +89,10 @@ export type FigureClock = {
   timezone: string;
   /** The caller */
   actorId: string;
-  /** Coverage of many people is not calculated from their visits here: BUILDING until the job has stored it */
+  /**
+   * Coverage of many people that the job is about to store is not calculated here: BUILDING until then. One that is only
+   * compared with is not calculated either (WEB_ONLY)
+   */
   storedOnly?: boolean;
 };
 /** Measures that count the whole period, also the days after today (§2.2 "Running period"). */
@@ -109,6 +112,32 @@ export const inSubtree = (treeKey: string, ancestor: string, node: Prisma.Sql, d
   Prisma.sql`EXISTS (SELECT 1 FROM hierarchy_closure_history h
      WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${ancestor}::uuid AND h.descendant_id = ${node}
        AND h.valid_from <= ${day} AND (h.valid_to IS NULL OR h.valid_to > ${day}))`;
+
+/** The structure a CLOSED row keeps (§2.7): the path from the top node down to the placement, top first. */
+export type Paths = { org: Prisma.Sql; territory: Prisma.Sql };
+/** Paths of the facts `f` of an edition: only CLOSED rows hold them; LIVE rows go by the structure as corrected. */
+const pathsOf = (edition: Edition): Paths | undefined =>
+  edition === 'CLOSED' ? { org: Prisma.sql`f.org_path`, territory: Prisma.sql`f.territory_path` } : undefined;
+/** "`ancestor` lies on the stored path" (§2.7): the node or one above the placement in the closed week (GIN index). */
+const onPath = (ancestor: string, path: Prisma.Sql): Prisma.Sql => Prisma.sql`${path} @> ARRAY[${ancestor}::uuid]`;
+/**
+ * A CLOSED row goes by its stored path; one written before the paths existed (NULL with a placement) by the structure
+ * history, as before (migration 20270221100000).
+ */
+const byPath = (path: Prisma.Sql, kept: Prisma.Sql, history: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`(CASE WHEN ${path} IS NOT NULL THEN ${kept} ELSE ${history} END)`;
+
+/**
+ * Every person's primary place in a tree on `day`, one row per person (`user_id`, `node_id`): the latest assignment, as
+ * a lookup per person picks it (effective_from, then created_at). Read once for all people; looked up person by person,
+ * PostgreSQL takes the GiST index of node_user_assignments (node before user) and reads about 115 pages each time
+ * (B9 speed review, a24b0e4d3719ed4d7's plans).
+ */
+export const placedOn = (treeKey: string, day: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a
+     WHERE a.tree_key = ${treeKey} AND a.is_primary AND a.effective_from <= ${day}
+       AND (a.effective_to IS NULL OR a.effective_to >= ${day})
+     ORDER BY a.user_id, a.effective_from DESC, a.created_at DESC`;
 
 /** Row `a` of the closure history counts on `day`. */
 const onDay = (a: string, day: Prisma.Sql) => {
@@ -210,45 +239,113 @@ export class FigureReader {
    * "This row belongs to the subject and its filters", for a row with a person, the two places and a day. The same rule
    * for daily facts (the day itself) and for coverage (its last day).
    */
-  within(s: Scoped, today: IsoDay, f: { user: Prisma.Sql; org: Prisma.Sql; territory: Prisma.Sql; day: Prisma.Sql }) {
+  within(
+    s: Scoped,
+    today: IsoDay,
+    f: { user: Prisma.Sql; org: Prisma.Sql; territory: Prisma.Sql; day: Prisma.Sql; paths?: Paths },
+  ) {
     const place = (tree: string) => (tree === TERRITORY_TREE ? f.territory : f.org);
+    const path = (tree: string) => (tree === TERRITORY_TREE ? f.paths!.territory : f.paths!.org);
+    // a closed week goes by the structure it was closed with, never by one corrected backwards later (§2.7)
+    const under = (tree: string, id: string) =>
+      f.paths
+        ? byPath(path(tree), onPath(id, path(tree)), inSubtree(tree, id, place(tree), f.day))
+        : inSubtree(tree, id, place(tree), f.day);
     const parts: Prisma.Sql[] = [];
     if (s.subject.kind === 'NODE') {
       const { treeKey, id } = s.subject;
-      parts.push(inSubtree(treeKey, id, place(treeKey), f.day));
+      parts.push(under(treeKey, id));
     } else if (s.subject.kind === 'USER') parts.push(Prisma.sql`${f.user} = ${s.subject.id}::uuid`);
-    if (s.filters.nodeId) parts.push(inSubtree(REPORTING_TREE, s.filters.nodeId, f.org, f.day));
-    if (s.filters.territoryNodeId) parts.push(inSubtree(TERRITORY_TREE, s.filters.territoryNodeId, f.territory, f.day));
+    if (s.filters.nodeId) parts.push(under(REPORTING_TREE, s.filters.nodeId));
+    if (s.filters.territoryNodeId) parts.push(under(TERRITORY_TREE, s.filters.territoryNodeId));
     if (s.filters.teamId) parts.push(inTeam(s.filters.teamId, f.user, f.day));
     if (s.filters.userId) parts.push(Prisma.sql`${f.user} = ${s.filters.userId}::uuid`);
     if (s.limit && s.subject.kind !== 'USER') {
       const l = s.limit;
-      parts.push(Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
+      const history = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
            ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
          WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
            AND lh.descendant_id = ${place(l.treeKey)} AND lh.depth <= ${l.maxDepth}
-           AND lh.valid_from <= ${f.day} AND (lh.valid_to IS NULL OR lh.valid_to > ${f.day}))`);
+           AND lh.valid_from <= ${f.day} AND (lh.valid_to IS NULL OR lh.valid_to > ${f.day}))`;
+      if (f.paths) {
+        // the caller's places of today, the depth counted along the stored path (§2.7, §2.8 v2.5)
+        const p = path(l.treeKey);
+        const kept = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la
+           WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
+             AND la.node_id = ANY(${p}) AND cardinality(${p}) - array_position(${p}, la.node_id) <= ${l.maxDepth})`;
+        // P11-C91: within the depth along the stored path OR by the structure history of the row's day, so a back-dated
+        // correction counts as for a live row and a move of today changes nothing; which rows belong to the asked node
+        // stays the stored path alone (above), and what may be opened stays today's rule
+        parts.push(byPath(p, Prisma.sql`(${kept} OR ${history})`, history));
+      } else parts.push(history);
     }
     return andAll(parts);
   }
 
-  /** Alias `f` of kpi_daily_facts. */
-  dailyWithin(s: Scoped, today: IsoDay): Prisma.Sql {
+  /**
+   * The rule of `within` for a person with their primary places of `day` (`placedOn`), as a condition on the person
+   * alone: for records that carry no place of their own (tasks, plans, beats). Each part is one set of people, read once
+   * for the whole statement; never the place looked up again for every row (B9 speed review).
+   * Keep the form `(user IN (SELECT …)) IS TRUE`: it stays a hashed subplan. Written as a JOIN or a plain IN, PostgreSQL
+   * may turn it into a join, and with a wrong estimate (one row expected, 30 000 read — the day condition on a due time)
+   * it compares every row with every person (150 million comparisons, 12 s). Do not "tidy" it into a join.
+   */
+  personWithin(s: Scoped, today: IsoDay, user: Prisma.Sql, day: Prisma.Sql = Prisma.sql`${today}::date`): Prisma.Sql {
+    const among = (people: Prisma.Sql) => Prisma.sql`(${user} IN (${people})) IS TRUE`;
+    const placedIn = (tree: string, inside: (node: Prisma.Sql) => Prisma.Sql) =>
+      among(Prisma.sql`SELECT p.user_id FROM (${placedOn(tree, day)}) p WHERE ${inside(Prisma.sql`p.node_id`)}`);
+    const parts: Prisma.Sql[] = [];
+    if (s.subject.kind === 'NODE') {
+      const { treeKey, id } = s.subject;
+      parts.push(placedIn(treeKey, (n) => inSubtree(treeKey, id, n, day)));
+    } else if (s.subject.kind === 'USER') parts.push(Prisma.sql`${user} = ${s.subject.id}::uuid`);
+    const { nodeId, territoryNodeId, teamId, userId } = s.filters;
+    if (nodeId) parts.push(placedIn(REPORTING_TREE, (n) => inSubtree(REPORTING_TREE, nodeId, n, day)));
+    if (territoryNodeId)
+      parts.push(placedIn(TERRITORY_TREE, (n) => inSubtree(TERRITORY_TREE, territoryNodeId, n, day)));
+    if (teamId)
+      parts.push(
+        among(Prisma.sql`SELECT tm.user_id FROM team_memberships tm
+          WHERE tm.team_id = ${teamId}::uuid AND tm.effective_from <= ${day}
+            AND (tm.effective_to IS NULL OR tm.effective_to >= ${day})`),
+      );
+    if (userId) parts.push(Prisma.sql`${user} = ${userId}::uuid`);
+    if (s.limit && s.subject.kind !== 'USER') {
+      const l = s.limit;
+      parts.push(
+        placedIn(
+          l.treeKey,
+          (n) => Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
+               ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
+               AND lh.descendant_id = ${n} AND lh.depth <= ${l.maxDepth}
+               AND lh.valid_from <= ${day} AND (lh.valid_to IS NULL OR lh.valid_to > ${day}))`,
+        ),
+      );
+    }
+    return andAll(parts);
+  }
+
+  /** Alias `f` of kpi_daily_facts of `edition`. */
+  dailyWithin(s: Scoped, today: IsoDay, edition: Edition): Prisma.Sql {
     return this.within(s, today, {
       user: Prisma.sql`f.user_id`,
       org: Prisma.sql`f.org_node_id`,
       territory: Prisma.sql`f.territory_node_id`,
       day: Prisma.sql`f.date`,
+      paths: pathsOf(edition),
     });
   }
 
   /** Alias `f` of kpi_period_facts: the person's place on the last day, the CUSTOMER's territory (§2.4). */
-  periodWithin(s: Scoped, today: IsoDay, last: IsoDay): Prisma.Sql {
+  periodWithin(s: Scoped, today: IsoDay, last: IsoDay, edition: Edition): Prisma.Sql {
     return this.within(s, today, {
       user: Prisma.sql`f.user_id`,
       org: Prisma.sql`f.org_node_id`,
       territory: Prisma.sql`f.customer_territory_node_id`,
       day: Prisma.sql`${last}::date`,
+      // the territory path of a CLOSED period row is the customer's (§2.7)
+      paths: pathsOf(edition),
     });
   }
 
@@ -448,7 +545,6 @@ export class FigureReader {
     inner: readonly Added[],
     person = false,
   ): { added: Prisma.Sql; join: Prisma.Sql; by: Prisma.Sql; head: Prisma.Sql; byPerson: boolean } {
-    const { key, join, only } = this.rowKey(rows);
     const { pieces, parts } = piecesOf(ranges, c.today);
     const days = pieces.reduce((sum, x) => sum + daysBetween(x.from, x.to) + 1, 0);
     const byPerson = person && rows?.by !== 'DAY' && days >= DAYS_OF_ONE * pieces.length;
@@ -464,12 +560,14 @@ export class FigureReader {
     );
     const group = facts ? Prisma.empty : person ? Prisma.sql`GROUP BY 1, 2, 3` : Prisma.sql`GROUP BY 1, 2`;
     const added = runsOf(pieces).map(({ n, starts, from, to, edition }) => {
+      const { key, join, only } = this.rowKey(rows, edition);
       const piece = starts.length === 1 ? Prisma.empty : Prisma.sql`+ width_bucket(f.date, ${starts}::date[]) - 1`;
       return Prisma.sql`SELECT ${n}::int ${piece} AS n, ${key ?? Prisma.sql`NULL::text`} AS k, ${cols}
           FROM kpi_daily_facts f ${join}
          WHERE f.edition = ${edition} AND f.date BETWEEN ${from}::date AND ${to}::date
-           AND ${this.dailyWithin(s, c.today)} AND ${only} ${group}`;
+           AND ${this.dailyWithin(s, c.today, edition)} AND ${only} ${group}`;
     });
+    const { key } = this.rowKey(rows, 'LIVE');
     return {
       byPerson,
       added: Prisma.join(added, ' UNION ALL '),
@@ -497,12 +595,12 @@ export class FigureReader {
     const cols = measures.map((m, i) => {
       return Prisma.sql`COALESCE(sum(${column(m)}), 0)::text AS ${name(`m${i}`)}`;
     });
-    const { key, join, only } = this.rowKey(rows, last);
+    const { key, join, only } = this.rowKey(rows, r.edition, last);
     const list = await tx.$queryRaw<Record<string, string | number | null>[]>`
       SELECT ${key ? Prisma.sql`${key}::text` : Prisma.sql`NULL::text`} AS k,
              ${key ? Prisma.sql`GROUPING(${key})::int` : Prisma.sql`1`} AS whole, ${Prisma.join(cols, ', ')}
         FROM ${rel} f ${join}
-       WHERE ${this.periodWithin(s, c.today, last)} AND ${only}
+       WHERE ${this.periodWithin(s, c.today, last, r.edition)} AND ${only}
        ${key ? Prisma.sql`GROUP BY GROUPING SETS ((${key}), ())` : Prisma.empty}`;
     for (const x of list)
       this.put(
@@ -527,6 +625,11 @@ export class FigureReader {
              : Prisma.sql`EXISTS (SELECT 1 FROM kpi_period_facts f WHERE f.period_id = pp.id AND f.edition = ${edition})`
          } LIMIT 1`;
     return p?.id ?? null;
+  }
+
+  /** The next run of the job stores coverage of exactly these days (at most about 30 minutes, P11-K72). */
+  storedNext(tx: Tx, c: FigureClock, r: Range): Promise<boolean> {
+    return r.edition === 'LIVE' ? this.periods.storedNext(tx, r, c.today) : Promise.resolve(false);
   }
 
   /** Coverage rows of a range in one edition (alias `f`), or null when that edition has none. */
@@ -562,19 +665,37 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
-          AND ${this.dailyWithin(s, c.today)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
+          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`}
+          AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, s, r, last) : null;
     if (rel) {
       const some = period.map((m) => Prisma.sql`${column(m)} <> 0`);
       parts.push(Prisma.sql`SELECT f.user_id FROM ${rel} f
-        WHERE f.user_id IS NOT NULL AND ${this.periodWithin(s, c.today, last)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
+        WHERE f.user_id IS NOT NULL AND ${this.periodWithin(s, c.today, last, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     if (!parts.length) return [];
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT DISTINCT w.user_id::text AS id FROM (${Prisma.join(parts, ' UNION ALL ')}) w
        ${limit ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`;
     return rows.map((x) => x.id);
+  }
+
+  /**
+   * For an area (a node below the top): the facts whose place was ever below it, as one set read once, in front of the
+   * dated check of the subtree, which stays. Without it the dated check runs for every fact of the organization (an area
+   * manager's hidden people: 711 000 of 722 000 pages, 727 → 104 ms, B9 speed review). Not for the top node: there it
+   * gains nothing and cost more in a24b0e4d's measurement (489 → 934 ms). IS TRUE keeps it a hashed subplan.
+   */
+  private async nodesFirst(tx: Tx, s: Scoped): Promise<Prisma.Sql> {
+    if (s.subject.kind !== 'NODE') return Prisma.sql`TRUE`;
+    const { treeKey, id } = s.subject;
+    const [n] = await tx.$queryRaw<{ top: boolean }[]>`
+      SELECT parent_id IS NULL AS top FROM hierarchy_nodes WHERE id = ${id}::uuid`;
+    if (!n || n.top) return Prisma.sql`TRUE`;
+    const place = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_node_id` : Prisma.sql`f.org_node_id`;
+    return Prisma.sql`(${place} IN (SELECT x.descendant_id FROM hierarchy_closure_history x
+      WHERE x.tree_key = ${treeKey} AND x.ancestor_id = ${id}::uuid)) IS TRUE`;
   }
 
   /**
@@ -658,7 +779,11 @@ export class FigureReader {
   }
 
   /** Group key of the rows, for a daily fact, or with `last` for coverage (the place on that day). */
-  private rowKey(rows: RowsOf | null, last?: IsoDay): { key: Prisma.Sql | null; join: Prisma.Sql; only: Prisma.Sql } {
+  private rowKey(
+    rows: RowsOf | null,
+    edition: Edition,
+    last?: IsoDay,
+  ): { key: Prisma.Sql | null; join: Prisma.Sql; only: Prisma.Sql } {
     const all = Prisma.sql`TRUE`;
     if (!rows) return { key: null, join: Prisma.empty, only: all };
     if (rows.by === 'DAY') return { key: Prisma.sql`f.date`, join: Prisma.empty, only: all };
@@ -675,11 +800,30 @@ export class FigureReader {
           ? Prisma.sql`f.customer_territory_node_id`
           : Prisma.sql`f.territory_node_id`
         : Prisma.sql`f.org_node_id`;
+    const history = {
+      join: Prisma.sql`SELECT h.ancestor_id, NULL::bigint AS pos FROM hierarchy_closure_history h
+         WHERE h.tree_key = ${rows.treeKey} AND h.descendant_id = ${place} AND ${onDay('h', day)}`,
+      only: rows.by === 'NODE' ? all : childOn(rows.treeKey, rows.under, Prisma.sql`rh.ancestor_id`, day),
+    };
+    const paths = pathsOf(edition);
+    if (!paths)
+      return {
+        key: Prisma.sql`rh.ancestor_id`,
+        join: Prisma.sql`JOIN hierarchy_closure_history rh ON rh.tree_key = ${rows.treeKey} AND rh.descendant_id = ${place}
+          AND rh.ancestor_id = ANY(${rows.ids}::uuid[]) AND ${onDay('rh', day)}`,
+        only: history.only,
+      };
+    // a closed week: the row of a child is the element after the parent on the stored path (§2.7); a CLOSED row
+    // without a path by the structure history
+    const path = rows.treeKey === TERRITORY_TREE ? paths.territory : paths.org;
+    const under = rows.by === 'CHILD' ? rows.under : null;
+    const next = under ? Prisma.sql`array_position(${path}, ${under}::uuid) + 1` : Prisma.sql`1`;
     return {
       key: Prisma.sql`rh.ancestor_id`,
-      join: Prisma.sql`JOIN hierarchy_closure_history rh ON rh.tree_key = ${rows.treeKey} AND rh.descendant_id = ${place}
-        AND rh.ancestor_id = ANY(${rows.ids}::uuid[]) AND ${onDay('rh', day)}`,
-      only: rows.by === 'NODE' ? all : childOn(rows.treeKey, rows.under, Prisma.sql`rh.ancestor_id`, day),
+      join: Prisma.sql`JOIN LATERAL (
+          SELECT x.ancestor_id, x.pos FROM unnest(${path}) WITH ORDINALITY AS x(ancestor_id, pos) WHERE ${path} IS NOT NULL
+          UNION ALL ${history.join} AND ${path} IS NULL) rh ON rh.ancestor_id = ANY(${rows.ids}::uuid[])`,
+      only: rows.by === 'NODE' ? all : byPath(path, Prisma.sql`rh.pos = ${next}`, history.only),
     };
   }
 }

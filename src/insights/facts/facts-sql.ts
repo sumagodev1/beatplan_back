@@ -45,7 +45,11 @@ export const B3B_COLUMNS = [
   'new_customers',
 ] as const;
 
-export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[]): Prisma.Sql {
+/**
+ * `marked`: only the pairs among these that this condition on `kpi_dirty_marks m` names (a mark of a change), read in
+ * the same statement as the sources — the final pass of {@link FactsService.writeSourcesSteady}.
+ */
+export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[], marked?: Prisma.Sql): Prisma.Sql {
   const outcomes = c.dynKeys.filter((k) => k.startsWith('outcome:')).map((k) => k.slice('outcome:'.length));
   const fields = c.dynKeys.filter((k) => k.startsWith('field:')).map((k) => k.slice('field:'.length));
   const set = [...B3B_COLUMNS, 'org_node_id', 'territory_node_id', 'dyn', 'computed_at']
@@ -56,12 +60,37 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
   const counted = B3B_COLUMNS.filter((m) => m !== 'new_customers').map((m) =>
     Prisma.raw(`COALESCE(${m in items ? 'ia' : 'va'}."${m}", 0)`),
   );
+  // the people and days of these pairs: every source is read for them only, through its (tenant, user, date) index
+  // (P11-B112: PostgreSQL reads the list of pairs as a few rows; a source left unbounded was read whole for each slice)
+  const people = [...new Set(userIds)];
+  const dates = [...new Set(days)];
+  const pairs = Prisma.sql`unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)`;
+  // the final pass: the marked pairs only, a few; every source bounded by them (`p` is materialized: read once)
+  const inPeople = (col: Prisma.Sql) =>
+    marked ? Prisma.sql`${col} IN (SELECT user_id FROM p)` : Prisma.sql`${col} = ANY(${people}::uuid[])`;
+  const inDates = (col: Prisma.Sql) =>
+    marked ? Prisma.sql`${col} IN (SELECT date FROM p)` : Prisma.sql`${col} = ANY(${dates}::date[])`;
   return Prisma.sql`
-    WITH p AS (
-      SELECT DISTINCT x.user_id, x.date FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)),
-    ${countedVisitsCte(Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`)},
+    WITH p AS MATERIALIZED (
+      SELECT DISTINCT x.user_id, x.date FROM ${pairs}
+      ${
+        marked
+          ? Prisma.sql`WHERE EXISTS (SELECT 1 FROM kpi_dirty_marks m WHERE m.tenant_id = ${c.tenantId}::uuid
+                          AND m.user_id = x.user_id AND m.date = x.date AND ${marked})`
+          : Prisma.empty
+      }),
+    -- bounded to the slice: unbounded, the inner side of a nested loop held every done visit of the organization
+    -- for each pair (84 million rows compared at 1 000 people)
+    ${countedVisitsCte(
+      Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`,
+      Prisma.sql`AND v.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`v.user_id`)} AND ${inDates(Prisma.sql`v.planned_date`)}`,
+    )},
     va AS (SELECT user_id, date, ${countEach(visitMeasures)} FROM vv GROUP BY user_id, date),
-    ${countedItemsCte(c.liveKeys, Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`)},
+    ${countedItemsCte(
+      c.liveKeys,
+      Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`,
+      Prisma.sql`AND i.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`i.user_id`)} AND ${inDates(Prisma.sql`i.date`)}`,
+    )},
     ia AS (SELECT user_id, date, ${countEach(items)} FROM ii GROUP BY user_id, date),
     -- new customers: the day the customer became valid (first VERIFIED history row; the creation day when created
     -- without a verification state or directly in a DONE state), organization day; each customer once
@@ -92,12 +121,14 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[])
     -- placements of the day (§2.8): the primary place in each tree (a secondary place counts for neither)
     po AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
-        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+        FROM p JOIN node_user_assignments a ON a.tenant_id = ${c.tenantId}::uuid AND a.user_id = p.user_id
+             AND ${inPeople(Prisma.sql`a.user_id`)} AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC),
     pt AS (
       SELECT DISTINCT ON (p.user_id, p.date) p.user_id, p.date, a.node_id
-        FROM p JOIN node_user_assignments a ON a.user_id = p.user_id AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
+        FROM p JOIN node_user_assignments a ON a.tenant_id = ${c.tenantId}::uuid AND a.user_id = p.user_id
+             AND ${inPeople(Prisma.sql`a.user_id`)} AND a.tree_key = ${TERRITORY_TREE} AND a.is_primary
              AND a.effective_from <= p.date AND (a.effective_to IS NULL OR a.effective_to >= p.date)
        ORDER BY p.user_id, p.date, a.effective_from DESC, a.created_at DESC)
     INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, territory_node_id,

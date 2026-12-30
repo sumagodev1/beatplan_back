@@ -277,7 +277,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       for (const sp of spies) sp.mockRestore();
     }
     // B3d second look: the retention is late too, after today's figures, in the same round
-    const LATE = new Set(['backfill', 'retention']);
+    const LATE = new Set(['backfill', 'gaps', 'retention']);
     const late = ran.map((x, i) => (LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
     const work = ran.map((x, i) => (!LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
     for (const k of LATE)
@@ -672,8 +672,9 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     const fill = (u: string, node: string, from: string, to: string, km: number, ex: number, tr: number) =>
       h.owner.$executeRaw`
         INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, distance_km, expected_minutes,
-                                     tracked_minutes, tracking_rule, completed_visits)
-        SELECT ${T}::uuid, ${u}::uuid, d::date, 'LIVE', ${node}::uuid, ${km}, ${ex}, ${tr}, '{"rule":"x"}'::jsonb, 2
+                                     tracked_minutes, tracking_rule, tracking_gaps, completed_visits)
+        SELECT ${T}::uuid, ${u}::uuid, d::date, 'LIVE', ${node}::uuid, ${km}, ${ex}, ${tr}, '{"rule":"x"}'::jsonb,
+               '[[1, 2]]'::jsonb, 2
           FROM generate_series(${from}::date, ${to}::date, INTERVAL '1 day') d`;
     for (const u of c5) await fill(u, C, M, mLast, 2, 60, 50);
     // the sixth person directly on P: distance and expected minutes, 0 tracked minutes
@@ -785,13 +786,14 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     const live = (u: string, d: string) =>
       h.owner.kpiDailyFact.findFirst({ where: { tenantId: T, userId: u, date: D(d), edition: 'LIVE' } });
     const m15 = (await live(c5[0]!, `${M.slice(0, 8)}15`))!;
-    expect([m15.distanceKm, m15.expectedMinutes, m15.trackedMinutes, m15.trackingRule, m15.completedVisits]).toEqual([
-      null,
-      null,
-      null,
-      null,
-      2,
-    ]);
+    expect([
+      m15.distanceKm,
+      m15.expectedMinutes,
+      m15.trackedMinutes,
+      m15.trackingRule,
+      m15.trackingGaps,
+      m15.completedVisits,
+    ]).toEqual([null, null, null, null, null, 2]);
     const rec = (await live(p0!, recent))!;
     expect([Number(rec.distanceKm), rec.trackedMinutes]).toEqual([9, 30]);
     // the CLOSED row of M stays; LIVE and CLOSED of O are gone

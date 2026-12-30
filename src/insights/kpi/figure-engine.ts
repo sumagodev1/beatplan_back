@@ -31,9 +31,10 @@ import {
 export type Missing = 'BUILDING' | 'RETENTION';
 /**
  * SCOPE: only people whose location data the caller may not see had a value; PARTIAL: a node target whose actual is
- * without such people (§2.8b), or ends at the depth of the caller's scope (§2.8)
+ * without such people (§2.8b), or ends at the depth of the caller's scope (§2.8); WEB_ONLY: only of a comparison that
+ * the page of the phone leaves out (P11-K77)
  */
-export type NoValue = 'NO_BASE' | 'SCOPE' | 'PARTIAL' | Missing;
+export type NoValue = 'NO_BASE' | 'SCOPE' | 'PARTIAL' | 'WEB_ONLY' | Missing;
 export type Ask = {
   id: string;
   range: Range;
@@ -44,6 +45,8 @@ export type Ask = {
   leftOut: readonly string[];
   /** Whose rows count for a formula (a score: for each component) with location data */
   counts: WhoCounts;
+  /** The period before, beside the figure */
+  compared?: true;
 };
 export type Cell = {
   value: string | null;
@@ -62,8 +65,10 @@ export type Loaded = {
   gaps: Map<string, Missing>;
   /** Coverage of these ranges comes from the stored week or month, not from the gap rule */
   stored: Set<string>;
-  /** Coverage of these ranges was not calculated (`storedOnly`) */
+  /** Coverage of these ranges was not calculated: the job is about to store it (`storedOnly`) */
   waiting: Set<string>;
+  /** Coverage of these ranges was not calculated: it is only compared with, and the page can not wait (`storedOnly`) */
+  leftOut: Set<string>;
   /** Reason of a gap for one row by its own days (§2.8a); without it the days of the range count */
   rowGap: (key: string, r: Range) => Missing | null;
 };
@@ -131,6 +136,7 @@ export class FigureEngine {
       gaps: new Map(),
       stored: new Set(),
       waiting: new Set(),
+      leftOut: new Set(),
       rowGap: (key, r) => {
         if (!ready) return 'BUILDING';
         if (r.edition === 'CLOSED') return null;
@@ -167,8 +173,12 @@ export class FigureEngine {
       if (period.length) {
         const has = ready && (await this.reader.storedPeriod(tx, r, r.edition));
         if (has) out.stored.add(k);
-        // an old week or month is read when it is stored; calculating it from its visits is the work of the backfill
-        if (!has && !gap && c.storedOnly && !personOf(scoped)) out.waiting.add(k);
+        // BUILDING must end: only for days that the job will store; any other range is calculated here
+        const slow = !has && !gap && !!c.storedOnly && r.edition === 'LIVE' && !personOf(scoped);
+        if (slow && (await this.reader.storedNext(tx, c, r))) out.waiting.add(k);
+        // the figure comes first: a second calculation as long as the first is not worth the wait (P11-K77)
+        else if (slow && asks.every((a) => a.compared || rangeKey(a.range) !== k)) out.leftOut.add(k);
+        // with a gap: an old week or month is read when it is stored; calculating it is the work of the backfill
         else if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
       }
     }
@@ -208,6 +218,10 @@ export class FigureEngine {
         const parts = partsOf(a);
         const people = this.peopleOf(loaded, a, key);
         const put = (cell: Cell) => out.get(a.id)!.set(key, people ? { ...cell, people } : cell);
+        if (loaded.leftOut.has(rangeKey(a.range)) && measuresOf(a).some((m) => measureOf(m)?.grain === 'PERIOD')) {
+          put({ value: null, reason: 'WEB_ONLY' });
+          continue;
+        }
         const missing = parts.flatMap((p) => {
           const reason = this.missing(loaded, a.range, p, key);
           return reason ? [{ code: p.code, reason }] : [];
