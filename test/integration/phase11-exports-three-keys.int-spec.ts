@@ -257,9 +257,8 @@ describeDb('Phase 11 B7b — customer files of the export center need the scope 
     const r = await post('/reports/exports', { source: { list: 'CUSTOMERS' }, filters: {}, format: 'CSV' });
     expect(r.status).toBe(403);
     expect(await direct()).toEqual(alone.get('ORG')!);
-    const o = await options();
-    expect(o.lists).toEqual([]);
-    expect('narrower' in o).toBe(false);
+    // the whole export center needs the key: its options too
+    expect((await get('/reports/exports/options')).status).toBe(403);
   });
 
   it('the scope of report.export.run became smaller after the file was made: 403 EXPORT_SCOPE_CHANGED', async () => {
