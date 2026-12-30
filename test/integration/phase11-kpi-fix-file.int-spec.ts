@@ -193,9 +193,10 @@ describeDb('Phase 11 B4a — kpi-fix.json, the answers of KPI-FIX as a file (§2
       compare: 'PREVIOUS',
       bucket: 'DAY',
     });
-    for (const v of r.items as (Value & { previous: string | null; trend: Value[] })[]) {
+    for (const v of r.items as (Value & { previous: string | null; previousReason?: string; trend: Value[] })[]) {
       if (v.code === 'planned_visits') expect(v.previous).toBe('0.00');
-      if (v.code === 'visit_adherence_pct') expect(v.previous).toBeNull();
+      if (v.code === 'visit_adherence_pct') expect([v.previous, v.previousReason]).toEqual([null, 'NO_BASE']);
+      else expect(v.previousReason).toBeUndefined();
       if (/^(planned|completed)_visits$|^sales_value$/.test(v.code))
         expect(
           v.trend.reduce((a, t) => a + Number(t.value), 0),

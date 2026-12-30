@@ -870,6 +870,12 @@ describeDb('Phase 11 B5 — dashboards', () => {
       await h.owner.kpiPeriodCalculated.deleteMany({ where });
       expect(await web()).toEqual(whole);
       expect(await row()).toEqual(whole.map((x) => (x[0] === 'coverage_pct' ? ['coverage_pct', null, 'BUILDING'] : x)));
+      // a comparison that is missing says why, as a value does
+      const coverage = async () => {
+        const { data: d } = (await page('headPhone', { period: 'THIS_MONTH' })).data.find((x) => x.id === w.id)!;
+        return (d!.data as Figures).items.find((i) => i.code === 'coverage_pct')!;
+      };
+      expect(await coverage()).toMatchObject({ previous: null, previousReason: 'BUILDING' });
       // one person's coverage is read from their few customers, so it is there on the first day
       const mine = (await page('workerPhone', { period: 'THIS_MONTH' })).data.find(
         (x) => x.data?.widget === 'my_kpis',

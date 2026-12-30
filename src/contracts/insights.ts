@@ -319,6 +319,8 @@ export const KpiValue = z
     definitionChanged: z.object({ from: z.string(), version: z.number().int() }).optional(),
     // only with compare
     previous: Dec.nullable().optional(),
+    /** Exactly when previous is null */
+    previousReason: NoValue.optional(),
     previousPeriod: Days.optional(),
     changePct: Dec.nullable().optional(),
     changePoints: Dec.nullable().optional(),
