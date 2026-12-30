@@ -672,13 +672,14 @@ export class FiguresService {
     }
     await this.targets.apply(tx, p, items, keys, cells, targets ?? null);
     const old = opts.list ? new Map<string, string | null>() : await this.summaries(tx, p, items);
+    const late = await this.madeAfterClosure(tx, p, items, keys, opts);
     const pending: { v: KpiValueView; percent: boolean }[] = [];
     const out = new Map<string, KpiValueView[]>();
     for (const key of keys) {
       const list: KpiValueView[] = [];
       for (const item of items) {
         const pick = (name: string, s: Spot) =>
-          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old);
+          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old, late.has(key));
         const m = pick('main', item.main);
         const cell = m.cell;
         const shown = [cell];
@@ -750,6 +751,32 @@ export class FiguresService {
     return { code: x.code, label: textIn(k?.labels ?? {}, p.c.language, x.code), reason: x.reason };
   }
 
+  /**
+   * Keys (rows, or TOTAL for the subject) that are nodes made after the closure of a closed week of the answer: a
+   * back-dated restructure can put a new node into a closed week, but no stored path holds it (§2.7).
+   */
+  private async madeAfterClosure(
+    tx: Tx,
+    p: FigurePlan,
+    items: readonly Planned[],
+    keys: readonly string[],
+    opts: ValueOptions,
+  ): Promise<Set<string>> {
+    const closedAt = items
+      .flatMap((i) => [i.main, ...(i.previous ? [i.previous.spot] : []), ...i.trend])
+      .flatMap((s) => (s.closed?.copied && s.closed.closedAt ? [s.closed.closedAt] : []));
+    if (!closedAt.length) return new Set();
+    const subject = p.subject.subject;
+    const nodes = new Map<string, string>();
+    if (subject.kind === 'NODE') nodes.set(subject.id, TOTAL);
+    if (opts.targets?.kind === 'NODE') for (const k of keys) if (k !== TOTAL) nodes.set(k, k);
+    if (!nodes.size) return new Set();
+    const first = new Date(Math.min(...closedAt.map((d) => d.getTime())));
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM hierarchy_nodes WHERE id = ANY(${[...nodes.keys()]}::uuid[]) AND created_at > ${first}`;
+    return new Set(rows.map((r) => nodes.get(r.id)!));
+  }
+
   /** The closed value of a closed week with today's value beside it, else the live value (§2.7). */
   private pick(
     p: FigurePlan,
@@ -760,11 +787,14 @@ export class FiguresService {
     cells: ReadonlyMap<string, ReadonlyMap<string, Cell>>,
     loaded: Loaded,
     old: ReadonlyMap<string, string | null>,
+    late = false,
   ): { cell: Cell; extra: Partial<KpiValueView> } {
     const at = (edition: Range['edition']) => cells.get(`${item.kpi.code}|${name}|${edition}`)?.get(key);
     const live: Cell = at('LIVE') ?? { value: null, reason: 'NO_BASE' };
     if (!s.closed || !this.frozen(p, item, s))
       return { cell: live, extra: live.closedMissing ? { closedValueAvailable: false } : {} };
+    // a node made after the closure is on no stored path: it has no closed value, only the present one (§2.7)
+    if (late) return { cell: live, extra: { closedValueAvailable: false } };
     let closed = at('CLOSED');
     if (closed && (closed.reason === 'BUILDING' || closed.reason === 'RETENTION')) closed = undefined; // a key it lacks
     if (closed && item.period && !loaded.stored.has(rangeKey({ ...s.days, edition: 'CLOSED' }))) closed = undefined;

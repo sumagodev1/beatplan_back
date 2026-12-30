@@ -141,4 +141,34 @@ describeDb('Phase 11 B4b — planned of a target: whole months only, a planned K
     const sales = (await route(jan, 'MONTH')).find((i) => i.typeCode === types.sales)!;
     expect([sales.planned, sales.plannedReason]).toEqual([4000, undefined]);
   });
+
+  it('a rejected or cancelled plan and a cancelled item are no commitment; draft, submitted, completed are (P11-C81)', async () => {
+    const live = await h.owner.plan.findFirstOrThrow({ where: { tenantId: o.tenantId, periodId: jan, kind: 'MONTH' } });
+    const plan = async (status: string, value: number, state = 'PLANNED') => {
+      const p = await h.owner.plan.create({
+        data: {
+          tenantId: o.tenantId,
+          periodId: jan,
+          kind: 'MONTH',
+          nodeId: north,
+          ownerUserId: live.ownerUserId,
+          status,
+          workflowVersion: live.workflowVersion,
+        },
+      });
+      await h.owner.planItem.create({
+        data: { tenantId: o.tenantId, planId: p.id, itemType: 'COMMITMENT', metricCode: types.sales, value, state },
+      });
+    };
+    // categories of the plan workflow (seed): REJECTED and CANCELLED are CANCELLED; the codes are never asked
+    await plan('REJECTED', 1000);
+    await plan('CANCELLED', 700);
+    await plan('DRAFT', 300);
+    await plan('SUBMITTED', 20);
+    await plan('COMPLETED', 5);
+    await plan(live.status, 200, 'CANCELLED');
+    expect(await commits('2027-01-01', '2027-01-31')).toEqual({ [types.sales]: 4325, [types.visits]: 40 });
+    const sales = (await route(jan, 'MONTH')).find((i) => i.typeCode === types.sales)!;
+    expect(sales.planned).toBe(4325);
+  });
 });

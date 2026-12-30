@@ -16,8 +16,13 @@ import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { achievementOf } from './target-rules.js';
 
-/** Why a value of the targets API is missing (the reasons of the figures, §2.8 / §2.8b). */
-export type TargetReason = 'NO_BASE' | 'RETENTION' | 'BUILDING' | 'SCOPE' | 'PARTIAL';
+/**
+ * Why a value of the targets API is missing (the reasons of the figures, §2.8 / §2.8b). NOT_OPEN (P11-C81): the caller
+ * sees the target, but not the figures of its KPI (a key, a module, or the scope of a key on the subject is missing).
+ */
+export type TargetReason = 'NO_BASE' | 'RETENTION' | 'BUILDING' | 'SCOPE' | 'PARTIAL' | 'NOT_OPEN';
+/** Reasons of the figure engine for leaving a KPI out that mean: its figures are not open to the caller */
+const SHUT: ReadonlySet<string> = new Set(['SCOPE', 'MODULE', 'PERMISSION']);
 export type TargetFigure = {
   /** null = no value of the figures (the caller uses the target in force) */
   target: number | null;
@@ -46,7 +51,7 @@ export type TargetAsk = FigureCaller & {
   /** Also the list of KPIs of the subject (achievement route) */
   kpis: boolean;
 };
-/** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is SCOPE. */
+/** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
 export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[] } | null;
 
 /** Codes of the figures this class adds to the request; no KPI of an organization can have them (codes are snake_case). */
@@ -132,8 +137,8 @@ export class TargetFigures {
             const which = draft ? {} : { targetType: type };
             p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
           } catch (err) {
-            // a type no longer in the list has no figures; not open: SCOPE
-            if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, scoped());
+            // nothing of it is open to the caller: NOT_OPEN
+            if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());
             if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
             throw err;
           }
@@ -145,7 +150,8 @@ export class TargetFigures {
           if (draft) {
             // a node figure with a depth is never the whole node (§2.8, P11-K70)
             const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
-            items.set(type, { ...this.draft(draftValue, p.omitted, vals.get(kpiKey!), planned, cut), ...own });
+            const actual = { code: kpiKey!, value: vals.get(kpiKey!) };
+            items.set(type, { ...this.draft(draftValue, p.omitted, actual, planned, cut), ...own });
           } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
         }
         const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
@@ -178,12 +184,12 @@ export class TargetFigures {
   private draft(
     target: number,
     omitted: readonly { code: string; reason: string }[],
-    v: KpiValueView | undefined,
+    { code, value: v }: { code: string; value: KpiValueView | undefined },
     planned: KpiValueView | undefined,
     cut: boolean,
   ): TargetFigure {
     const base = { ...EMPTY, target, planned: num(planned?.value) };
-    if (omitted.some((o) => o.reason === 'SCOPE')) return { ...base, reason: 'SCOPE' };
+    if (omitted.some((o) => o.code === code && SHUT.has(o.reason))) return { ...base, reason: 'NOT_OPEN' };
     if (!v) return base;
     const actual = num(v.value);
     if (actual === null) return { ...base, ...(v.reason ? { reason: v.reason } : {}) };
@@ -201,7 +207,7 @@ export class TargetFigures {
   ): TargetFigure {
     const out = omitted.find((o) => o.code === PCT);
     const plan = planned?.value ?? null;
-    if (out?.reason === 'SCOPE') return { ...scoped(), planned: num(plan) };
+    if (out && SHUT.has(out.reason)) return { ...shut(), planned: num(plan) };
     if (!pct) return { target: null, planned: num(plan), actual: null, gap: null, achievementPct: null };
     return {
       target: num(pct.denominator),
@@ -280,15 +286,17 @@ export class TargetFigures {
     const gps = requires.includes(PERM.gpsTimelineView);
     const subject = p.subject.subject as { kind: 'NODE' | 'USER'; id: string };
     const value = kept == null ? null : Number(kept.toString());
+    // the person or node must be open by the scope of every key the KPI needs, as for its live value (§2.8): holding
+    // the keys is not enough (visit.record.view OWN does not open another person's visits)
+    const opening =
+      items.get(code)?.opening ?? (await f.access.open(tx, p.c.auth, p.c.surfaces, requires, p.subject, {}, p.c.today));
+    if (!opening) return null;
     if (subject.kind === 'USER') {
       if (gps && value !== null && subject.id !== p.c.auth.userId) seen.add(subject.id);
       return value;
     }
     // the frozen GPS value of a node: only with ORG scope on gps.timeline.view, and with no depth (§2.8b)
     if (gps && f.access.scope.grantOf(PERM.gpsTimelineView).scope !== 'ORG') return live;
-    const opening =
-      items.get(code)?.opening ?? (await f.access.open(tx, p.c.auth, p.c.surfaces, requires, p.subject, {}, p.c.today));
-    if (!opening) return null;
     return opening.limit === null ? value : live;
   }
 }
@@ -299,7 +307,7 @@ function latest(k: LoadedKpi): KpiFormula | null {
 }
 
 const EMPTY: TargetFigure = { target: null, planned: null, actual: null, gap: null, achievementPct: null };
-const scoped = (): TargetFigure => ({ ...EMPTY, reason: 'SCOPE' });
+const shut = (): TargetFigure => ({ ...EMPTY, reason: 'NOT_OPEN' });
 
 /** KPIs of the list: active ones that are not targets (a TARGET figure needs a type). */
 function listed(c: FigureContext): string[] {
