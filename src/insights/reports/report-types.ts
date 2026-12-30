@@ -8,6 +8,8 @@ import type { KpiFormula } from '../kpi/catalogue.js';
 import type { Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
+/** Code of the rows without a value, where a definition has a text for them ("No outcome") */
+export const NO_CODE = '-';
 export type Labels = { en: string; hi?: string; mr?: string };
 /** Fixed codes with their texts, in the order to show (a list: JSONB does not keep the order of keys) */
 export type CodedLabels = { code: string; labels: Labels }[];
@@ -240,6 +242,8 @@ type DatasetBase = {
    * then also delivers the value of today as `<key>__l` (§2.7)
    */
   frozen?: readonly string[];
+  /** Of these: what the closure itself settles. A difference to today says nothing about a later change (§2.7) */
+  settled?: readonly string[];
   /**
    * Single rows can be a closed week although the period is not: `<key>__l` is then always there, and the totals of the
    * period are those of today, as its figures are

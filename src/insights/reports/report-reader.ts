@@ -9,7 +9,16 @@ import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
 import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
 import { CUSTOMERS_MODULE, ReportAccess } from './report-access.js';
-import type { ChartDef, ColumnDef, ColumnType, FactPlace, RawRow, ReportDataset, ReportRun } from './report-types.js';
+import {
+  type ChartDef,
+  type ColumnDef,
+  type ColumnType,
+  type FactPlace,
+  NO_CODE,
+  type RawRow,
+  type ReportDataset,
+  type ReportRun,
+} from './report-types.js';
 
 export type Sort = { key: string; dir: 'ASC' | 'DESC' };
 export type HiddenWhy = (typeof HIDDEN_WHY)[number];
@@ -241,6 +250,11 @@ export class ReportReader {
   /** Frozen columns come with their value of today beside them. */
   private hasToday(run: ReportRun, ds: ReportDataset): boolean {
     return run.edition === 'CLOSED' || ds.closedRows?.(run) === true;
+  }
+
+  /** Does another value of today beside the frozen one mean that something changed after the closure? */
+  private compared(ds: ReportDataset, key: string): boolean {
+    return ds.frozen?.includes(key) === true && !ds.settled?.includes(key);
   }
 
   /** The rows of the report itself, without the days that only make a total unknown. */
@@ -533,7 +547,7 @@ export class ReportReader {
           Prisma.sql`CASE WHEN bool_or(${r} = 'RETENTION') THEN 'RETENTION' WHEN bool_or(${r} = 'BUILDING') THEN 'BUILDING' END AS ${as('r')}`,
         );
       }
-      if (run.edition === 'CLOSED' && ds.frozen?.includes(c.key))
+      if (run.edition === 'CLOSED' && this.compared(ds, c.key))
         parts.push(
           Prisma.sql`COALESCE(sum(${x}), 0) <> COALESCE(sum(${inRow(at('r', `${c.key}__l`))}), 0) AS ${as('c')}`,
         );
@@ -695,8 +709,7 @@ export class ReportReader {
     }
     const text = (key: string) => String(r[key]);
     const differs = (key: string) => r[key] !== null && text(key) !== text(`${key}__l`);
-    const changed =
-      this.hasToday(run, ds) && run.columns.some((c) => ds.frozen?.includes(c.key) === true && differs(c.key));
+    const changed = this.hasToday(run, ds) && run.columns.some((c) => this.compared(ds, c.key) && differs(c.key));
     const id = r.__customer_id as string | null | undefined;
     const name = r[ds.customer ?? ''] as string;
     const place = r.__at instanceof Date ? { placeDay: r.__at.toISOString().slice(0, 10) } : {};
@@ -725,7 +738,12 @@ export class ReportReader {
           ' OR ',
         )})))[1:2]`
       : Prisma.sql`NULL::text[]`;
-    const by = chart.by === 'DAY' ? Prisma.sql`r.day::text` : Prisma.sql`${col(chart.by)}::text`;
+    // rows without a code are a point of their own when the column has a text for them, so the points add up to the list
+    const none = run.lists.get(chart.by)?.has(NO_CODE) ? NO_CODE : null;
+    const by =
+      chart.by === 'DAY'
+        ? Prisma.sql`r.day::text`
+        : Prisma.sql`COALESCE(${col(chart.by)}::text, CASE WHEN r."__row" THEN ${none}::text END)`;
     const sums = chart.series.map((k) => {
       if (k === 'count') return Prisma.sql`(count(*) FILTER (WHERE r."__row"))::text`;
       const x = Prisma.sql`sum(${col(k)})::text`;
@@ -768,9 +786,13 @@ export class ReportReader {
         // customers of my part whose person or territory is not open to me today; nobody "left" here
         if (this.access.all(run.open)) continue;
         const s = await this.source(tx, run, ds);
-        const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+        const [x] = await this.hashed(
+          tx,
+          isOnce(ds, run),
+          () => tx.$queryRaw<{ some: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN customers cu ON cu.id = ${at('s', this.customerColumn(run, ds)!)}
-                          WHERE ${andAll(parts)} AND NOT ${this.access.customer(run.open, 'cu')}) AS some`;
+                          WHERE ${andAll(parts)} AND NOT ${this.access.customer(run.open, 'cu')}) AS some`,
+        );
         if (x?.some) why.add('NOT_VISIBLE');
         continue;
       }

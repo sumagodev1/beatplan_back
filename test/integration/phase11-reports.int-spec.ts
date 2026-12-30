@@ -901,7 +901,13 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       ['07-01', '09-30'],
       ['10-01', '12-31'],
     ])
-      quarters.push(await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100 }));
+      // how many days have a record depends on the day the test runs: every page of the quarter
+      for (let page = 1, more = true; more; page++) {
+        const x = await run('RPT-05', { ...body(`2026-${from}`, `2026-${to}`), pageSize: 100, page });
+        if (page === 1) quarters.push(x);
+        else quarters.at(-1)!.rows.push(...x.rows);
+        more = page * 100 < x.pagination.total;
+      }
     expect(year.rows.length).toBeGreaterThan(5);
     expect(year.rows).toEqual(quarters.flatMap((x) => x.rows));
     expect(year.totals.count).toBe(year.rows.length);

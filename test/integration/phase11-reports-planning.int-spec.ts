@@ -22,7 +22,7 @@ type Run = {
   totals: Line;
   tiles: Value[];
   tilesIgnore?: string[];
-  chart: { points: { key: string; values: (string | null)[] }[] } | null;
+  chart: { points: { key: string; label: string; values: (string | null)[] }[] } | null;
   pagination: { total: number };
   hiddenPeople?: true;
   hiddenPeopleWhy?: string[];
@@ -78,7 +78,15 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     org = await figureOrg(h, 'RPP');
     const { tenantId, f } = org;
     const o = h.owner;
-    for (const n of ['Trail', 'Shut']) await org.node(n, 'Root');
+    const alone = {
+      Cut: ['Cut0', 'Cut1'],
+      Part: ['Part1'],
+      Ahead: ['Ahead1'],
+      Settled: ['Settled1'],
+      Moves: ['Mo1', 'Mo2'],
+    };
+    for (const n of ['Trail', 'Shut', ...Object.keys(alone)]) await org.node(n, 'Root');
+    for (const [at, people] of Object.entries(alone)) for (const n of people) await org.person(n, at);
     for (const n of ['Bea', 'Ben', 'Bo']) await org.person(n, 'Trail');
     await org.person('Shut1', 'Shut');
 
@@ -391,6 +399,193 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
     });
   });
 
+  describe('RPT-08 weeks: a file, a filter and days to come', () => {
+    /** Monday to Sunday and Sunday to Saturday: a closed week in the middle of days that are not */
+    const CUT = [
+      {
+        weekStart: 1,
+        week: ['2026-11-16', '2026-11-22'],
+        days: ['2026-11-13', '2026-11-18', '2026-11-21', '2026-11-24'],
+      },
+      {
+        weekStart: 7,
+        week: ['2026-11-15', '2026-11-21'],
+        days: ['2026-11-13', '2026-11-18', '2026-11-21', '2026-11-24'],
+      },
+    ] as const;
+    const x = { workingDay: 1, plannedVisits: 4, plannedToDate: 4, completedVisits: 2, completedPlannedVisits: 2 };
+    const more = { completedVisits: 3, completedPlannedVisits: 3 };
+    const NOT_THERE = {
+      missedVisits: 0,
+      pendingVisits: 0,
+      carryForwardCount: 0,
+      rescheduledVisits: 0,
+      reassignedVisits: 0,
+    };
+
+    const planFor = async (who: string, at: string, from: string, to: string, status: string) => {
+      const o = h.owner;
+      const { tenantId } = org;
+      const period = await o.planningPeriod.upsert({
+        where: { tenantId_kind_startDate: { tenantId, kind: 'WEEK', startDate: D(from) } },
+        create: { tenantId, kind: 'WEEK', startDate: D(from), endDate: D(to) },
+        update: {},
+      });
+      const { workflowVersion } = await o.plan.findFirstOrThrow({ where: { tenantId, ownerUserId: org.p.Bea! } });
+      await o.plan.create({
+        data: {
+          tenantId,
+          periodId: period.id,
+          kind: 'WEEK',
+          ownerUserId: org.p[who]!,
+          nodeId: org.n[at]!,
+          status,
+          workflowVersion,
+        },
+      });
+      return period.id;
+    };
+    const close = (id: string, to: 'CLOSED' | 'OPEN') =>
+      h.owner.planningPeriod.update({
+        where: { id },
+        data: { status: to, closedAt: to === 'CLOSED' ? new Date('2026-11-25T03:00:00Z') : null },
+      });
+
+    it('a file has the weeks of the organization, as the screen: none is cut, a closed one stays closed', async () => {
+      const { tenantId } = org;
+      const { status: open } = await h.owner.planningPeriod.findFirstOrThrow({
+        where: { tenantId, startDate: D(OWN.from) },
+      });
+      const admin = await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } });
+      try {
+        for (const [i, { weekStart, week, days }] of CUT.entries()) {
+          await h.owner.orgSettings.upsert({
+            where: { tenantId },
+            create: { tenantId, weekStart },
+            update: { weekStart },
+          });
+          const who = `Cut${i}`;
+          for (const d of days) await org.fact(who, 'Cut', d, { ...x, ...NOT_THERE, ...more });
+          await org.fact(who, 'Cut', '2026-11-18', { ...x, ...NOT_THERE }, 'CLOSED');
+          await org.fact(who, 'Cut', '2026-11-21', { ...x, ...NOT_THERE }, 'CLOSED');
+          const period = await planFor(who, 'Cut', week[0], week[1], live);
+          await close(period, 'CLOSED');
+          for (const columns of [
+            ['day', 'until', 'planned', 'done'],
+            ['day', 'until', 'planned', 'done', 'adherence'],
+          ]) {
+            // from a Friday to a Wednesday, five weeks later
+            const body = {
+              columns,
+              filters: { userId: org.p[who]!, period: { from: '2026-11-13', to: '2026-12-16' } },
+            };
+            const screen = await run('RPT-08', body);
+            const [from, to] = week.map((d) => d.slice(5));
+            // the closed week with its two closed days: 4 done, not the 6 of today
+            expect(table(screen, ['day', 'until', 'done'])).toContainEqual(`${from} | ${to} | 4`);
+            const out = await reportFile(h, { tenantId, userId: admin.id }, 'RPT-08', body as object, 5);
+            expect(out.rows).toEqual(screen.rows);
+            expect([out.totals.count, out.totals.cells]).toEqual([screen.pagination.total, screen.totals.cells]);
+            expect(shown(screen.totals, 'done')).toBe('12');
+            expect(out.parts.slice(1).every((p) => (new Date(p.from).getUTCDay() || 7) === weekStart)).toBe(true);
+          }
+          await close(period, open as 'OPEN');
+          await h.owner.plan.deleteMany({ where: { periodId: period } });
+          await h.owner.planningPeriod.delete({ where: { id: period } });
+        }
+      } finally {
+        await h.owner.orgSettings.update({ where: { tenantId }, data: { weekStart: 1 } });
+      }
+    });
+
+    it('the total of the percentage is of the listed weeks, also with a filter by the state of the plan', async () => {
+      const fact = (day: string, set: object, edition?: 'CLOSED') =>
+        org.fact('Part1', 'Part', day, { ...x, ...NOT_THERE, ...set }, edition);
+      // a closed week (half done then, three quarters today), a week in force with half, a draft with everything done
+      const closed = await planFor('Part1', 'Part', '2026-11-02', '2026-11-08', live);
+      await fact('2026-11-04', {}, 'CLOSED');
+      await fact('2026-11-04', more);
+      await planFor('Part1', 'Part', '2026-11-09', '2026-11-15', live);
+      await fact('2026-11-10', {});
+      await planFor('Part1', 'Part', '2026-11-30', '2026-12-06', draft);
+      await fact('2026-12-01', { completedVisits: 4, completedPlannedVisits: 4 });
+      const before = await h.owner.planningPeriod.findUniqueOrThrow({ where: { id: closed } });
+      await close(closed, 'CLOSED');
+      try {
+        const ask = async (filters: object, period: object = { from: '2026-11-02', to: '2026-12-06' }) => {
+          const columns = ['day', 'planned', 'done', 'adherence'];
+          const r = await run('RPT-08', { columns, filters: { userId: org.p.Part1, period, ...filters } });
+          return [...table(r), total(r, ['planned', 'done', 'adherence'])];
+        };
+        const all = ['11-02 | 4 | 2 | 50.00', '11-09 | 4 | 2 | 50.00', '11-30 | 4 | 4 | 100.00', '12 | 9 | 75.00'];
+        expect(await ask({})).toEqual(all);
+        expect(await ask({ state: [live, draft] })).toEqual(all);
+        // of today: 3 of 4 and 2 of 4
+        expect(await ask({ state: [live] })).toEqual([...all.slice(0, 2), '8 | 5 | 62.50']);
+        expect(await ask({ state: [draft] })).toEqual([all[2], '4 | 4 | 100.00']);
+        // every day of a planned week is a row (§4.2b), those without anything count nothing
+        const days = await ask({ state: [live], by: ['DAY'] });
+        expect(days).toHaveLength(15);
+        expect(days.filter((d) => !d.endsWith('| 0 | 0 | (NO_BASE)'))).toEqual([
+          '11-04 | 4 | 3 | 75.00',
+          '11-10 | 4 | 2 | 50.00',
+          '8 | 5 | 62.50',
+        ]);
+        const week = { from: '2026-11-02', to: '2026-11-08' };
+        for (const filters of [{}, { state: [live] }])
+          expect(await ask(filters, week)).toEqual([all[0], '4 | 2 | 50.00']);
+      } finally {
+        await close(closed, before.status as 'OPEN');
+      }
+    });
+
+    it('a day to come counts only with what is planned on it, as in the tiles', async () => {
+      const set = { ...x, ...NOT_THERE, completedVisits: 0, completedPlannedVisits: 0 };
+      await org.fact('Ahead1', 'Ahead', FIX.today, {
+        ...set,
+        plannedVisits: 3,
+        plannedToDate: 0,
+        carryForwardCount: 1,
+      });
+      await org.fact('Ahead1', 'Ahead', '2027-01-13', {
+        ...set,
+        plannedVisits: 2,
+        plannedToDate: 0,
+        carryForwardCount: 1,
+        rescheduledVisits: 1,
+        reassignedVisits: 1,
+      });
+      const columns = ['planned', 'carried', 'rescheduled', 'reassigned'];
+      const filters = { userId: org.p.Ahead1, period: { from: '2027-01-11', to: '2027-01-17' } };
+      const r = await run('RPT-08', { columns, filters });
+      expect([...table(r), total(r, columns)]).toEqual(['5 | 1 | 0 | 0', '5 | 1 | 0 | 0']);
+      expect(tiles(r, 'planned_visits', 'carry_forward_count')).toEqual(['5.00', '1.00']);
+      const days = await run('RPT-08', { columns: ['day', ...columns], filters: { ...filters, by: ['DAY'] } });
+      expect(table(days)).toEqual(['01-11 | 3 | 1 | 0 | 0', '01-13 | 2 | 0 | 0 | 0']);
+    });
+
+    it('pending work that the closure itself carried on is no change after it (§2.7)', async () => {
+      const day = '2026-11-25';
+      await org.fact(
+        'Settled1',
+        'Settled',
+        day,
+        { ...x, ...NOT_THERE, pendingVisits: 2, carryForwardCount: 2 },
+        'CLOSED',
+      );
+      await org.fact('Settled1', 'Settled', day, { ...x, ...NOT_THERE, carryForwardCount: 2 });
+      // the week that the test above closed
+      const ask = (columns: string[]) =>
+        run('RPT-08', {
+          columns,
+          filters: { userId: org.p.Settled1, period: { from: '2026-11-23', to: '2026-11-29' } },
+        });
+      const r = await ask(['planned', 'pending', 'carried']);
+      expect([...table(r), total(r, ['pending'])]).toEqual(['4 | 2 | 2', '2']);
+      expect([r.rows[0]!.changedSinceClosure, r.totals.changedSinceClosure]).toEqual([undefined, undefined]);
+    });
+  });
+
   // ───────────────────────────── RPT-09 ─────────────────────────────
 
   describe('RPT-09 Planned vs Actual Visits', () => {
@@ -437,6 +632,116 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
       expect(await names({ item_state: ['MISSED'] })).toEqual(['Two', 'Three']);
     });
 
+    it('start and end of the planned time come from the same item: the daily copy when it has a start', async () => {
+      const o = h.owner;
+      const { tenantId } = org;
+      const one = await o.planItem.findFirstOrThrow({ where: { tenantId, customerId: ids.One!, date: D(MON) } });
+      const period = await o.planningPeriod.create({
+        data: { tenantId, kind: 'DAY', startDate: D(MON), endDate: D(MON) },
+      });
+      const week = await o.plan.findUniqueOrThrow({ where: { id: one.planId } });
+      const day = await o.plan.create({
+        data: {
+          tenantId,
+          periodId: period.id,
+          kind: 'DAY',
+          ownerUserId: week.ownerUserId,
+          nodeId: week.nodeId,
+          status: live,
+          workflowVersion: week.workflowVersion,
+        },
+      });
+      const { id: _id, planId: _plan, visitId: _visit, ...same } = one;
+      const copy = await o.planItem.create({
+        data: { ...same, planId: day.id, sourceItemId: one.id, timeFrom: '12:00', timeTo: null } as never,
+      });
+      const times = async () => {
+        const r = await run('RPT-09', { columns: ['planned_time'], ...own({ customerId: ids.One }) });
+        return table(r);
+      };
+      expect(await times()).toEqual(['12:00']);
+      await o.planItem.update({ where: { id: copy.id }, data: { timeFrom: null, timeTo: '09:00' } });
+      expect(await times()).toEqual(['10:00–11:00']);
+      await o.planItem.delete({ where: { id: copy.id } });
+      await o.plan.delete({ where: { id: day.id } });
+    });
+
+    it('work moved several times shows where it is now in every step, whether it is done or waits (P11-C92)', async () => {
+      const o = h.owner;
+      const { tenantId } = org;
+      const [from, to] = ['2026-12-07', '2026-12-13'];
+      const period = await o.planningPeriod.upsert({
+        where: { tenantId_kind_startDate: { tenantId, kind: 'WEEK', startDate: D(from) } },
+        create: { tenantId, kind: 'WEEK', startDate: D(from), endDate: D(to) },
+        update: {},
+      });
+      const { workflowVersion } = await o.plan.findFirstOrThrow({ where: { tenantId, ownerUserId: org.p.Bea! } });
+      const planOf: Record<string, string> = {};
+      for (const n of ['Mo1', 'Mo2'])
+        planOf[n] = (
+          await o.plan.create({
+            data: {
+              tenantId,
+              periodId: period.id,
+              kind: 'WEEK',
+              ownerUserId: org.p[n]!,
+              nodeId: org.n.Moves!,
+              status: live,
+              workflowVersion,
+            },
+          })
+        ).id;
+      const item = async (who: string, cust: string, day: string, st: string, at: string, originItemId?: string) =>
+        (
+          await o.planItem.create({
+            data: {
+              tenantId,
+              planId: planOf[who]!,
+              userId: org.p[who]!,
+              customerId: ids[cust]!,
+              date: D(`2026-12-${day}`),
+              state: st,
+              createdAt: ist('2026-12-04', at),
+              ...(originItemId ? { originItemId } : {}),
+            },
+          })
+        ).id;
+      // One: Monday, then Wednesday, then the other person on Friday, done there
+      const a = await item('Mo1', 'One', '07', 'RESCHEDULED', '09:00');
+      await item('Mo1', 'One', '09', 'REASSIGNED', '10:00', a);
+      await item('Mo2', 'One', '11', 'EXECUTED', '11:00', a);
+      // Two: Monday, then Wednesday, missed there and carried into a week that has no plan yet
+      const b = await item('Mo1', 'Two', '07', 'RESCHEDULED', '09:00');
+      const missed = await item('Mo1', 'Two', '09', 'CARRIED_FORWARD', '10:00', b);
+      const waits = await o.carryForwardRecord.create({
+        data: {
+          tenantId,
+          originItemId: b,
+          fromItemId: missed,
+          customerId: ids.Two!,
+          originalUserId: org.p.Mo1!,
+          originalDate: D('2026-12-09'),
+          newUserId: org.p.Mo2!,
+          newDate: D('2026-12-15'),
+          chainCount: 1,
+          decision: 'CARRY_FORWARD',
+          createdAt: ist('2026-12-10', '09:00'),
+        },
+      });
+      const moves = async (cust: string) => {
+        const columns = ['day', 'person', 'moved_to', 'moved_person'];
+        const filters = { period: { from, to }, nodeId: org.n.Moves, customerId: ids[cust] };
+        return table(await run('RPT-09', { columns, filters }));
+      };
+      expect(await moves('One')).toEqual([
+        '12-07 | Mo1@Moves | 12-11 | Mo2',
+        '12-09 | Mo1@Moves | 12-11 | Mo2',
+        '12-11 | Mo2@Moves | - | -',
+      ]);
+      expect(await moves('Two')).toEqual(['12-07 | Mo1@Moves | 12-15 | Mo2', '12-09 | Mo1@Moves | 12-15 | Mo2']);
+      await o.carryForwardRecord.delete({ where: { id: waits.id } });
+    });
+
     it('work that waits for a plan shows where it goes', async () => {
       const columns = ['customer', 'moved_to', 'moved_person'];
       const r = await run('RPT-09', { columns, ...own({ item_state: ['CARRIED_FORWARD'] }) });
@@ -459,7 +764,7 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
           'c3 | 7.00 | 01-03 | true | 0 | false | 01-03 | 7.00 | 01-10',
           'c4 | 7.00 | - | true | 1 | true | 01-07 | 3.00 | 01-14',
           'c5 | 14.00 | 12-24 | true | 1 | true | 01-07 | 3.00 | 01-21',
-          'c6 | 14.00 | 12-28 | false | 1 | true | 01-06 | 4.00 | 01-20',
+          'c6 | 14.00 | 12-28 | false | 1 | false | 01-06 | 4.00 | 01-20',
           'c7 | 14.00 | 12-21 | true | 0 | false | 12-21 | 20.00 | 01-04',
           'c8 | 30.00 | 12-09 | true | 1 | true | 01-09 | 1.00 | 02-08',
           'c9 | 30.00 | 12-20 | false | 0 | false | 12-20 | 21.00 | 01-19',
@@ -531,6 +836,8 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
         '01-07 | Person A@North | c3 | OPEN | - | - | 0.00',
       ]);
       expect(tiles(r, 'missed_visits')).toEqual(['5.00']);
+      // the chart shows all of them, also those without a reason
+      expect(r.chart!.points.map((p) => [p.key, p.label, p.values[0]])).toEqual([['-', 'No reason', '5']]);
     });
 
     it('RPT-11 reason and decision; what a hand-over wrote is shown as handed over and nothing more', async () => {
@@ -559,6 +866,7 @@ describeDb('Phase 11 B6b — reports on plans, visits and customers', () => {
         '01-07 | Person C@North | e2 | CARRY_FORWARD | 01-12 | Person C | 1.00 | PLANNED',
       ]);
       expect(r.tiles).toEqual([]);
+      expect(r.chart!.points.map((p) => [p.key, p.values[0]])).toEqual([['-', '2']]);
       const mine = await run('RPT-22', {
         columns: ['decided_on', 'reason', 'decision', 'times', 'remark', 'decided_by', 'result'],
         ...own(),

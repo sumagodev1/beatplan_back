@@ -49,7 +49,7 @@ const coverage = (periods: PeriodFactsService): ReportDataset => ({
              c.customer_class AS class, (SELECT n.name FROM hierarchy_nodes n WHERE n.id = x.territory_node_id) AS territory,
              (SELECT u.full_name FROM users u WHERE u.id = x.user_id) AS assigned, x.every AS interval, x.last_before,
              CASE WHEN x.every IS NOT NULL THEN x.due END AS due, x.visits::int AS visits,
-             CASE WHEN x.every IS NOT NULL THEN x.visited END AS covered,
+             CASE WHEN x.every IS NOT NULL THEN x.due AND x.visited END AS covered,
              CASE WHEN x.due THEN CASE WHEN x.visited THEN 100 ELSE 0 END END AS coverage,
              x.last_visit, x.day - x.last_visit AS days_since, x.last_visit + x.every AS next_due, c.phone,
              x.due::int AS "__due", (x.due AND x.visited)::int AS "__covered"

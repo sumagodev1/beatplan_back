@@ -2,14 +2,15 @@
  * The standard reports of the platform (PHASE11_CONTRACT §4): the single source of `report_definitions`. The migration
  * is made from it by scripts/gen-phase11-reports-sql.ts. Nothing here is read at run time.
  */
-import type {
-  CodedLabels,
-  ChartDef,
-  ColumnDef,
-  FilterDef,
-  Labels,
-  Preset,
-  ReportDef,
+import {
+  type ChartDef,
+  type CodedLabels,
+  type ColumnDef,
+  type FilterDef,
+  type Labels,
+  NO_CODE,
+  type Preset,
+  type ReportDef,
 } from '../src/insights/reports/report-types.js';
 
 /** In the order written here */
@@ -194,9 +195,14 @@ const COUNTED = col('counted', 'BOOLEAN', L('Counted', 'गिना गया',
   help: L('Counts in the KPI', 'KPI में गिना जाता है', 'KPI मध्ये मोजले जाते'),
 });
 const MISSED_REASON = { list: 'missed_reason', values: HANDED_OVER };
+/** The text of rows without a reason, for their point in the chart */
+const SHOWN_REASON = {
+  ...MISSED_REASON,
+  values: [...HANDED_OVER, ...coded({ [NO_CODE]: L('No reason', 'कोई कारण नहीं', 'कारण नाही') })],
+};
 const OUTCOME = {
   list: 'visit_outcome',
-  values: coded({ '-': L('No outcome', 'कोई परिणाम नहीं', 'निष्कर्ष नाही') }),
+  values: coded({ [NO_CODE]: L('No outcome', 'कोई परिणाम नहीं', 'निष्कर्ष नाही') }),
 };
 const CLASS = { list: 'customer_class' };
 const pick = (key: string, labels: Labels, of: Partial<FilterDef>): FilterDef => ({
@@ -615,7 +621,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       PERSON,
       CUSTOMER,
       BEAT,
-      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), SHOWN_REASON),
       col('remark', 'TEXT', L('Remark', 'टिप्पणी', 'शेरा')),
       col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: MISSED_DECISIONS }),
       col('new_date', 'DATE', L('New date', 'नई तारीख', 'नवीन तारीख')),
@@ -725,7 +731,7 @@ export const STANDARD_REPORTS: readonly SeedReport[] = [
       col('from_date', 'DATE', L('From date', 'पुरानी तारीख', 'मूळ तारीख')),
       { ...PERSON, labels: L('From person', 'पहले का व्यक्ति', 'मूळ व्यक्ती'), term: undefined },
       CUSTOMER,
-      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), MISSED_REASON),
+      col('reason', 'LABEL', L('Reason', 'कारण', 'कारण'), SHOWN_REASON),
       col('decision', 'LABEL', L('Decision', 'निर्णय', 'निर्णय'), { values: coded(MOVES) }),
       col('to_date', 'DATE', L('To date', 'नई तारीख', 'नवीन तारीख')),
       col('to_person', 'TEXT', L('To person', 'नया व्यक्ति', 'नवीन व्यक्ती')),
