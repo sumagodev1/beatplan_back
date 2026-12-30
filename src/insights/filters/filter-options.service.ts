@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
+import { customerActiveSql } from '../../beats/beat-records.js';
+import { RequestContext } from '../../common/context/request-context.js';
 import { type IsoDay, todayIn } from '../../common/dates.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { invalid } from '../../common/errors/app-error.js';
@@ -11,7 +13,7 @@ import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
-import { FIGURE_SURFACES } from './figure-surfaces.js';
+import { FIGURE_SURFACES, type SurfaceContext } from './figure-surfaces.js';
 
 type Query = z.output<typeof FilterOptionsQuery>;
 type Answer = z.output<typeof FilterOptions>;
@@ -38,27 +40,33 @@ export class FilterOptionsService {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
       const today = todayIn(t.timezone);
-      const sets = await surface.sets(
-        {
-          tx,
-          today,
-          viewer: { permissions: authz.permissions, modules },
-          surfaces: this.access.surfaces(authz.permissions),
-          definitions: this.definitions,
-        },
-        q.key,
-      );
-      const visible = this.different(sets.map((keys) => this.access.scope.visible(auth, keys, 'all')));
-      if (q.includeInactive && !visible.every((v) => seesAll(v)))
+      const context: SurfaceContext = {
+        tx,
+        today,
+        viewer: { permissions: authz.permissions, modules },
+        surfaces: this.access.surfaces(authz.permissions),
+        definitions: this.definitions,
+        grantOf: (key) => this.access.scope.grantOf(key),
+        authz,
+        channel: RequestContext.get()?.channel === 'MOBILE' ? 'MOBILE' : 'WEB',
+        kind: q.kind,
+      };
+      const opened = (await surface.sets(context, q.key)).map((s) => ('direct' in s ? s : { keys: s, direct: false }));
+      const scopes = (direct: boolean) =>
+        this.different(
+          opened.filter((s) => s.direct === direct).map(({ keys }) => this.access.scope.visible(auth, keys, 'all')),
+        );
+      const [figures, cards] = [scopes(false), scopes(true)];
+      if (q.includeInactive && ![...figures, ...cards].every((v) => seesAll(v)))
         throw invalid('People who left are only offered with the whole organization in scope', [
           { path: 'includeInactive', code: 'NOT_ALLOWED' },
         ]);
       const none = { available: false, items: [], page: q.page, hasMore: false };
-      if (!surface.kinds.includes(q.kind)) return none;
+      if (!(await surface.kinds(context, q.key)).includes(q.kind)) return none;
       const tree = TREE_OF[q.kind];
-      const able: Visible[] = [];
-      for (const v of visible)
-        if ((!tree || this.opensTree(v, tree)) && (await this.access.takesFilters(tx, auth, v, today))) able.push(v);
+      const opens = (v: Visible) => !tree || this.opensTree(v, tree);
+      const able = cards.filter(opens);
+      for (const v of figures) if (opens(v) && (await this.access.takesFilters(tx, auth, v, today))) able.push(v);
       if (!able.length) return none;
       const rows = await this.rows(tx, q, able, today);
       // the ids of a choice are answered completely: at most 50, never a page
@@ -141,7 +149,13 @@ export class FilterOptionsService {
            ${ids || q.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}
            AND ${wanted(Prisma.sql`u.id`, [Prisma.sql`u.full_name`, Prisma.sql`u.employee_code`])}
          ORDER BY u.full_name, u.id ${page}`;
-    // CUSTOMER comes with the first screen that filters by it (B6a); no surface offers it yet
-    throw new Error(`no options for ${q.kind}`);
+    return tx.$queryRaw<Option[]>`
+      SELECT c.id::text AS id, c.code, c.name, NOT ${customerActiveSql(Prisma.sql`c`)} AS inactive,
+             (SELECT n.name FROM hierarchy_nodes n WHERE n.id = c.territory_node_id AND ${nodeOpen(TERRITORY_TREE, 'n')}) AS path
+        FROM customers c
+       WHERE c.deleted_at IS NULL AND ${any((v) => this.access.scope.customerSql(v, 'c'))}
+         ${ids || q.includeInactive ? Prisma.empty : Prisma.sql`AND ${customerActiveSql(Prisma.sql`c`)}`}
+         AND ${wanted(Prisma.sql`c.id`, [Prisma.sql`c.name`, Prisma.sql`c.code`])}
+       ORDER BY c.name, c.id ${page}`;
   }
 }

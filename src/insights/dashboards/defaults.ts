@@ -1,6 +1,5 @@
 import type { WIDGET_SIZES, WidgetKey } from '../../contracts/dashboards.js';
 import type { PrismaClient } from '../../generated/prisma/client.js';
-import type { Prisma } from '../../generated/prisma/client.js';
 import { configOf } from '../widgets/catalogue.js';
 
 type L3 = { en: string; hi: string; mr: string };

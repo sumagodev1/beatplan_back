@@ -34,7 +34,7 @@ const seedCards = (t: TemplateSeed): Saved[] =>
     ...x,
     widget: widgetKey,
     config: x.config,
-    size: x.size as WidgetRow['size'],
+    size: x.size,
   }));
 const saved = ({ id: _, sortOrder: _s, ...w }: WidgetRow): Saved => w;
 /** Without the languages that were left empty. */
