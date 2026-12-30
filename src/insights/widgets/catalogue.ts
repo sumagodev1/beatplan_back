@@ -32,6 +32,13 @@ export const ALERT_ACCESS: Record<AlertKey, { requires: string; module: string; 
   VISITS_MISSED: { requires: PERM.exceptionView, module: 'beat_planning', days: true },
   VISITS_FLAGGED: { requires: PERM.visitView, module: 'visits', days: true },
 };
+/** The module of each key in an `anyOf`; null = the key belongs to none. */
+export const KEY_MODULE: Record<string, string | null> = {
+  [PERM.employeeView]: null,
+  [PERM.attendanceView]: 'attendance',
+  [PERM.gpsLiveView]: 'gps_tracking',
+  [PERM.visitView]: 'visits',
+};
 export type OrgCountKey = (typeof ORG_COUNT_KEYS)[number];
 export const COUNT_ACCESS: Record<OrgCountKey, { requires: string; module: string | null }> = {
   EMPLOYEES_ACTIVE: { requires: PERM.employeeView, module: null },
@@ -164,7 +171,7 @@ export type WidgetEntry = {
   labels: L3;
   /** View keys that are always needed; an organization can add keys, never take one away */
   requires: readonly string[];
-  /** One of them is enough (`team_live`) */
+  /** One of them is enough (`team_live`), when its module is on (`KEY_MODULE`) */
   anyOf?: readonly string[];
   module: string | null;
   filters: readonly DashboardFilter[];
@@ -359,7 +366,8 @@ export const WIDGET_CATALOGUE: Record<WidgetKey, WidgetEntry> = {
     labels: L('Live map', 'लाइव मैप', 'लाइव्ह नकाशा'),
     requires: [PERM.gpsLiveView],
     module: 'gps_tracking',
-    filters: ALL,
+    // no customer: the answer would say who visits this customer today, which needs the key of visits
+    filters: PEOPLE,
     fields: [],
   },
   my_beat_today: {

@@ -60,6 +60,12 @@ const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
 const SETTLED_BY_CLOSURE = 'pending_visits';
 
+/**
+ * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
+ * KPIs that are not definitions of the organization (the layers' measures) known as well.
+ */
+export type FigureOptions = { surfaces?: readonly string[]; kpis?: readonly LoadedKpi[] };
+
 export type FigureContext = FigureClock & {
   auth: AuthContext;
   now: Date;
@@ -149,8 +155,9 @@ export class FiguresService {
     modules: ReadonlySet<string>,
     make: (tx: Tx, c: FigureContext) => Promise<FigurePlan>,
     work: (tx: Tx, p: FigurePlan) => Promise<T>,
+    opts: FigureOptions = {},
   ): Promise<T> {
-    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now));
+    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now, opts));
     const plan = await this.prisma.withTenant(auth.tenantId, (tx) => open(tx, new Date()));
     await this.refresh(plan);
     const now = new Date(); // before the state is taken: `asOf` never claims more than it holds
@@ -171,6 +178,7 @@ export class FiguresService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     now: Date,
+    opts: FigureOptions = {},
   ): Promise<FigureContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
     const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
@@ -188,10 +196,11 @@ export class FiguresService {
       weekStart: s.weekStart,
       currency: s.currency,
       language: u?.language ?? s.defaultLanguage,
-      kpis,
+      kpis: [...kpis, ...(opts.kpis ?? [])],
+      // `since` of the organization's own definitions (the layers' measures are facts that are always there)
       since: await this.engine.since(tx, clock, kpis),
       viewer: { permissions: authz.permissions, modules },
-      surfaces: this.access.surfaces(authz.permissions),
+      surfaces: opts.surfaces ? [...opts.surfaces] : this.access.surfaces(authz.permissions),
     };
   }
 
@@ -597,7 +606,7 @@ export class FiguresService {
     ];
     return [
       ...both('main', item.main),
-      ...(item.previous ? both('previous', item.previous.spot) : []),
+      ...(item.previous ? both('previous', item.previous.spot).map((a) => ({ ...a, compared: true as const })) : []),
       ...item.trend.flatMap((s, i) => both(`t${i}`, s)),
     ];
   }
@@ -699,7 +708,7 @@ export class FiguresService {
           unit,
           direction: item.version.direction,
           value: cell.value,
-          ...(cell.value === null ? { reason: cell.reason ?? 'NO_BASE' } : {}),
+          ...(cell.value === null ? { reason: reasonOf(cell) } : {}),
           ...(cell.missing ? { missingComponents: cell.missing.map((x) => this.named(p, x)) } : {}),
           ...(cell.numerator !== undefined ? { numerator: cell.numerator } : {}),
           ...(cell.denominator !== undefined ? { denominator: cell.denominator } : {}),
@@ -730,7 +739,7 @@ export class FiguresService {
               from: s.days.from,
               to: s.days.to,
               value: t.value,
-              ...(t.value === null ? { reason: t.reason ?? 'NO_BASE' } : {}),
+              ...(t.value === null ? { reason: reasonOf(t) } : {}),
             };
           });
         if (shown.some((x) => x.people?.left)) v.hiddenPeople = true;
@@ -956,3 +965,6 @@ function sorted(f: KpiFormula | null): unknown {
   const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
   return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
 }
+
+/** Why a figure or a point of a trend has no value. WEB_ONLY is a reason of comparisons alone: these two always count. */
+const reasonOf = ({ reason }: Cell) => (reason === undefined || reason === 'WEB_ONLY' ? 'NO_BASE' : reason);

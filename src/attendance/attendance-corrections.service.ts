@@ -124,6 +124,18 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     });
   }
 
+  /**
+   * A day the catch-up closed late (§2.6, B3e): the person could not correct it while it had no row, so the window counts
+   * from the day the row was written.
+   */
+  private async caughtUpSince(tx: Tx, userId: string, date: IsoDay, oldest: IsoDay, tz: string): Promise<boolean> {
+    const [e] = await tx.$queryRaw<{ at: Date }[]>`
+      SELECT at FROM attendance_events
+       WHERE user_id = ${userId}::uuid AND date = ${date}::date AND kind = 'DAY_CLOSED' AND data ->> 'catchUp' = 'true'
+       ORDER BY at DESC LIMIT 1`;
+    return !!e && todayIn(tz, e.at) >= oldest;
+  }
+
   async createIn(
     tx: Tx,
     actor: Actor,
@@ -137,7 +149,8 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     const policy = await this.ctx.policyOf(tx, actor.tenantId, subjectId);
     const today = todayIn(tz, now);
     if (input.date > today) throw invalid('This day has not come yet', [{ path: 'date', code: 'FUTURE_DAY' }]);
-    if (input.date < addDays(today, -policy.correctionWindowDays))
+    const oldest = addDays(today, -policy.correctionWindowDays);
+    if (input.date < oldest && !(await this.caughtUpSince(tx, subjectId, input.date, oldest, tz)))
       throw invalid('This day is too old to correct', [
         { path: 'date', code: 'OUTSIDE_WINDOW', params: { days: policy.correctionWindowDays } },
       ]);
