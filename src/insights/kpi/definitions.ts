@@ -110,3 +110,7 @@ export function dynMeasuresOf(kpis: readonly LoadedKpi[]): string[] {
 
 export const derivedOn = (k: LoadedKpi, kpis: readonly LoadedKpi[], day: IsoDay) =>
   derive(versionOn(k.versions, day)?.formula ?? null, formulasOn(kpis, day));
+
+/** A text of organization data in a language: that language, else English, else the code. */
+export const textIn = (labels: Record<string, string>, language: string, code: string): string =>
+  labels[language] || labels.en || code;

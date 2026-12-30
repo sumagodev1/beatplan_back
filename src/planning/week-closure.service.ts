@@ -6,6 +6,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
+import { retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
@@ -19,9 +20,10 @@ import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
 import { intPolicy, type PlanCtx, PlanStore } from './plan-store.js';
 import { PLAN_ORIGIN_OWN } from './plans.service.js';
-import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
+import { PlanningMaintenanceJob, STEP_ORDER, STEP_RETRIES } from './planning-job.js';
 import { masterValues } from './planning-masters.js';
-import { targetInForceSql } from './target-workflow.js';
+import { targetValuesSql } from './target-workflow.js';
+import { visitFormValueSql } from './visit-form-value.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -159,6 +161,10 @@ export class WeekClosureService implements OnModuleInit {
   }
 
   async close(auth: AuthContext, input: In<typeof WeekCloseRequest>) {
+    return retryOnSerializationFailure(() => this.closeOnce(auth, input), STEP_RETRIES);
+  }
+
+  private async closeOnce(auth: AuthContext, input: In<typeof WeekCloseRequest>) {
     return this.prisma.withTenant(
       auth.tenantId,
       async (tx) => {
@@ -410,19 +416,11 @@ export class WeekClosureService implements OnModuleInit {
                count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM plan_items pi WHERE pi.visit_id = v.id AND pi.deleted_at IS NULL)) AS unplanned,
                count(*) FILTER (WHERE v.outcome = ANY(${productive}::text[])) AS productive,
                count(DISTINCT v.customer_id) AS customers_visited,
-               COALESCE(sum(sv.v), 0) AS sales, COALESCE(sum(cv.v), 0) AS collection
+               COALESCE(sum(x.sales), 0) AS sales, COALESCE(sum(x.collection), 0) AS collection
           FROM visits v
-          -- one value per visit (review H3): the latest submission carrying the field, whatever the number of forms
-          LEFT JOIN LATERAL (
-            SELECT (fs.data ->> ${salesField})::numeric AS v FROM form_submissions fs
-             WHERE fs.record_id = v.id AND fs.entity_key = 'visit'
-               AND (fs.data ->> ${salesField}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
-             ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1) sv ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT (fs.data ->> ${collField})::numeric AS v FROM form_submissions fs
-             WHERE fs.record_id = v.id AND fs.entity_key = 'visit'
-               AND (fs.data ->> ${collField}) ~ '^-?[0-9]+(\\.[0-9]+)?$'
-             ORDER BY fs.created_at DESC, fs.id DESC LIMIT 1) cv ON TRUE
+          -- one value per visit (review H3), by the rule of the facts (Phase 11 §2.4)
+          CROSS JOIN LATERAL (SELECT ${visitFormValueSql(Prisma.sql`v.id`, salesField)} AS sales,
+                                     ${visitFormValueSql(Prisma.sql`v.id`, collField)} AS collection) x
          WHERE v.deleted_at IS NULL AND v.planned_date BETWEEN ${from}::date AND ${to}::date
            AND v.tenant_id = ${tenantId}::uuid
            AND v.user_id IN (SELECT owner_user_id FROM live)
@@ -438,12 +436,9 @@ export class WeekClosureService implements OnModuleInit {
          WHERE c.deleted_at IS NULL AND c.status IN (SELECT code FROM active)
          GROUP BY c.assigned_user_id),
       tgt AS (
-        SELECT a.user_id, sum(a.value) AS target
-          FROM target_allocations a JOIN targets t ON t.id = a.target_id AND t.deleted_at IS NULL
-         WHERE t.period_id = ${period.id}::uuid AND ${targetInForceSql(Prisma.sql`t`)}
-           AND a.deleted_at IS NULL AND a.user_id IS NOT NULL
-           AND t.type_code = ANY(${visitType}::text[])
-         GROUP BY a.user_id),
+        SELECT id AS user_id, sum(v) AS target
+          FROM (${targetValuesSql('USER', null, Prisma.sql`t.period_id = ${period.id}::uuid AND t.type_code = ANY(${visitType}::text[])`)}) a
+         GROUP BY id),
       node AS (
         SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a JOIN emp ON emp.user_id = a.user_id
          WHERE a.tree_key = ${REPORTING_TREE} AND a.is_primary AND a.effective_to IS DISTINCT FROM a.effective_from - 1

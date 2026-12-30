@@ -1,6 +1,7 @@
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
 import { AppError } from '../common/errors/app-error.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../prisma/prisma.service.js';
 
 /** Target statuses are the `target` workflow (data, review M9 / contract §0); "in force" = an IN_PROGRESS state. */
@@ -13,6 +14,38 @@ export function targetInForceSql(alias: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`EXISTS (SELECT 1 FROM workflow_definitions twd, jsonb_array_elements(twd.definition -> 'states') tst
      WHERE twd.key = ${TARGET_WORKFLOW_KEY} AND twd.version = ${alias}.workflow_version
        AND tst ->> 'code' = ${alias}.status AND tst ->> 'category' = 'IN_PROGRESS')`;
+}
+
+/**
+ * Target of each owner in one period (PHASE11_CONTRACT §2.8a, P11-C61): columns type_code, id, v; one row per type. A node
+ * has its own target, without one its shares; a person their shares. Shares are added; of a type with the aggregation AVG
+ * the share of the nearest target counts (the lowest node, then the one published last, then by id). `which` filters the
+ * targets (alias `t`), always to those in force; `ids` null = every owner.
+ */
+export function targetValuesSql(kind: 'NODE' | 'USER', ids: readonly string[] | null, which: Prisma.Sql): Prisma.Sql {
+  const owner = kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`;
+  const asked = (id: Prisma.Sql) => (ids ? Prisma.sql`${id} = ANY(${ids}::uuid[])` : Prisma.sql`${id} IS NOT NULL`);
+  const live = Prisma.sql`t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)} AND ${which}`;
+  const shares = Prisma.sql`
+    SELECT DISTINCT ON (type_code, id) type_code, id,
+           CASE WHEN type_code IN (
+                  SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
+                   WHERE ml.key = 'target_type' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
+                     AND mv.metadata ->> 'aggregation' = 'AVG')
+                THEN value ELSE sum(value) OVER (PARTITION BY type_code, id) END AS v
+      FROM (SELECT t.type_code, ${owner} AS id, x.value, t.published_at, t.id AS target_id,
+                   (SELECT max(hc.depth) FROM hierarchy_closure hc
+                     WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id = t.node_id) AS depth
+              FROM targets t JOIN target_allocations x ON x.target_id = t.id AND x.deleted_at IS NULL
+             WHERE ${live} AND ${asked(owner)}) s
+     ORDER BY type_code, id, depth DESC NULLS LAST, published_at DESC NULLS LAST, target_id`;
+  if (kind === 'USER') return shares;
+  // one live target per period, node and type (index targets_one_live)
+  return Prisma.sql`
+    SELECT type_code, id, COALESCE(own.v, share.v) AS v
+      FROM (SELECT t.type_code, t.node_id AS id, t.value AS v FROM targets t
+             WHERE ${live} AND ${asked(Prisma.sql`t.node_id`)}) own
+      FULL JOIN (${shares}) share USING (type_code, id)`;
 }
 
 /** The target workflow of a version (or the published one). */

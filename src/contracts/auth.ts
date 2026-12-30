@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UnsentWork } from './unsent.js';
 import { DeviceLimit, MeEmployeeProfile, ProfileCorrection } from './people.js';
 import { UserHierarchySummary } from './hierarchy.js';
 import { ScopesByPermission } from './admin.js';
@@ -215,6 +216,8 @@ export const DeviceHeartbeatRequest = z
     pushToken: z.string().max(512).optional(),
     batteryLevel: z.number().int().min(0).max(100).optional(),
     locationPermission: z.string().trim().max(32).optional(),
+    /** P11-C51 */
+    unsent: UnsentWork.optional().catch(undefined),
   })
   .meta({ id: 'DeviceHeartbeatRequest' });
 export type DeviceHeartbeatRequest = z.infer<typeof DeviceHeartbeatRequest>;

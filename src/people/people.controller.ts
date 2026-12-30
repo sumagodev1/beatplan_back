@@ -227,7 +227,10 @@ export class PeopleController {
 
   @Get('employees/:id/history')
   @RequirePermissions(PERM.employeeView)
-  @ApiOperation({ summary: 'Status changes, transfers and exits (newest first)' })
+  @ApiOperation({
+    summary:
+      'Status changes, transfers and exits (newest first); reason only with employee.record.edit or hierarchy.assignment.manage',
+  })
   @ApiEnvelope('EmployeeHistory')
   history(@Auth() auth: AuthContext, @Param('id') id: string) {
     return this.moves.history(auth, uuidParam(id));

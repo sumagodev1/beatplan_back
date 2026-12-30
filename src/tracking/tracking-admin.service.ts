@@ -142,12 +142,15 @@ export class TrackingAdminService implements OnModuleInit {
         if (this.partitionsDroppedOn !== day) {
           this.partitionsDroppedOn = day;
           try {
-            r.droppedPartitions = await inTx(async (tx) => {
+            const d = await inTx(async (tx) => {
               await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
-              const [d] = await tx.$queryRaw<{ n: number }[]>`
-                SELECT drop_location_partitions_before(${addDays(day, -400)}::date) AS n`;
-              return d?.n ?? 0;
+              const [x] = await tx.$queryRaw<{ dropped: number; busy: number }[]>`
+                SELECT dropped, busy FROM drop_location_partitions_before(${addDays(day, -400)}::date)`;
+              return x;
             });
+            r.droppedPartitions = d?.dropped ?? 0;
+            // B3d second look: a partition in use is left for the next night; in the summary so it is noticed
+            if (d?.busy) r.locationPartitionsBusy = d.busy;
           } catch {
             this.partitionsDroppedOn = null;
           }
@@ -175,6 +178,8 @@ export class TrackingAdminService implements OnModuleInit {
     subject: string | null,
     range: { from?: IsoDay; to?: IsoDay } = {},
     subjects = 1,
+    /** The people shown by an answer about several (§2.8b); only their number is ever answered */
+    people: readonly string[] = [],
   ) {
     const c = RequestContext.get();
     await tx.locationAccessAudit.create({
@@ -182,6 +187,7 @@ export class TrackingAdminService implements OnModuleInit {
         tenantId: auth.tenantId,
         actorUserId: auth.userId,
         subjectUserId: subject,
+        subjectUserIds: [...people],
         kind,
         rangeFrom: range.from ? dayToDate(range.from) : null,
         rangeTo: range.to ? dayToDate(range.to) : null,
@@ -783,9 +789,25 @@ export class TrackingAdminService implements OnModuleInit {
             await tx.$queryRaw<{ id: string }[]>`
                 SELECT u.id::text FROM users u WHERE ${this.scope.sql(v, Prisma.sql`u.id`)}`
           ).map((r) => r.id);
+      // the filter names one person: only one in my scope, or a row of a list would tell that this person is in it
+      if (q.subjectUserId) await this.assertSubject(tx, v, q.subjectUserId);
       const where: Prisma.LocationAccessAuditWhereInput = {
-        ...(inScope ? { AND: [{ OR: [{ actorUserId: { in: inScope } }, { subjectUserId: { in: inScope } }] }] } : {}),
-        ...(q.subjectUserId ? { subjectUserId: q.subjectUserId } : {}),
+        AND: [
+          ...(inScope
+            ? [
+                {
+                  OR: [
+                    { actorUserId: { in: inScope } },
+                    { subjectUserId: { in: inScope } },
+                    { subjectUserIds: { hasSome: inScope } },
+                  ],
+                },
+              ]
+            : []),
+          ...(q.subjectUserId
+            ? [{ OR: [{ subjectUserId: q.subjectUserId }, { subjectUserIds: { has: q.subjectUserId } }] }]
+            : []),
+        ],
         ...(q.actorUserId ? { actorUserId: q.actorUserId } : {}),
         ...(q.kind ? { kind: q.kind } : {}),
         ...(q.from || q.to
@@ -1004,13 +1026,16 @@ export class TrackingAdminService implements OnModuleInit {
   }
 
   /**
-   * Summaries of `day` for these employees, made again (one transaction; the nightly job, the facts job for late
-   * positions, retention before positions go). The raw positions are never deleted except by retention, so a day that
-   * before the raw cut of the organization's retention (gps.rawRetentionDays, today), or that now has FEWER of the raw
-   * positions its stored summary counted (received up to its computed_at, both on the database's clock), has lost
-   * positions to retention (also part of a day, or after the retention period was made longer): its stored summary
-   * stays, whatever asked for it (PHASE11 §2.6 "A day whose raw positions are deleted"; B3c comparison). A day without
-   * positions gets no summary row (not a row with 0 km). The queue rows of all these people and the day go either way.
+   * Summaries of `day` for these employees, made again in one transaction (the nightly job, the facts job for late
+   * positions, retention just before positions go). Raw positions are deleted only by retention, and a stored summary
+   * of a day that has lost positions is never written again, whatever asks for it (PHASE11 §2.6 "A day whose raw
+   * positions are deleted"; B3c comparison):
+   *  - a summary that retention marked (`raw_deleted_at`, set in the transaction of the deletion; B3d, P11-B74) is final;
+   *  - a day before the organization's raw cut (gps.rawRetentionDays, today) is left alone, except by retention itself;
+   *  - a summary from before that column is written again only while every position it counted (received up to its
+   *    computed_at, both on the database's clock) is still there; late positions do not make up for missing ones.
+   * A day without positions gets no summary row (not a row with 0 km). The queue rows of these people and the day go
+   * in every case.
    */
   async summarizeIn(
     tx: Tx,
@@ -1035,8 +1060,8 @@ export class TrackingAdminService implements OnModuleInit {
     const tracks = await this.tracksOf(tx, tenantId, tz, day, all);
     const stored = new Map(
       (
-        await tx.$queryRaw<{ user_id: string; samples: number; computed_at: Date }[]>`
-          SELECT user_id::text, samples, computed_at FROM location_daily_summaries
+        await tx.$queryRaw<{ user_id: string; samples: number; computed_at: Date; final: boolean }[]>`
+          SELECT user_id::text, samples, computed_at, raw_deleted_at IS NOT NULL AS final FROM location_daily_summaries
            WHERE date = ${day}::date AND user_id = ANY(${all}::uuid[])`
       ).map((r) => [r.user_id, r]),
     );
@@ -1044,6 +1069,8 @@ export class TrackingAdminService implements OnModuleInit {
       const { raw } = tracks.get(u)!;
       const had = stored.get(u);
       if (!had) return raw.length > 0;
+      // retention deleted positions of this day: the summary is final (P11-B74)
+      if (had.final) return false;
       // whatever the summary counted had been received by then: fewer of those left = positions were deleted. Late
       // ones do not make up for them, however many come
       return raw.filter((r) => r.rx.getTime() <= had.computed_at.getTime()).length >= had.samples;
@@ -1059,6 +1086,9 @@ export class TrackingAdminService implements OnModuleInit {
         )}::jsonb, ${f.movingMinutes}::int, ${f.idleMinutes}::int, ${raw.filter((r) => r.mock).length}::int,
         clock_timestamp())`;
     });
+    // a row that retention made final after it was read above stays as it is (trigger location_summary_final); any
+    // other update of a final row is an error
+    await tx.$executeRaw`SELECT set_config('app.summary_final', 'keep', true)`;
     await tx.$executeRaw`
       INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
         moving_minutes, idle_minutes, mock_count, computed_at)
@@ -1067,6 +1097,7 @@ export class TrackingAdminService implements OnModuleInit {
         first_at = EXCLUDED.first_at, last_at = EXCLUDED.last_at, samples = EXCLUDED.samples,
         distance_km = EXCLUDED.distance_km, stops = EXCLUDED.stops, moving_minutes = EXCLUDED.moving_minutes,
         idle_minutes = EXCLUDED.idle_minutes, mock_count = EXCLUDED.mock_count, computed_at = EXCLUDED.computed_at`;
+    await tx.$executeRaw`SELECT set_config('app.summary_final', '', true)`;
     return ids.length;
   }
 
@@ -1081,11 +1112,10 @@ export class TrackingAdminService implements OnModuleInit {
     const { tz, cutDay, cut, sumCut, raw } = await inTx(async (tx) => {
       const p = await this.orgPolicy(tx, tenantId);
       const tz = await this.att.tz(tx, tenantId);
-      // the same cuts as the KPI facts (tracking-policy retentionCuts, B3c d185363)
-      const cuts = retentionCuts(day, p);
-      const cutDay = cuts.rawFrom;
+      // the same cuts as the KPI facts (tracking-policy retentionCuts)
+      const { rawFrom: cutDay, summaryFrom } = retentionCuts(day, p);
       const cut = startOfDayIn(cutDay, tz);
-      const sumCut = new Date(`${cuts.summaryFrom}T00:00:00Z`);
+      const sumCut = dayToDate(summaryFrom);
       const raw = await tx.$queryRaw<{ d: IsoDay }[]>`
         SELECT DISTINCT recorded_on::text AS d FROM location_samples
          WHERE recorded_on <= ${cutDay}::date AND recorded_at < ${cut} ORDER BY 1`;
@@ -1114,9 +1144,21 @@ export class TrackingAdminService implements OnModuleInit {
     }
     let purgedSamples = 0;
     for (const { d } of raw)
-      purgedSamples += await inTx(
-        (tx) => tx.$executeRaw`DELETE FROM location_samples WHERE recorded_on = ${d}::date AND recorded_at < ${cut}`,
-      );
+      purgedSamples += await inTx(async (tx) => {
+        // the summaries of the days that lose positions become final in the same transaction (P11-B74): whatever comes
+        // later for such a day (a late upload that began before this, a longer period of a person) never rewrites them
+        const [r] = await tx.$queryRaw<{ n: number }[]>`
+          WITH del AS (
+            DELETE FROM location_samples WHERE recorded_on = ${d}::date AND recorded_at < ${cut}
+            RETURNING user_id, (recorded_at AT TIME ZONE ${tz})::date AS day),
+          fin AS (
+            UPDATE location_daily_summaries s SET raw_deleted_at = clock_timestamp()
+              FROM (SELECT DISTINCT user_id, day FROM del) x
+             WHERE s.user_id = x.user_id AND s.date = x.day AND s.raw_deleted_at IS NULL
+            RETURNING 1)
+          SELECT (SELECT count(*) FROM del)::int AS n, (SELECT count(*) FROM fin)::int AS f`;
+        return Number(r?.n ?? 0);
+      });
     return inTx(async (tx) => {
       await tx.locationSummaryDirty.deleteMany({ where: { date: { lt: dayToDate(cutDay) } } });
       const events = await tx.geofenceEvent.deleteMany({ where: { at: { lt: cut } } });

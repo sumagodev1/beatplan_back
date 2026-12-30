@@ -89,21 +89,27 @@ export async function buildKpiFix(
     (await o.hierarchyNode.findFirstOrThrow({ where: { tenantId, treeKey, parentId: null, deletedAt: null } })).id;
   const root = await top('ORG_REPORTING');
   const area = await top('TERRITORY');
-  const mk = async (treeKey: string, parentId: string, code: string) => {
+  await o.hierarchyNode.update({ where: { id: root }, data: { code: 'ROOT', name: 'Root' } });
+  await o.hierarchyNode.update({ where: { id: area }, data: { code: 'AREA', name: 'Area' } });
+  const mk = async (treeKey: string, parentId: string, name: string) => {
+    const code = name.toUpperCase();
     const r = await http(session, 'post', '/admin/hierarchy/nodes', {
       treeKey,
       parentId,
       code,
-      name: code,
+      name,
       reason: 'KPI-FIX',
     });
     if (r.status >= 300) throw new Error(`node ${code}: ${JSON.stringify(r.body)}`);
     return r.body.data!.id!;
   };
-  const north = await mk('ORG_REPORTING', root, 'NORTH');
-  const south = await mk('ORG_REPORTING', root, 'SOUTH');
+  const north = await mk('ORG_REPORTING', root, 'North');
+  const south = await mk('ORG_REPORTING', root, 'South');
   const t1 = await mk('TERRITORY', area, 'T1');
   const t2 = await mk('TERRITORY', area, 'T2');
+
+  // the API writes the structure from the real day on; the week must not depend on when the test runs
+  await o.$executeRaw`UPDATE hierarchy_closure_history SET valid_from = '2026-11-01' WHERE tenant_id = ${tenantId}::uuid`;
 
   // ── people A, B, C and their places ──
   const person = async (name: string, n: number) => {
@@ -1116,4 +1122,117 @@ export async function addKpiFixB3c(h: Harness, f: KpiFix) {
     ['2027-01-05', 210, 210],
     ['2027-01-07', 90, 90],
   ]);
+}
+
+export type ViewerGrant = {
+  scope: 'REPORTING_SUBTREE' | 'TERRITORY_SUBTREE' | 'OWN' | 'ORG';
+  keys: string[];
+  depth?: number;
+};
+/** Keys of a manager who may see every figure of KPI-FIX. */
+export const FIX_MANAGER_KEYS = [
+  'portal.org.access',
+  'dashboard.team.view',
+  'visit.record.view',
+  'plan.record.view',
+  'customer.record.view',
+  'att.record.view',
+  'task.record.view',
+  'approval.inbox.view',
+  'exp.claim.view',
+  'target.record.view',
+  'gps.timeline.view',
+];
+
+/** Somebody who looks at the figures: places (`from` = first day) and one role per grant; password DEMO_PASSWORD. */
+export async function addFixViewer(
+  h: Harness,
+  f: KpiFix,
+  v: { name: string; mobile: string; places: [tree: string, nodeId: string, from?: string][]; grants: ViewerGrant[] },
+) {
+  const { tenantId } = f;
+  const o = h.owner;
+  const id = fixId(f.T.code, `viewer.${v.name}`);
+  await o.user.create({
+    data: {
+      id,
+      tenantId,
+      employeeCode: `KFX-V-${v.name.replace(/\W/g, '').toUpperCase()}`,
+      name: v.name,
+      mobile: v.mobile,
+      status: 'ACTIVE',
+      createdAt: new Date('2026-01-01T06:00:00Z'),
+    },
+  });
+  for (const [treeKey, nodeId, from] of v.places)
+    await o.nodeUserAssignment.create({
+      data: { tenantId, treeKey, nodeId, userId: id, isPrimary: true, effectiveFrom: D(from ?? '2026-11-01') },
+    });
+  await grantFix(h, f, id, v.grants);
+  return id;
+}
+
+/** Password and roles, also for A, B and C. */
+export async function grantFix(h: Harness, f: KpiFix, userId: string, grants: ViewerGrant[]) {
+  const { tenantId } = f;
+  const o = h.owner;
+  const known = await o.userCredential.findFirstOrThrow({ where: { tenantId } });
+  await o.userCredential.create({ data: { tenantId, userId, passwordHash: known.passwordHash } });
+  for (const [n, g] of grants.entries()) {
+    const key = `KFX_${userId.slice(0, 8).toUpperCase()}_${n}`;
+    const role = await o.role.create({
+      data: {
+        tenantId,
+        key,
+        name: key,
+        status: 'ACTIVE',
+        dataScope: g.scope,
+        scopeMaxDepth: g.depth ?? null,
+        permissionKeys: g.keys,
+        calculatedChannel: 'BOTH',
+        confirmedChannel: 'BOTH',
+      },
+    });
+    await o.userRole.create({ data: { tenantId, userId, roleId: role.id } });
+  }
+  await o.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+}
+
+/** Targets of §2.10 for the week, in force: North sales with A's share, B's and A's visits, A's new customers, C's 0. */
+export async function addFixTargets(h: Harness, f: KpiFix) {
+  const { tenantId } = f;
+  const o = h.owner;
+  const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key: 'target', isPublished: true } });
+  const make = async (nodeId: string, typeCode: string, value: number, shares: [userId: string, value: number][]) => {
+    const t = await o.target.create({
+      data: {
+        tenantId,
+        periodId: f.periods.week,
+        nodeId,
+        typeCode,
+        value,
+        status: 'PUBLISHED',
+        workflowVersion: w.version,
+      },
+    });
+    for (const [userId, share] of shares)
+      await o.targetAllocation.create({ data: { tenantId, targetId: t.id, userId, value: share } });
+  };
+  const type = async (kpi: string) => {
+    const all = await o.masterValue.findMany({ where: { tenantId, list: { key: 'target_type' } } });
+    return all.find((x) => (x.metadata as { kpiKey?: string }).kpiKey === kpi)!.code;
+  };
+  const types = {
+    sales: await type('sales_value'),
+    visits: await type('completed_visits'),
+    customers: await type('new_customers'),
+  };
+  await make(f.nodes.north, types.sales, 6000, [[f.users.A, 3200]]);
+  await make(f.nodes.south, types.sales, 0, [[f.users.C, 0]]);
+  await make(f.nodes.north, types.visits, 13, [
+    [f.users.A, 8],
+    [f.users.B, 5],
+  ]);
+  await make(f.nodes.north, types.customers, 1, [[f.users.A, 1]]);
+  return types;
 }

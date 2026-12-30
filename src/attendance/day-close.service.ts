@@ -8,6 +8,7 @@ import { FieldMaintenanceJob } from '../jobs/field-jobs.js';
 import { STEP_CHUNK, type StepTx } from '../jobs/tenant-steps.job.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
+import { idleDaysSql } from '../tenancy/operating-days.js';
 import {
   activeOnSql,
   ATTENDANCE_MODULE,
@@ -239,18 +240,7 @@ export class DayCloseService implements OnModuleInit {
   private async idleDays(tx: Tx, tenantId: string, days: IsoDay[], tz: string): Promise<Set<IsoDay>> {
     if (!days.length) return new Set();
     const rows = await tx.$queryRaw<{ d: IsoDay }[]>`
-      SELECT d.day::text AS d FROM unnest(${days}::date[]) AS d(day)
-       CROSS JOIN LATERAL (SELECT (d.day::timestamp AT TIME ZONE ${tz}) AS s,
-                                  ((d.day + 1)::timestamp AT TIME ZONE ${tz}) AS e) w
-       WHERE COALESCE(
-               (SELECT h.to_status::text FROM tenant_status_history h
-                 WHERE h.tenant_id = ${tenantId}::uuid AND h.created_at <= w.s ORDER BY h.created_at DESC LIMIT 1),
-               (SELECT h.from_status::text FROM tenant_status_history h
-                 WHERE h.tenant_id = ${tenantId}::uuid AND h.created_at > w.s ORDER BY h.created_at LIMIT 1),
-               'ACTIVE') NOT IN ('ACTIVE', 'TRIAL')
-         AND NOT EXISTS (SELECT 1 FROM tenant_status_history h
-                          WHERE h.tenant_id = ${tenantId}::uuid AND h.created_at > w.s AND h.created_at < w.e
-                            AND h.to_status IN ('ACTIVE', 'TRIAL'))`;
+      SELECT x.day::text AS d FROM (${idleDaysSql(tenantId, Prisma.sql`${days}::date[]`, tz)}) x`;
     return new Set(rows.map((r) => r.d));
   }
 

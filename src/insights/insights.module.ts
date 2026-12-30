@@ -5,16 +5,50 @@ import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
+import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
-import { KpiDefinitionsController, KpisController } from './kpi/kpi.controller.js';
+import { FilterOptionsService } from './filters/filter-options.service.js';
+import { FilterOptionsController, MobileFilterOptionsController } from './filters/filters.controller.js';
+import { KpiBreakdownService } from './kpi/breakdown.js';
+import { FigureAccess } from './kpi/figure-access.js';
+import { FigureEngine } from './kpi/figure-engine.js';
+import { FigureReader } from './kpi/figure-reader.js';
+import { FigureTargets } from './kpi/figure-targets.js';
+import { FiguresService } from './kpi/figures.service.js';
+import { KpiValuesService } from './kpi/values.js';
+import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B7a: export frame. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule],
-  controllers: [KpiDefinitionsController, KpisController],
-  providers: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader, AttendanceFacts, TrackingFacts],
+  controllers: [
+    KpiDefinitionsController,
+    KpisController,
+    MobileKpisController,
+    FilterOptionsController,
+    MobileFilterOptionsController,
+  ],
+  providers: [
+    KpiDefinitionsService,
+    FactsService,
+    PeriodFactsService,
+    FactsReader,
+    AttendanceFacts,
+    TrackingFacts,
+    FigureReader,
+    FigureEngine,
+    FigureAccess,
+    FigureTargets,
+    FiguresService,
+    KpiValuesService,
+    KpiBreakdownService,
+    FilterOptionsService,
+    FactsBackfill,
+    FactsRetention,
+  ],
   exports: [KpiDefinitionsService, FactsService, PeriodFactsService, FactsReader],
 })
 export class InsightsModule {}

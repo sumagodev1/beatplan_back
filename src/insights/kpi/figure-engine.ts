@@ -1,0 +1,332 @@
+import { Injectable } from '@nestjs/common';
+import { addDays, type IsoDay, todayIn } from '../../common/dates.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import { type KpiFormula, measureOf, ownMeasures } from './catalogue.js';
+import { type LoadedKpi, UPGRADE_RELEASE } from './definitions.js';
+import { calculate, type Leaf, type LeafValue, type Score, type Term } from './figure-math.js';
+import {
+  type FigureClock,
+  FigureReader,
+  isLocation,
+  type Located,
+  locatedKey,
+  type MeasureSum,
+  type People,
+  type Range,
+  rangeKey,
+  type RowsOf,
+  type Scoped,
+  type Sums,
+  together,
+  TOTAL,
+  type WhoCounts,
+} from './figure-reader.js';
+
+/**
+ * From formulas to values (PHASE11_CONTRACT §2.2, §2.5, §2.6): reads the sums of all asks of a request at once and
+ * calculates every cell in one statement. A cell is a formula over one range for one row (or the total).
+ */
+export type Missing = 'BUILDING' | 'RETENTION';
+/**
+ * SCOPE: only people whose location data the caller may not see had a value; PARTIAL: a node target whose actual is
+ * without such people (§2.8b), or ends at the depth of the caller's scope (§2.8)
+ */
+export type NoValue = 'NO_BASE' | 'SCOPE' | 'PARTIAL' | Missing;
+export type Ask = {
+  id: string;
+  range: Range;
+  formula: KpiFormula;
+  /** Formulas of the components on the same day (COMPOSITE) */
+  formulas: ReadonlyMap<string, KpiFormula | null>;
+  /** Components whose module is off: they leave with their weight */
+  leftOut: readonly string[];
+  /** Whose rows count for a formula (a score: for each component) with location data */
+  counts: WhoCounts;
+};
+export type Cell = {
+  value: string | null;
+  reason?: NoValue;
+  numerator?: string;
+  denominator?: string;
+  missing?: { code: string; reason: Missing }[];
+  /** Location data in this cell: the one person it comes from, a mark of the people left out (§2.8b) */
+  people?: Omit<People, 'some'>;
+  /** A closed value exists, but not for this caller (a node target on location data, or with a depth) */
+  closedMissing?: true;
+};
+export type Loaded = {
+  sums: Sums;
+  /** Days of a range that are not there: not filled yet, or no longer kept */
+  gaps: Map<string, Missing>;
+  /** Coverage of these ranges comes from the stored week or month, not from the gap rule */
+  stored: Set<string>;
+  /** Reason of a gap for one row by its own days (§2.8a); without it the days of the range count */
+  rowGap: (key: string, r: Range) => Missing | null;
+};
+/** First day of a row in a range; null = it has none there; undefined = the range itself. */
+export type FirstDay = (key: string, r: Range) => IsoDay | null | undefined;
+export type FactsSince = {
+  /** Day the organization was created: before it nothing happened, its sums are 0 */
+  created: IsoDay;
+  /** Day of the Phase 11 upgrade; null = the organization is younger, every day of it is complete */
+  upgraded: IsoDay | null;
+  /** First complete day after an upgrade; older days are being filled, down to `oldest` */
+  complete: IsoDay | null;
+  oldest: IsoDay | null;
+};
+/** Days the backfill of an upgraded organization goes back (§2.6). */
+export const BACKFILL_DAYS = 400;
+const ZERO: MeasureSum = { v: '0' };
+
+/** Weakest of several reasons: figures that are gone win over figures that are still coming (§2.2). */
+const worst = (list: (Missing | null)[]): Missing | null =>
+  list.includes('RETENTION') ? 'RETENTION' : list.includes('BUILDING') ? 'BUILDING' : null;
+
+@Injectable()
+export class FigureEngine {
+  constructor(readonly reader: FigureReader) {}
+
+  /**
+   * Since when the daily facts are complete. The upgrade wrote a version of every KPI, so its day is known without a
+   * setting; the first rollover filled the day before it. The older days come with the backfill (module B3d).
+   */
+  async since(tx: Tx, c: FigureClock, kpis: readonly LoadedKpi[]): Promise<FactsSince> {
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: c.tenantId }, select: { createdAt: true } });
+    let at: Date | null = null;
+    for (const k of kpis)
+      for (const v of k.versions) if (v.release === UPGRADE_RELEASE && (!at || v.createdAt < at)) at = v.createdAt;
+    const upgraded = at && t.createdAt < at ? todayIn(c.timezone, at) : null;
+    return {
+      created: todayIn(c.timezone, t.createdAt),
+      upgraded,
+      complete: upgraded && addDays(upgraded, -1),
+      oldest: upgraded && addDays(upgraded, -BACKFILL_DAYS),
+    };
+  }
+
+  /** Is a part of the range not there? Days before the organization existed are no gap (§2.2 v2.3). */
+  gap(s: FactsSince, r: { from: IsoDay; to: IsoDay }, today: IsoDay): Missing | null {
+    const from = r.from > s.created ? r.from : s.created;
+    const to = r.to < today ? r.to : today;
+    if (from > to || !s.complete || from >= s.complete) return null;
+    return from < s.oldest! ? 'RETENTION' : 'BUILDING';
+  }
+
+  async load(
+    tx: Tx,
+    c: FigureClock,
+    since: FactsSince,
+    scoped: Scoped,
+    asks: readonly Ask[],
+    rows: RowsOf | null,
+    first?: FirstDay,
+  ): Promise<Loaded> {
+    let ready = true;
+    const out: Loaded = {
+      sums: new Map(),
+      gaps: new Map(),
+      stored: new Set(),
+      rowGap: (key, r) => {
+        if (!ready) return 'BUILDING';
+        if (r.edition === 'CLOSED') return null;
+        const from = first?.(key, r);
+        return from === null ? null : this.gap(since, { from: from ?? r.from, to: r.to }, c.today);
+      },
+    };
+    if (!asks.length) return out;
+    ready = await this.reader.structureReady(tx, scoped, rows);
+    const ranges = new Map(asks.map((a) => [rangeKey(a.range), a.range]));
+    const located = new Map<string, Located>();
+    const used = new Map<string, Set<string>>();
+    for (const a of asks) {
+      const set = used.get(rangeKey(a.range)) ?? new Set<string>();
+      for (const p of partsOf(a)) {
+        if (p.located) located.set(p.located.id, p.located);
+        else for (const m of ownMeasures(p.f)) set.add(m);
+      }
+      used.set(rangeKey(a.range), set);
+    }
+    const day = new Set<string>();
+    const daily: Range[] = [];
+    for (const [k, r] of ranges) {
+      const gap = ready ? (r.edition === 'CLOSED' ? null : this.gap(since, r, c.today)) : 'BUILDING';
+      const keys = [...used.get(k)!];
+      const period = keys.filter((m) => measureOf(m)?.grain === 'PERIOD');
+      const mine = keys.filter((m) => measureOf(m)?.grain === 'DAY');
+      if (gap) out.gaps.set(k, gap);
+      // with a gap too: a row that began after it, or a day outside it, has its figures
+      if ((mine.length || located.size) && ready) {
+        daily.push(r);
+        for (const m of mine) day.add(m);
+      }
+      if (period.length) {
+        const has = ready && (await this.reader.storedPeriod(tx, r, r.edition));
+        if (has) out.stored.add(k);
+        // an old week or month is read when it is stored; calculating it from its visits is the work of the backfill
+        if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
+      }
+    }
+    if (daily.length)
+      merge(out.sums, await this.reader.sums(tx, c, scoped, daily, [...day], rows, [...located.values()]));
+    return out;
+  }
+
+  /**
+   * How many ranges of these asks need their coverage calculated from the visits, because no stored week or month has
+   * exactly these days. `load` does this one range after the other.
+   */
+  async toCalculate(tx: Tx, c: FigureClock, since: FactsSince, asks: readonly Ask[]): Promise<number> {
+    const ranges = new Map<string, Range>();
+    for (const a of asks)
+      if (a.range.edition === 'LIVE' && a.range.from <= c.today && !this.gap(since, a.range, c.today))
+        if (partsOf(a).some((p) => ownMeasures(p.f).some((m) => measureOf(m)?.grain === 'PERIOD')))
+          ranges.set(rangeKey(a.range), a.range);
+    let n = 0;
+    for (const r of ranges.values()) if (!(await this.reader.storedPeriod(tx, r, r.edition))) n++;
+    return n;
+  }
+
+  /** Values of the asks for these rows (default: the total only). */
+  async cells(
+    tx: Tx,
+    loaded: Loaded,
+    asks: readonly Ask[],
+    keys: readonly string[] = [TOTAL],
+  ): Promise<Map<string, Map<string, Cell>>> {
+    const out = new Map<string, Map<string, Cell>>(asks.map((a) => [a.id, new Map()]));
+    const leaves: Leaf[] = [];
+    const scores: Score[] = [];
+    const finish: ((v: { leaves: LeafValue[]; scores: (string | null)[] }) => void)[] = [];
+    for (const a of asks)
+      for (const key of keys) {
+        const parts = partsOf(a);
+        const people = this.peopleOf(loaded, a, key);
+        const put = (cell: Cell) => out.get(a.id)!.set(key, people ? { ...cell, people } : cell);
+        const missing = parts.flatMap((p) => {
+          const reason = this.missing(loaded, a.range, p, key);
+          return reason ? [{ code: p.code, reason }] : [];
+        });
+        const score = a.formula.kind === 'COMPOSITE';
+        const reason = worst(missing.map((x) => x.reason));
+        if (reason) {
+          put({ value: null, reason, ...(score ? { missing } : {}) });
+          continue;
+        }
+        // 0 would look like a bad day, and a score without one of its parts would be another score
+        if (parts.some((p) => this.onlyLeftOut(loaded, a.range, p, key))) {
+          put({ value: null, reason: 'SCOPE' });
+          continue;
+        }
+        const first = leaves.length;
+        for (const p of parts) leaves.push(this.leaf(loaded, a.range, p, key));
+        if (score) {
+          const at = scores.push({
+            scale: a.formula.scale,
+            parts: parts.map((p, i) => ({ weight: p.weight, leaf: first + i })),
+          });
+          finish.push((v) => {
+            const value = v.scores[at - 1]!;
+            put(value === null ? { value, reason: 'NO_BASE' } : { value });
+          });
+        } else
+          finish.push((v) => {
+            const x = v.leaves[first]!;
+            put({
+              value: x.value,
+              ...(x.value === null ? { reason: 'NO_BASE' as const } : {}),
+              ...(x.d !== null ? { numerator: x.n, denominator: x.d } : {}),
+            });
+          });
+      }
+    const v = await calculate(tx, leaves, scores);
+    for (const f of finish) f(v);
+    return out;
+  }
+
+  private sum(loaded: Loaded, r: Range, measure: string, key: string): MeasureSum {
+    return loaded.sums.get(rangeKey(r))?.get(key)?.[measure] ?? ZERO;
+  }
+
+  private people(loaded: Loaded, r: Range, p: Part, key: string): People | undefined {
+    return p.located && this.sum(loaded, r, p.located.id, key).people;
+  }
+
+  /** Nobody who counts had a value, but somebody left out had one. */
+  private onlyLeftOut(loaded: Loaded, r: Range, p: Part, key: string): boolean {
+    const x = this.people(loaded, r, p, key);
+    return !!x?.left && !x.some;
+  }
+
+  /** Who is behind the location data of a cell; undefined = the figure has none. */
+  private peopleOf(loaded: Loaded, a: Ask, key: string): Cell['people'] {
+    const mine = partsOf(a).filter((p) => p.located);
+    if (!mine.length) return undefined;
+    return together(mine.map((p) => this.people(loaded, a.range, p, key)));
+  }
+
+  private missing(loaded: Loaded, r: Range, p: Part, key: string): Missing | null {
+    const gap = loaded.gaps.get(rangeKey(r)) ?? null;
+    const mine = gap && loaded.rowGap(key, r);
+    return worst(
+      ownMeasures(p.f).map((m) => {
+        // coverage looks at the visits before the period, so its gap is that of the range
+        if (measureOf(m)?.grain === 'PERIOD') return loaded.stored.has(rangeKey(r)) ? null : gap;
+        if (mine) return mine;
+        const x = this.sum(loaded, r, p.located ? locatedKey(p.located, m) : m, key);
+        return x.missing ? 'BUILDING' : x.v === null ? 'RETENTION' : null;
+      }),
+    );
+  }
+
+  private leaf(loaded: Loaded, r: Range, { f, located }: Part, key: string): Leaf {
+    const terms = (w: Record<string, number> | undefined): Term[] =>
+      Object.entries(w ?? {}).map(
+        ([m, weight]) => [weight, this.sum(loaded, r, located ? locatedKey(located, m) : m, key).v ?? '0'] as const,
+      );
+    return { scale: f.scale, n: terms(f.numerator), ...(f.denominator ? { d: terms(f.denominator) } : {}) };
+  }
+
+  /** First day from which every figure of the answer is complete, when a part of it is still being calculated. */
+  buildingFrom(loaded: Loaded, since: FactsSince, ranges: readonly Range[]): IsoDay | null {
+    let from: IsoDay | null = null;
+    const later = (d: IsoDay) => {
+      if (!from || d > from) from = d;
+    };
+    for (const r of ranges) {
+      if (loaded.gaps.get(rangeKey(r)) === 'BUILDING' && loaded.rowGap(TOTAL, r))
+        later(since.complete && r.from < since.complete ? since.complete : addDays(r.to, 1));
+      for (const row of loaded.sums.get(rangeKey(r))?.values() ?? [])
+        for (const x of Object.values(row)) if (x.missing) later(addDays(x.missing, 1));
+    }
+    return from;
+  }
+}
+
+type Part = { code: string; weight: number; f: KpiFormula; located?: Located };
+/** What is calculated for an ask: its own formula, or the components that count. */
+export function partsOf(a: Pick<Ask, 'formula' | 'formulas' | 'leftOut' | 'counts'>): Part[] {
+  const part = (code: string, weight: number, f: KpiFormula): Part => {
+    const measures = [...new Set(ownMeasures(f))].sort();
+    if (!measures.some(isLocation)) return { code, weight, f };
+    // one load has one opening for each set of keys, so the text of the condition tells two of them apart
+    const who = a.counts?.(Prisma.sql`u`);
+    const id = who ? `${who.sql}|${JSON.stringify(who.values)}` : '';
+    return { code, weight, f, located: { id: `@${measures.join('+')}|${id}`, measures, open: a.counts } };
+  };
+  if (a.formula.kind !== 'COMPOSITE') return [part('', 1, a.formula)];
+  return Object.entries(a.formula.components ?? {}).flatMap(([code, weight]) => {
+    const f = a.formulas.get(code);
+    return f && !a.leftOut.includes(code) ? [part(code, weight, f)] : [];
+  });
+}
+/** Measures an ask reads: its own, or those of the components that count. */
+export const measuresOf = (a: Ask): string[] => partsOf(a).flatMap((p) => ownMeasures(p.f));
+
+function merge(into: Sums, from: Sums): void {
+  for (const [range, rows] of from) {
+    const r = into.get(range) ?? new Map<string, Record<string, MeasureSum>>();
+    for (const [key, values] of rows) r.set(key, { ...r.get(key), ...values });
+    into.set(range, r);
+  }
+}

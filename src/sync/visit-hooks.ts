@@ -11,7 +11,10 @@ export type VisitHookCtx = {
   op: SyncOperation;
   now: Date;
   skewMs: number | null;
+  /** keyed hash of what the phone sent */
+  contentHash?: string | null;
 };
+export type StoredConflict = { submittedBy: string; contentHash: string | null; result: SyncPushResult };
 export type VisitTransitionRef = {
   from: string;
   to: string;
@@ -90,7 +93,7 @@ export type VisitRules = {
   /** P11-C49: keeps the refused work (record, files, trail, notices) and gives the answer to the phone */
   keepConflict?(c: VisitHookCtx, o: HandedOverOutcome): Promise<SyncPushResult>;
   /** P11-C49: the answer already given to this operation */
-  storedConflict?(tx: Tx, operationId: string): Promise<{ submittedBy: string; result: SyncPushResult } | null>;
+  storedConflict?(tx: Tx, operationId: string): Promise<StoredConflict | null>;
   /** phone view of visits: outcomes, evidence file ids, participants, my role */
   enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]>;
 };
