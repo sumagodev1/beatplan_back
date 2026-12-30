@@ -304,11 +304,11 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
       expect(await h.owner.approvalRequest.findUniqueOrThrow({ where: { id: request } })).toMatchObject({
         status: 'CANCELLED',
       });
-      // the requester is told, with the reason of the hand-over
+      // the requester is told; the reason typed for the hand-over stays with the office (P11-C65)
       const told = await h.owner.outboxEvent.findFirst({
         where: { tenantId: f.tenantId, eventType: 'approval.decided', aggregateId: request },
       });
-      expect(told?.payload).toMatchObject({ status: 'CANCELLED', comment: 'Moved to another area' });
+      expect(told?.payload).toMatchObject({ status: 'CANCELLED', comment: null });
       expect((await exceptions(f))[0]).toMatchObject({
         status: 'CLOSED',
         approvalRequestId: null,

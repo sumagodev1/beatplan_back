@@ -10,6 +10,8 @@ CREATE INDEX IF NOT EXISTS "carry_forward_records_from_visit_idx" ON "carry_forw
 --    the move. The remark of an ordinary move stays. Running it twice changes nothing.
 --    One transaction: the window without FORCE is never committed on its own.
 BEGIN;
+-- the locks below stop all other work on these tables: rather fail and run again than wait behind a long query
+SET LOCAL lock_timeout = '10s';
 ALTER TABLE "employee_transfer_history" NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE "customer_history" NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE "customer_assignments" NO FORCE ROW LEVEL SECURITY;
@@ -58,7 +60,10 @@ UPDATE "carry_forward_records" r SET remark = 'HANDED_OVER'
    AND EXISTS (SELECT 1 FROM "visit_events" e
                 WHERE e.tenant_id = r.tenant_id AND e.visit_id = r.from_visit_id AND e.kind = 'HANDED_OVER'
                   AND e.data ->> 'fromUserId' = m.user_id::text AND e.at BETWEEN m.since AND m.until);
-UPDATE "exception_actions" SET remark = NULL WHERE reason = 'HANDED_OVER' AND remark IS NOT NULL;
+UPDATE "exception_actions" a SET remark = NULL
+  FROM "moves_done" m
+ WHERE a.tenant_id = m.tenant_id AND a.reason = 'HANDED_OVER' AND a.remark = m.reason
+   AND a.actor_user_id IS NOT DISTINCT FROM m.actor_user_id AND a.created_at BETWEEN m.since AND m.until;
 UPDATE "approval_actions" a SET comment = NULL
   FROM "approval_requests" q, "moves_done" m
  WHERE q.id = a.request_id AND q.entity_key = 'carry_forward' AND a.action = 'CANCEL'

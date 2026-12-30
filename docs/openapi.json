@@ -12175,7 +12175,7 @@
             "bearer": []
           }
         ],
-        "summary": "Status changes, transfers and exits (newest first)",
+        "summary": "Status changes, transfers and exits (newest first); reason only with employee.record.edit or hierarchy.assignment.manage",
         "tags": [
           "admin"
         ]

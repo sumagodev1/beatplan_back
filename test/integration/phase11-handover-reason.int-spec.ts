@@ -123,6 +123,11 @@ describeDb('Phase 11 — the reason of a hand-over, and who may still receive wo
       const manager = await webLogin(h, f.A.code, MANAGER);
       const seen = await h.http().get('/api/v1/admin/hierarchy/trees/ORG_REPORTING/history').set(manager.headers);
       expect(JSON.stringify(seen.body)).not.toContain(SECRET);
+      // nor does the person's own history tell the manager why, only what happened
+      const of = await h.http().get(`/api/v1/admin/employees/${f.first}/history`).set(manager.headers);
+      const rows = of.body.data as { type: string; reason: string | null }[];
+      expect([of.status, rows[0]?.type]).toEqual([200, kind === 'exit' ? 'EXIT' : 'TRANSFER']);
+      expect(rows.every((x) => x.reason === null)).toBe(true);
     },
   );
 
@@ -151,6 +156,22 @@ describeDb('Phase 11 — the reason of a hand-over, and who may still receive wo
         source: 'WEB',
       },
     });
+    // two actions on an exception: what the exit wrote, and the word chosen by a person for a remark of their own
+    const { actorUserId } = await o.employeeTransferHistory.findFirstOrThrow({ where: { tenantId: f.tenantId } });
+    const ex = await o.exceptionEvent.create({
+      data: { tenantId: f.tenantId, kind: 'PENDING', userId: f.first, date: new Date(f.mon), source: 'USER' },
+    });
+    for (const remark of [SECRET, 'typed by a person'])
+      await o.exceptionAction.create({
+        data: {
+          tenantId: f.tenantId,
+          exceptionId: ex.id,
+          action: 'CLOSE',
+          reason: 'HANDED_OVER',
+          remark,
+          actorUserId,
+        },
+      });
     const sql = readFileSync('prisma/migrations/20270215700000_phase11_handover_reason/migration.sql', 'utf8');
     const c = new pg.Client({ connectionString: inject('ownerUrl') });
     await c.connect();
@@ -174,6 +195,8 @@ describeDb('Phase 11 — the reason of a hand-over, and who may still receive wo
     ]);
     const kept = await o.carryForwardRecord.findMany({ where: { tenantId: f.tenantId, remark: SECRET } });
     expect(kept.map((x) => x.id)).toEqual([ordinary]);
+    const actions = await o.exceptionAction.findMany({ where: { exceptionId: ex.id }, orderBy: { createdAt: 'asc' } });
+    expect(actions.map((x) => x.remark)).toEqual([null, 'typed by a person']);
     expect(await o.employeeTransferHistory.count({ where: left })).toBe(1);
   });
 
