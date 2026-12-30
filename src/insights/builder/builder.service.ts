@@ -270,7 +270,7 @@ export class BuilderService {
   }
 
   /** The openings of an answer: the opener, the dataset's keys and the keys of every field it reads (§5.1). */
-  private openings(c: BuilderContext, d: DatasetDef, p: Plan, opener: string) {
+  openings(c: BuilderContext, d: DatasetDef, p: Plan, opener: string) {
     const keys = [...new Set([opener, ...d.viewKeys, ...fieldKeys(p.used)])];
     return this.access.visible(c.auth, [keys]);
   }

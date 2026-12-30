@@ -12,6 +12,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { REPORTS_MODULE } from '../kpi/kpi.controller.js';
+import { ViewsService } from '../builder/views.service.js';
 import { ReportSettingsService } from './report-settings.service.js';
 import { ReportsService } from './reports.service.js';
 
@@ -27,13 +28,18 @@ export class ReportsController {
   constructor(
     private readonly reports: ReportsService,
     private readonly entitlements: EntitlementService,
+    private readonly views: ViewsService,
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Reports I may open, in the order to show, with their headings' })
+  @ApiOperation({
+    summary: 'Reports I may open, in the order to show, with their headings, and the shared and system views (B8)',
+  })
   @ApiEnvelope('ReportList')
   async list(@Auth() auth: AuthContext, @Req() req: GuardedRequest) {
-    return this.reports.list(auth, authzOf(req), await this.modules(req));
+    const modules = await this.modules(req);
+    const list = await this.reports.list(auth, authzOf(req), modules);
+    return { ...list, views: await this.views.catalogue(auth, authzOf(req), modules) };
   }
 
   @Get(':code')

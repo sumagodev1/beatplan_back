@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { IsoDate } from './common.js';
-import { PERIOD_PRESETS } from './insights.js';
+import { PERIOD_PRESETS, ReportResult, ReportRunFilters } from './insights.js';
 
 /** Phase 11 report builder (PHASE11_CONTRACT §5, module B8): datasets, the query, saved views and sharing. */
 
@@ -264,7 +264,7 @@ const ViewName = z.string().trim().min(1).max(120);
 export const StandardViewQuery = z
   .object({
     columns: z.array(z.string().max(64)).max(60).optional(),
-    filters: z.record(z.string(), z.unknown()).default({}),
+    filters: ReportRunFilters.default({}),
     sort: z
       .object({ key: z.string().max(64), dir: z.enum(['ASC', 'DESC']) })
       .strict()
@@ -316,7 +316,10 @@ export const SavedView = z
     name: z.string(),
     source: z.enum(['STANDARD', 'BUILDER']),
     report: z.string().nullable(),
-    /** The query with the values I may not read replaced by `{ restricted: true }` or `{ hidden: true }` */
+    /**
+     * The query with the values I may not read replaced by `{ restricted: true }` or `{ hidden: true }`. Only
+     * `GET /reports/views/:id` gives it; in a list it is null.
+     */
     query: z.unknown(),
     withheld: z.boolean(),
     owner: z.object({ id: z.string().nullable(), name: z.string() }),
@@ -340,3 +343,19 @@ export const SavedViewCopied = z
   })
   .meta({ id: 'SavedViewCopied' });
 export { Withheld as SavedViewWithheld };
+/** A run of a saved view: a builder view answers as the preview, a standard one as its report */
+export const SavedViewResult = z
+  .object({
+    view: z.object({
+      id: z.string(),
+      name: z.string(),
+      source: z.enum(['STANDARD', 'BUILDER']),
+      report: z.string().nullable(),
+    }),
+    builder: ReportQueryResult.nullable(),
+    report: ReportResult.nullable(),
+    /** A filter of the view names a person, node or customer outside my access: no rows, "This view is limited to something outside your access" */
+    restricted: z.boolean(),
+  })
+  .meta({ id: 'SavedViewResult' });
+export const SavedViewDeleted = z.object({ id: z.string(), deleted: z.literal(true) }).meta({ id: 'SavedViewDeleted' });

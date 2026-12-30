@@ -1,0 +1,617 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { AuditService } from '../../common/audit/audit.service.js';
+import type { AuthContext } from '../../common/decorators/auth-context.js';
+import { AppError, invalid, isNotFound } from '../../common/errors/app-error.js';
+import { isUniqueViolation } from '../../common/prisma-errors.js';
+import {
+  BUILDER_LIMITS,
+  ReportQuery,
+  type SavedView,
+  type SavedViewCopied,
+  type SavedViewCopy,
+  type SavedViewCreate,
+  type SavedViewList,
+  type SavedViewResult,
+  type SavedViewRun,
+  type SavedViewShare,
+  type SavedViewUpdate,
+  StandardViewQuery,
+} from '../../contracts/builder.js';
+import type { SavedReportView } from '../../generated/prisma/client.js';
+import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
+import { FiguresService } from '../kpi/figures.service.js';
+import { ReportAccess } from '../reports/report-access.js';
+import { ReportsService } from '../reports/reports.service.js';
+import { idsOutside } from './builder-scope.js';
+import { BuilderTexts } from './builder-texts.js';
+import type { DatasetDef, FieldDef } from './builder-types.js';
+import { BuilderService, type BuilderContext } from './builder.service.js';
+import { fieldOpen, loadDatasets } from './catalogue.js';
+import { plan, type Query } from './query-plan.js';
+
+type View = z.input<typeof SavedView>;
+type Standard = z.output<typeof StandardViewQuery>;
+type Share = z.output<typeof SavedViewShare>;
+type Row = SavedReportView;
+
+/** The id filters of a standard report (§8.2): values a shared view may not show to a viewer outside them */
+const STANDARD_IDS = ['nodeId', 'territoryNodeId', 'teamId', 'userId'] as const;
+const ORGANIZATION: Record<string, string> = { en: 'Organization', hi: 'संगठन', mr: 'संस्था' };
+const notFound = () => new AppError('NOT_FOUND', 'Not found');
+const RESTRICTED = { restricted: true } as const;
+const HIDDEN = { hidden: true } as const;
+const ID_TYPES = new Set(['user', 'node', 'customer']);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What the person may do with views (§5.4), worked out once per request. */
+type Me = BuilderContext & {
+  authz: EffectiveAuthz;
+  modules: ReadonlySet<string>;
+  roleIds: string[];
+  /** report.view.share */
+  shares: boolean;
+  /** report.view.share with ORG scope: may change and delete shared views of others, and hide system views */
+  sharesAll: boolean;
+  /** report.builder.use: may save and change views */
+  writes: boolean;
+};
+
+/**
+ * Saved views of the builder and of standard reports, and their sharing (PHASE11_CONTRACT §5.4, module B8).
+ * A shared view shares the question, never the answer: every viewer runs it with their own rights; values of its
+ * filters that the viewer may not know are withheld, also from a copy.
+ */
+@Injectable()
+export class ViewsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly builder: BuilderService,
+    private readonly reports: ReportsService,
+    private readonly access: ReportAccess,
+    private readonly figures: FiguresService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async me(tx: Tx, auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>): Promise<Me> {
+    const shares = authz.permissions.has(PERM.reportViewShare);
+    return {
+      ...(await this.builder.context(tx, auth, authz, modules)),
+      authz,
+      roleIds: authz.roles.map((r) => r.id),
+      shares,
+      sharesAll: shares && this.access.all(this.access.visible(auth, [[PERM.reportViewShare]])),
+      modules,
+      writes: authz.permissions.has(PERM.reportBuilderUse),
+    };
+  }
+
+  // ───────────────────────────── reading ─────────────────────────────
+
+  /** Live views the person may reach: own ones, system ones and views shared with everybody or one of their roles. */
+  private reachable(m: Me) {
+    return {
+      deletedAt: null,
+      OR: [
+        { ownerUserId: m.auth.userId },
+        { isSystem: true },
+        { visibility: 'SHARED', sharedRoleIds: { isEmpty: true } },
+        { visibility: 'SHARED', sharedRoleIds: { hasSome: m.roleIds } },
+      ],
+    };
+  }
+
+  /**
+   * Whether the person may open what the view is about: the dataset (its keys and modules) or the report. A view that
+   * one may not open is not in the list and its address answers 404 (§5.4).
+   */
+  private opener(tx: Tx, m: Me) {
+    let datasets: Promise<DatasetDef[]> | null = null;
+    const reports = new Map<string, Promise<boolean>>();
+    return async (row: Row): Promise<DatasetDef | true | null> => {
+      if (row.source === 'BUILDER') {
+        datasets ??= loadDatasets(tx);
+        const key = (row.query as { dataset?: unknown }).dataset;
+        if (!(await datasets).some((x) => x.key === key)) return null;
+        try {
+          return await this.builder.dataset(tx, m, String(key), PERM.reportStandardView);
+        } catch (e) {
+          if (e instanceof AppError) return null;
+          throw e;
+        }
+      }
+      const code = row.reportCode!;
+      if (!reports.has(code))
+        reports.set(
+          code,
+          this.reports.opened(tx, m.auth, m.viewer, code).then(
+            () => true,
+            (e: unknown) => {
+              if (e instanceof AppError) return false;
+              throw e;
+            },
+          ),
+        );
+      return (await reports.get(code)!) || null;
+    };
+  }
+
+  /** The view behind an address, when the person may reach and open it; else 404. */
+  private async find(tx: Tx, m: Me, id: string): Promise<{ row: Row; d: DatasetDef | null }> {
+    if (!UUID.test(id)) throw notFound();
+    const row = await tx.savedReportView.findFirst({ where: { id, ...this.reachable(m) } });
+    if (!row) throw notFound();
+    const opened = await this.opener(tx, m)(row);
+    if (!opened) throw notFound();
+    return { row, d: opened === true ? null : opened };
+  }
+
+  private mine(m: Me, row: Row) {
+    return row.ownerUserId === m.auth.userId;
+  }
+
+  /** §5.4: only the owner, or a holder of report.view.share with ORG scope (shared views), may change or delete a view */
+  private canEdit(m: Me, row: Row) {
+    if (row.isSystem || !m.writes) return false;
+    return this.mine(m, row) || (row.visibility === 'SHARED' && m.sharesAll);
+  }
+
+  private async owners(tx: Tx, rows: readonly Row[]): Promise<Map<string, string>> {
+    const ids = [...new Set(rows.map((r) => r.ownerUserId).filter((x): x is string => !!x))];
+    if (!ids.length) return new Map();
+    const users = await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } });
+    return new Map(users.map((u) => [u.id, u.fullName]));
+  }
+
+  private head(m: Me, row: Row, names: ReadonlyMap<string, string>): View {
+    const owner = row.ownerUserId;
+    const mine = this.mine(m, row);
+    return {
+      id: row.id,
+      name: row.name,
+      source: row.source as View['source'],
+      report: row.reportCode,
+      query: null,
+      withheld: false,
+      owner: { id: owner, name: owner ? (names.get(owner) ?? '') : (ORGANIZATION[m.language] ?? 'Organization') },
+      mine,
+      visibility: row.visibility as View['visibility'],
+      // which roles see a view is for the owner and for those who manage sharing
+      roleIds: mine || m.sharesAll ? row.sharedRoleIds : [],
+      system: row.isSystem,
+      canEdit: this.canEdit(m, row),
+      canShare: this.canEdit(m, row) && m.shares,
+      version: row.version,
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  async list(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+  ): Promise<z.input<typeof SavedViewList>> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = await this.me(tx, auth, authz, modules);
+      const rows = await tx.savedReportView.findMany({
+        where: this.reachable(m),
+        orderBy: [{ isSystem: 'desc' }, { name: 'asc' }, { id: 'asc' }],
+      });
+      const opens = this.opener(tx, m);
+      const open: Row[] = [];
+      for (const r of rows) if (await opens(r)) open.push(r);
+      const names = await this.owners(tx, open);
+      return { views: open.map((r) => this.head(m, r, names)) };
+    });
+  }
+
+  /** Shared and system views of others for the catalogue of reports (`GET /reports`). */
+  async catalogue(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>) {
+    const { views } = await this.list(auth, authz, modules);
+    return views.filter((v) => !v.mine).map((v) => ({ id: v.id, name: v.name, report: v.report ?? null }));
+  }
+
+  async get(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, id: string): Promise<View> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = await this.me(tx, auth, authz, modules);
+      const { row, d } = await this.find(tx, m, id);
+      const masked = await this.mask(tx, m, row, d);
+      const head = this.head(m, row, await this.owners(tx, [row]));
+      return { ...head, query: masked.query, withheld: masked.dropped.length > 0 };
+    });
+  }
+
+  // ───────────────────────────── withheld values ─────────────────────────────
+
+  /**
+   * §5.4 "Nothing leaks through the view itself": a person, node, customer or team outside my access becomes
+   * `{ restricted: true }`; free text on a name, phone or e-mail field, and any value of a field I may not use, is
+   * `{ hidden: true }` for everybody but the owner (P11-B140). `dropped` names the filters that lost a value.
+   */
+  private async mask(tx: Tx, m: Me, row: Row, d: DatasetDef | null): Promise<{ query: unknown; dropped: string[] }> {
+    if (row.source === 'BUILDER') return this.maskBuilder(tx, m, row, d!);
+    return this.maskStandard(tx, m, row);
+  }
+
+  private async maskBuilder(tx: Tx, m: Me, row: Row, d: DatasetDef) {
+    const q = row.query as Query;
+    const byKey = new Map(d.fields.map((f) => [f.key, f]));
+    const owner = this.mine(m, row);
+    const texts = await BuilderTexts.load(tx, m.language, [d]);
+    const dropped: string[] = [];
+    const filters: Query['filters'] = [];
+    for (const [i, x] of (q.filters ?? []).entries()) {
+      const f = byKey.get(x.field);
+      if (!f || x.value === undefined) {
+        filters.push(x);
+        continue;
+      }
+      const open = fieldOpen(f, m.viewer);
+      const label = f.sensitivity === 'RESTRICTED' && !open ? 'a field' : texts.text(f.labels, f.term);
+      if (!open || (!owner && f.personal && f.type === 'text')) {
+        filters.push({ ...x, value: HIDDEN as never });
+        dropped.push(label);
+        continue;
+      }
+      if (!ID_TYPES.has(f.type)) {
+        filters.push(x);
+        continue;
+      }
+      const ids = (Array.isArray(x.value) ? x.value : [x.value]).map(String);
+      const out = new Set(await this.outside(tx, m, d, f, ids, `filters.${i}.value`));
+      if (!out.size) {
+        filters.push(x);
+        continue;
+      }
+      dropped.push(label);
+      const value = Array.isArray(x.value) ? ids.map((v) => (out.has(v) ? RESTRICTED : v)) : RESTRICTED;
+      filters.push({ ...x, value: value as never });
+    }
+    return { query: { ...q, filters }, dropped };
+  }
+
+  /** Ids of one filter that the openings of this dataset for this person would not show */
+  private async outside(tx: Tx, m: Me, d: DatasetDef, f: FieldDef, ids: string[], path: string) {
+    const valid = ids.filter((x) => UUID.test(x));
+    const open = this.access.visible(m.auth, [[PERM.reportStandardView, ...d.viewKeys, ...(f.requires ?? [])]]);
+    const out = valid.length
+      ? await idsOutside(tx, this.access.figures.scope, open, { field: f, ids: valid, path }, m.ctx.today)
+      : [];
+    return [...out, ...ids.filter((x) => !valid.includes(x))];
+  }
+
+  private async maskStandard(tx: Tx, m: Me, row: Row) {
+    const q = StandardViewQuery.parse(row.query);
+    const { open } = await this.reports.opened(tx, m.auth, m.viewer, row.reportCode!);
+    const filters: Record<string, unknown> = { ...q.filters };
+    const dropped: string[] = [];
+    for (const key of STANDARD_IDS) {
+      const id = q.filters[key];
+      if (id === undefined) continue;
+      try {
+        await this.access.assertFilters(tx, m.auth, open, { [key]: id }, m.ctx.today);
+      } catch (e) {
+        if (!isNotFound(e)) throw e;
+        filters[key] = RESTRICTED;
+        dropped.push(key);
+      }
+    }
+    return { query: { ...q, filters }, dropped };
+  }
+
+  // ───────────────────────────── writing ─────────────────────────────
+
+  /** The query as the person may save it: checked as an own request of theirs (400, 403, 404 as in §5.3 / §8.2). */
+  private async checked(tx: Tx, m: Me, source: string, report: string | null, query: unknown): Promise<unknown> {
+    if (source === 'BUILDER') {
+      const q = parse(ReportQuery, query, 'query');
+      const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportBuilderUse);
+      const texts = await BuilderTexts.load(tx, m.language, [d]);
+      const p = plan(d, q, m.viewer, m.ctx, texts, 'OWN');
+      const open = this.builder.openings(m, d, p, PERM.reportBuilderUse);
+      for (const f of p.ids)
+        if ((await idsOutside(tx, this.access.figures.scope, open, f, m.ctx.today)).length) throw notFound();
+      return q;
+    }
+    const q = parse(StandardViewQuery, query, 'query');
+    const c = await this.figures.context(tx, m.auth, m.authz, m.modules, new Date());
+    await this.reports.prepare(tx, c, report!, { filters: q.filters, columns: q.columns, sort: q.sort });
+    return q;
+  }
+
+  /** §5.4: sharing needs report.view.share; the roles must be active roles of this organization. */
+  private async share(
+    tx: Tx,
+    m: Me,
+    s: Share | undefined,
+    current?: Row,
+  ): Promise<Pick<Row, 'visibility' | 'sharedRoleIds'>> {
+    if (!s) return { visibility: current?.visibility ?? 'PRIVATE', sharedRoleIds: current?.sharedRoleIds ?? [] };
+    const before = current ?? { visibility: 'PRIVATE', sharedRoleIds: [] as string[] };
+    const changes = before.visibility !== s.visibility || !sameSet(before.sharedRoleIds, s.roleIds);
+    if (changes && !m.shares)
+      throw new AppError('FORBIDDEN', 'You may not share views', {
+        permission: PERM.reportViewShare,
+        missing: [PERM.reportViewShare],
+      });
+    if (s.visibility === 'PRIVATE') {
+      if (s.roleIds.length)
+        throw invalid('A private view has no roles', [{ path: 'share.roleIds', code: 'NOT_ALLOWED' }]);
+      return { visibility: 'PRIVATE', sharedRoleIds: [] };
+    }
+    const roleIds = [...new Set(s.roleIds)];
+    if (roleIds.length) {
+      const live = await tx.role.findMany({
+        where: { id: { in: roleIds }, status: 'ACTIVE', deletedAt: null },
+        select: { id: true },
+      });
+      const ok = new Set(live.map((r) => r.id));
+      const issues = s.roleIds.flatMap((r, i) =>
+        ok.has(r) ? [] : [{ path: `share.roleIds.${i}`, code: 'NOT_FOUND', params: { list: 'roles' } }],
+      );
+      if (issues.length) throw invalid('Only active roles of this organization', issues);
+    }
+    return { visibility: 'SHARED', sharedRoleIds: roleIds };
+  }
+
+  private async room(tx: Tx, m: Me) {
+    const n = await tx.savedReportView.count({ where: { ownerUserId: m.auth.userId, deletedAt: null } });
+    if (n >= BUILDER_LIMITS.viewsPerPerson)
+      throw invalid('Too many saved views', [
+        { path: 'view', code: 'TOO_MANY', params: { max: BUILDER_LIMITS.viewsPerPerson } },
+      ]);
+  }
+
+  private async saved<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (e) {
+      if (isUniqueViolation(e))
+        throw new AppError('DUPLICATE', 'You already have a view with this name', [
+          { path: 'name', code: 'DUPLICATE' },
+        ]);
+      throw e;
+    }
+  }
+
+  async create(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: z.output<typeof SavedViewCreate>,
+  ): Promise<View> {
+    return this.saved(() =>
+      this.prisma.withTenant(auth.tenantId, async (tx) => {
+        const m = await this.me(tx, auth, authz, modules);
+        const v = input.view;
+        const report = v.source === 'STANDARD' ? v.report : null;
+        const query = await this.checked(tx, m, v.source, report, v.query);
+        const sharing = await this.share(tx, m, input.share);
+        await this.room(tx, m);
+        const row = await tx.savedReportView.create({
+          data: {
+            tenantId: auth.tenantId,
+            ownerUserId: auth.userId,
+            name: v.name,
+            source: v.source,
+            reportCode: report,
+            query: query as object,
+            ...sharing,
+          },
+        });
+        await this.record(tx, m, 'report.view.created', row);
+        return this.head(m, row, await this.owners(tx, [row]));
+      }),
+    );
+  }
+
+  async update(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    id: string,
+    input: z.output<typeof SavedViewUpdate>,
+  ): Promise<View> {
+    return this.saved(() =>
+      this.prisma.withTenant(auth.tenantId, async (tx) => {
+        const m = await this.me(tx, auth, authz, modules);
+        const { row } = await this.find(tx, m, id);
+        this.mayEdit(m, row);
+        const query =
+          input.query === undefined ? undefined : await this.checked(tx, m, row.source, row.reportCode, input.query);
+        const sharing = await this.share(tx, m, input.share, row);
+        const done = await tx.savedReportView.updateMany({
+          where: { id: row.id, version: input.version, deletedAt: null },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(query !== undefined ? { query: query as object } : {}),
+            ...sharing,
+            version: { increment: 1 },
+            updatedAt: new Date(),
+          },
+        });
+        if (!done.count)
+          throw new AppError('CONFLICT', 'The view was changed in the meantime', {
+            reason: 'VERSION_MISMATCH',
+            version: row.version,
+          });
+        const now = await tx.savedReportView.findUniqueOrThrow({ where: { id: row.id } });
+        const shared = now.visibility !== row.visibility || !sameSet(now.sharedRoleIds, row.sharedRoleIds);
+        await this.record(tx, m, shared ? 'report.view.shared' : 'report.view.updated', now, {
+          before: { visibility: row.visibility, roleIds: row.sharedRoleIds, version: row.version },
+        });
+        return this.head(m, now, await this.owners(tx, [now]));
+      }),
+    );
+  }
+
+  private mayEdit(m: Me, row: Row) {
+    if (this.canEdit(m, row)) return;
+    throw new AppError('FORBIDDEN', row.isSystem ? 'A system view cannot be changed' : 'You may not change this view', {
+      reason: row.isSystem ? 'SYSTEM_VIEW' : 'NOT_OWNER',
+    });
+  }
+
+  /** Deleting a view; a system view is hidden for the organization by a holder of report.view.share with ORG scope. */
+  async remove(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    id: string,
+  ): Promise<{ id: string; deleted: true }> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = await this.me(tx, auth, authz, modules);
+      const { row } = await this.find(tx, m, id);
+      if (row.isSystem) {
+        if (!(m.sharesAll && m.writes))
+          throw new AppError('FORBIDDEN', 'You may not hide this view', { reason: 'SYSTEM_VIEW' });
+      } else this.mayEdit(m, row);
+      await tx.savedReportView.update({ where: { id: row.id }, data: { deletedAt: new Date() } });
+      await this.record(tx, m, row.isSystem ? 'report.view.hidden' : 'report.view.deleted', row);
+      return { id: row.id, deleted: true as const };
+    });
+  }
+
+  /** A copy of a view the person may open, as their own private view, without the values withheld from them. */
+  async copy(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    id: string,
+    input: z.output<typeof SavedViewCopy>,
+  ): Promise<z.input<typeof SavedViewCopied>> {
+    return this.saved(() =>
+      this.prisma.withTenant(auth.tenantId, async (tx) => {
+        const m = await this.me(tx, auth, authz, modules);
+        const { row, d } = await this.find(tx, m, id);
+        const masked = await this.mask(tx, m, row, d);
+        const query = withoutWithheld(row.source, masked.query);
+        const checked = await this.checked(tx, m, row.source, row.reportCode, query);
+        await this.room(tx, m);
+        const name = input.name ?? (await this.freeName(tx, m, row.name));
+        const copy = await tx.savedReportView.create({
+          data: {
+            tenantId: auth.tenantId,
+            ownerUserId: auth.userId,
+            name,
+            source: row.source,
+            reportCode: row.reportCode,
+            query: checked as object,
+          },
+        });
+        await this.record(tx, m, 'report.view.copied', copy, { from: row.id, dropped: masked.dropped.length });
+        return { view: this.head(m, copy, await this.owners(tx, [copy])), dropped: masked.dropped };
+      }),
+    );
+  }
+
+  /** The name itself when free, else "Name (2)", "Name (3)", … among the person's views */
+  private async freeName(tx: Tx, m: Me, name: string): Promise<string> {
+    const base = name.slice(0, 110);
+    const rows = await tx.savedReportView.findMany({
+      where: { ownerUserId: m.auth.userId, deletedAt: null, name: { startsWith: base, mode: 'insensitive' } },
+      select: { name: true },
+    });
+    const taken = new Set(rows.map((x) => x.name.toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    let n = 2;
+    while (taken.has(`${base} (${n})`.toLowerCase())) n++;
+    return `${base} (${n})`;
+  }
+
+  // ───────────────────────────── the run ─────────────────────────────
+
+  /** A run of a view with the viewer's own scope, rights, modules and language (§5.4). */
+  async run(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    id: string,
+    input: z.output<typeof SavedViewRun>,
+  ): Promise<z.input<typeof SavedViewResult>> {
+    const { row, restricted } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = await this.me(tx, auth, authz, modules);
+      const found = await this.find(tx, m, id);
+      if (found.row.source === 'BUILDER') return { row: found.row, restricted: false };
+      return { row: found.row, restricted: (await this.maskStandard(tx, m, found.row)).dropped.length > 0 };
+    });
+    const view = { id: row.id, name: row.name, source: row.source as View['source'], report: row.reportCode };
+    if (row.source === 'BUILDER') {
+      const builder = await this.builder.guarded(auth, async (tx) => {
+        const m = await this.me(tx, auth, authz, modules);
+        const q = row.query as Query;
+        const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportStandardView);
+        return this.builder.answer(tx, m, d, q, { mode: 'STORED', opener: PERM.reportStandardView, ...input });
+      });
+      return { view, builder, report: null, restricted: builder.restricted };
+    }
+    // §5.4: a stored view naming something outside my access has no rows, and no name is shown
+    if (restricted) return { view, builder: null, report: null, restricted: true };
+    const q = StandardViewQuery.parse(row.query);
+    const report = await this.reports.run(auth, authz, modules, row.reportCode!, {
+      filters: q.filters,
+      columns: q.columns,
+      sort: q.sort,
+      ...input,
+    });
+    return { view, builder: null, report, restricted: false };
+  }
+
+  private async record(tx: Tx, m: Me, action: string, row: Row, extra: Record<string, unknown> = {}) {
+    await this.audit.record(tx, {
+      tenantId: m.auth.tenantId,
+      actorUserId: m.auth.userId,
+      action,
+      entity: 'saved_report_view',
+      entityId: row.id,
+      metadata: {
+        name: row.name,
+        source: row.source,
+        report: row.reportCode,
+        visibility: row.visibility,
+        roleIds: row.sharedRoleIds,
+        ...extra,
+      },
+    });
+  }
+}
+
+function parse<T extends z.ZodType>(schema: T, value: unknown, at: string): z.output<T> {
+  const r = schema.safeParse(value);
+  if (r.success) return r.data;
+  throw invalid(
+    'The query is not valid',
+    r.error.issues.map((i) => ({ path: [at, ...i.path.map(String)].join('.'), code: 'INVALID' })),
+  );
+}
+
+function sameSet(a: readonly string[], b: readonly string[]) {
+  const x = new Set(a);
+  return x.size === new Set(b).size && b.every((v) => x.has(v));
+}
+
+const isWithheld = (v: unknown): boolean =>
+  typeof v === 'object' &&
+  v !== null &&
+  !Array.isArray(v) &&
+  ((v as { restricted?: unknown }).restricted === true || (v as { hidden?: unknown }).hidden === true);
+
+/** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
+function withoutWithheld(source: string, query: unknown): unknown {
+  if (source === 'BUILDER') {
+    const q = query as Query;
+    const filters: Query['filters'] = [];
+    for (const x of q.filters ?? []) {
+      if (Array.isArray(x.value)) {
+        const left = (x.value as unknown[]).filter((v) => !isWithheld(v));
+        if (left.length === x.value.length) filters.push(x);
+        else if (left.length && (x.op === 'in' || x.op === 'notIn')) filters.push({ ...x, value: left as never });
+      } else if (!isWithheld(x.value)) filters.push(x);
+    }
+    return { ...q, filters };
+  }
+  const q = query as Standard;
+  return { ...q, filters: Object.fromEntries(Object.entries(q.filters).filter(([, v]) => !isWithheld(v))) };
+}
