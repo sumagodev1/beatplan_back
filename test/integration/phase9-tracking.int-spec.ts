@@ -427,6 +427,19 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     expect(live.find((x) => x.userId === A.userId)).toMatchObject({ status: 'OFFLINE', notTrackingReason: 'OFFLINE' });
     await batch([sample(0.5)]);
     expect(await h.owner.trackingAlert.count({ where: { userId: A.userId, kind: 'OFFLINE', endedAt: null } })).toBe(0);
+    // Phase 11: positions recorded before the episode began and uploaded late leave it open (they used to end it, with an
+    // end before its start); one recorded after its start ends it
+    const started = new Date(Date.now() - 5 * 60_000);
+    const alert = await h.owner.trackingAlert.create({
+      data: { tenantId: A.tenantId, userId: A.userId, kind: 'GPS_OFF', startedAt: started },
+    });
+    expect(await batch([sample(9), sample(8)])).toMatchObject({ stored: 2 });
+    expect(await h.owner.trackingAlert.findUniqueOrThrow({ where: { id: alert.id } })).toMatchObject({ endedAt: null });
+    const after = sample(0.2);
+    expect(await batch([after])).toMatchObject({ stored: 1 });
+    expect(await h.owner.trackingAlert.findUniqueOrThrow({ where: { id: alert.id } })).toMatchObject({
+      endedAt: new Date(after.recordedAt),
+    });
     // summaries of "yesterday" = today when run for tomorrow. The samples of this file are "minutes ago": from 00:00
     // IST the older ones belong to yesterday's organization day, were uploaded late and marked (user, day) dirty
     // (review M9) — the same run summarizes those too, one summary each, and clears the marks
