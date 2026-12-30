@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { ReportDefinition as Row } from '../../generated/prisma/client.js';
 import { logger } from '../../common/logging/logger.js';
 import type { Tx } from '../../prisma/prisma.service.js';
-import { ReportDatasets } from './report-datasets.js';
+import { ReportDatasets, type TextSource } from './report-datasets.js';
 import type { ChartDef, ColumnDef, DetailDef, FilterDef, Labels, Preset, ReportDef } from './report-types.js';
 
 export type LoadedReport = {
@@ -63,6 +63,11 @@ export class ReportDefinitions {
     });
   }
 
+  /** The texts of these reports in one language: labels, the organization's own words, its lists and codes. */
+  texts(tx: Tx, language: string, defs: readonly ReportDef[]): Promise<ReportTexts> {
+    return ReportTexts.load(tx, language, defs, this.datasets.texts);
+  }
+
   private read(r: Row): ReportDef | null {
     if (!r.dataset || !r.defaultSort) return null;
     return {
@@ -97,9 +102,15 @@ export class ReportTexts {
     private readonly own: ReadonlyMap<string, Partial<Labels>>,
     private readonly lists: ReadonlyMap<string, ReadonlyMap<string, string>>,
     private readonly workflows: ReadonlyMap<string, ReadonlyMap<string, string>>,
+    private readonly others: ReadonlyMap<string, ReadonlyMap<string, string>>,
   ) {}
 
-  static async load(tx: Tx, language: string, defs: readonly ReportDef[]): Promise<ReportTexts> {
+  static async load(
+    tx: Tx,
+    language: string,
+    defs: readonly ReportDef[],
+    sources: ReadonlyMap<string, TextSource>,
+  ): Promise<ReportTexts> {
     const fields = defs.flatMap((d) => [...d.columns, ...(d.detail?.columns ?? []), ...d.filters]);
     const terms = [...new Set([...defs.map((d) => d.term), ...fields.map((c) => c.term)])].filter(
       (k): k is string => !!k,
@@ -124,11 +135,17 @@ export class ReportTexts {
       m.set(v.code, ReportTexts.pick(v.labels, language) || v.code);
       lists.set(v.list, m);
     }
+    const others = new Map<string, ReadonlyMap<string, string>>();
+    for (const name of new Set(fields.flatMap((c) => c.texts ?? []))) {
+      const found = [...((await sources.get(name)?.(tx)) ?? [])];
+      others.set(name, new Map(found.map(([code, l]) => [code, ReportTexts.pick(l, language) || code])));
+    }
     return new ReportTexts(
       language,
       new Map(own.map((t) => [t.key, t.labels as Partial<Labels>])),
       lists,
       await ReportTexts.states(tx, language, [...new Set(fields.flatMap((c) => c.workflow ?? []))]),
+      others,
     );
   }
 
@@ -161,8 +178,14 @@ export class ReportTexts {
   }
 
   /** Codes → texts of a column or filter: the data of the organization and the texts of the definition. */
-  values(c: Pick<ColumnDef, 'list' | 'workflow' | 'values'>): ReadonlyMap<string, string> {
-    const own = c.workflow ? this.workflows.get(c.workflow) : c.list ? this.lists.get(c.list) : undefined;
+  values(c: Pick<ColumnDef, 'list' | 'workflow' | 'texts' | 'values'>): ReadonlyMap<string, string> {
+    const own = c.texts
+      ? this.others.get(c.texts)
+      : c.workflow
+        ? this.workflows.get(c.workflow)
+        : c.list
+          ? this.lists.get(c.list)
+          : undefined;
     // codes that only the report itself knows ("no outcome") stand after those of the organization
     return new Map([...(own ?? []), ...(c.values ?? []).map((v) => [v.code, this.text(v.labels)] as const)]);
   }

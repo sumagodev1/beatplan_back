@@ -1,7 +1,9 @@
 import { logger } from '../../common/logging/logger.js';
+import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ReportDatasets } from './report-datasets.js';
 import { ReportDefinitions } from './report-definitions.js';
+import type { Labels, ReportDef } from './report-types.js';
 
 describe('ReportDefinitions', () => {
   it('leaves a report out whose definition does not fit its dataset, and names it once in the log', async () => {
@@ -25,5 +27,34 @@ describe('ReportDefinitions', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('takes the texts of codes from the module that registered them; without one the report is left out', async () => {
+    const datasets = new ReportDatasets();
+    datasets.register({ key: 'x', columns: ['type'], filters: [], source: () => Prisma.sql`SELECT 1` });
+    const def = {
+      dataset: 'x',
+      columns: [{ key: 'type', labels: { en: 'Type' }, type: 'LABEL', texts: 'kinds' }],
+      filters: [],
+    } as unknown as ReportDef;
+    expect(datasets.complete(def)).toBe(false);
+
+    datasets.registerTexts('kinds', () =>
+      Promise.resolve(
+        new Map<string, Partial<Labels>>([
+          ['b', { en: 'Bee', hi: 'बी' }],
+          ['a', { en: 'Ay' }],
+          ['c', {}],
+        ]),
+      ),
+    );
+    expect(datasets.complete(def)).toBe(true);
+    const texts = await new ReportDefinitions(datasets).texts({} as Tx, 'hi', [def]);
+    expect([...texts.values(def.columns[0]!)]).toEqual([
+      ['b', 'बी'],
+      ['a', 'Ay'],
+      ['c', 'c'],
+    ]);
+    expect(() => datasets.registerTexts('kinds', () => Promise.resolve(new Map()))).toThrow(/twice/);
   });
 });

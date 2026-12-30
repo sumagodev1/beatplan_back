@@ -38,6 +38,8 @@ export type ColumnDef = {
   /** LABEL, LABELS: master list or states of a workflow of the organization with the texts, and codes with their own */
   list?: string;
   workflow?: string;
+  /** Codes with texts that another module knows, by the name it registered them with (`ReportDatasets.registerTexts`) */
+  texts?: string;
   values?: CodedLabels;
 };
 export type FilterDef = {
@@ -48,6 +50,7 @@ export type FilterDef = {
   /** SELECT: codes of a master list or of the states of a workflow of the organization, and fixed codes with their texts */
   list?: string;
   workflow?: string;
+  texts?: string;
   values?: CodedLabels;
   /** SELECT: only one choice at a time */
   single?: true;
