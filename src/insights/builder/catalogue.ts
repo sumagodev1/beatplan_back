@@ -9,6 +9,7 @@ import type { Viewer } from '../kpi/catalogue.js';
 import type { Labels } from '../reports/report-types.js';
 import type { DatasetDef, FieldDef, Owner } from './builder-types.js';
 import { CORE_DATASETS } from './datasets/core.js';
+import { ageingFields } from './datasets/ageing.js';
 import { customFields } from './datasets/custom.js';
 import { COMMON as C, field, L, LOCATION } from './datasets/fields.js';
 
@@ -82,7 +83,11 @@ export async function loadDatasets(tx: Tx): Promise<DatasetDef[]> {
   const records = entities.map((e) =>
     recordDataset(e.key, { ...(e.labels ?? {}), en: e.labels?.en || e.key }, asDefinition(e.definition)),
   );
-  return [...core, ...records];
+  // §5.5: the ageing of records with a workflow
+  return [...core, ...records].map((d) => {
+    const ageing = ageingFields(d);
+    return ageing.length ? { ...d, fields: [...d.fields, ...ageing] } : d;
+  });
 }
 
 /** The keys that open the dataset for the builder: its own view keys besides the key that opens the builder. */

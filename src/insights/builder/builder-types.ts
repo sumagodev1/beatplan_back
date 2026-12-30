@@ -52,6 +52,8 @@ export type FieldDef = {
    * owner reads it (§5.4)
    */
   personal?: boolean;
+  /** number: whole values (days), shown without decimals */
+  whole?: boolean;
   /** Defaults by type; a field can switch one off */
   groupable?: boolean;
   sortable?: boolean;
