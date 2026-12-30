@@ -25,7 +25,7 @@ import { columnOpen, PICKER_OF, pickersOf, refuseReport, ReportAccess, reportSet
 import { ReportDatasets } from './report-datasets.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
-import { type LoadedReport, ReportDefinitions, ReportTexts } from './report-definitions.js';
+import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
 import { type ChartPoint, type ReportCursor, ReportReader, type Sort } from './report-reader.js';
 import type {
   ChartDef,
@@ -149,7 +149,7 @@ export class ReportsService {
   }
 
   private async texts(tx: Tx, auth: AuthContext, reports: readonly LoadedReport[]): Promise<ReportTexts> {
-    return ReportTexts.load(
+    return this.definitions.texts(
       tx,
       await this.figures.languageOf(tx, auth),
       reports.map((r) => r.def),
@@ -218,7 +218,7 @@ export class ReportsService {
       throw invalid('This report has no rows behind its rows', [{ path: 'groupKey', code: 'NOT_ALLOWED' }]);
     const asked = group === null ? report.def : detailOf(report.def, report.def.detail!);
     const ds = this.datasets.get(asked.dataset)!;
-    const texts = await ReportTexts.load(tx, c.language, [asked]);
+    const texts = await this.definitions.texts(tx, c.language, [asked]);
     const pickers = pickersOf(asked, c.viewer);
     const chosen = Object.entries(PICKER_OF).filter(([k]) => rest[k] !== undefined);
     for (const [k, kind] of chosen)
@@ -311,7 +311,7 @@ export class ReportsService {
         const list = Array.isArray(v) ? v : [v];
         if (f.single && list.length > 1) issues.push({ path, code: 'OUT_OF_RANGE', params: { max: 1 } });
         else if (list.every((x): x is string => typeof x === 'string' && codes.has(x))) out[key] = list;
-        else issues.push({ path, code: 'NOT_IN_LIST', params: { list: f.list ?? f.workflow ?? key } });
+        else issues.push({ path, code: 'NOT_IN_LIST', params: { list: f.list ?? f.workflow ?? f.texts ?? key } });
       }
     }
     return out;
