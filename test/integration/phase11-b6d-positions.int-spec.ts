@@ -5,10 +5,16 @@ import path from 'node:path';
 import { parseCsv } from '../../src/common/export/csv-parse.js';
 import { readJpegExif } from '../../src/files/content.js';
 import { ExportRunner } from '../../src/insights/exports/export-runner.js';
+import { APP_CONFIG } from '../../src/config/config.module.js';
+import type { AppConfig } from '../../src/config/config.schema.js';
+import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
+import { RELOAD_SETTING, reloadSlotMs } from '../../src/rbac/position-access.js';
+import { encodeCursor } from '../../src/sync/cursor.js';
 import { STANDARD_REPORTS } from '../../prisma/seed-reports.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { RPT, rptFix } from '../fixtures/rpt-fix.js';
 import { jpegWithExif, sha256 } from '../support/files.js';
+import { chunk, heic, png, riff, webp } from '../support/images.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -16,6 +22,8 @@ import {
   type Harness,
   login,
   type Session,
+  platformLogin,
+  syncOp,
   webLogin,
   type WebSession,
 } from '../support/harness.js';
@@ -124,6 +132,13 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
         mobile: '9000008302',
         places: [],
         grants: [{ scope: 'ORG', keys: [...KEYS, 'gps.timeline.view'] }],
+      },
+      // the audit trail: every right there is, still no position (P11-C83)
+      auditor: {
+        name: 'Pos auditor',
+        mobile: '9000008303',
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...KEYS, 'gps.timeline.view', 'audit.log.view', 'audit.log.export'] }],
       },
     };
     for (const [k, v] of Object.entries(viewers)) ids[k] = await addFixViewer(h, f, v);
@@ -506,50 +521,51 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
 
   // ───────────────────────────── photos ─────────────────────────────
 
+  const upload = async (body: Buffer, mime = 'image/jpeg') => {
+    const t = (
+      await h
+        .http()
+        .post(`${api}/files/presign-upload`)
+        .set({ ...phone.Pos!.headers, 'Idempotency-Key': randomUUID() })
+        .send({
+          purpose: 'VISIT_PHOTO',
+          mime,
+          sizeBytes: body.length,
+          sha256: sha256(body),
+          parent: { type: 'visit', id: visits.D640 },
+        })
+        .expect(200)
+    ).body.data as { fileId: string; url: string; headers: Record<string, string> };
+    const u = new URL(t.url);
+    await h
+      .http()
+      .put(u.pathname + u.search)
+      .set('Content-Type', t.headers['Content-Type'] ?? mime)
+      .send(body)
+      .expect(200);
+    await h
+      .http()
+      .post(`${api}/files/${t.fileId}/complete`)
+      .set(phone.Pos!.headers)
+      .send({ sha256: sha256(body) })
+      .expect(200);
+    return t.fileId;
+  };
+  const fetch = async (url: string) =>
+    (
+      await h
+        .http()
+        .get(new URL(url).pathname + new URL(url).search)
+        .buffer(true)
+        .parse((res, done) => {
+          const parts: Buffer[] = [];
+          res.on('data', (c: Buffer) => parts.push(c));
+          res.on('end', () => done(null, Buffer.concat(parts)));
+        })
+        .expect(200)
+    ).body as Buffer;
+
   it('a photo of somebody else: delivered without its position, the original unchanged; unreadable → 409', async () => {
-    const upload = async (body: Buffer) => {
-      const t = (
-        await h
-          .http()
-          .post(`${api}/files/presign-upload`)
-          .set({ ...phone.Pos!.headers, 'Idempotency-Key': randomUUID() })
-          .send({
-            purpose: 'VISIT_PHOTO',
-            mime: 'image/jpeg',
-            sizeBytes: body.length,
-            sha256: sha256(body),
-            parent: { type: 'visit', id: visits.D640 },
-          })
-          .expect(200)
-      ).body.data as { fileId: string; url: string; headers: Record<string, string> };
-      const u = new URL(t.url);
-      await h
-        .http()
-        .put(u.pathname + u.search)
-        .set('Content-Type', t.headers['Content-Type'] ?? 'image/jpeg')
-        .send(body)
-        .expect(200);
-      await h
-        .http()
-        .post(`${api}/files/${t.fileId}/complete`)
-        .set(phone.Pos!.headers)
-        .send({ sha256: sha256(body) })
-        .expect(200);
-      return t.fileId;
-    };
-    const fetch = async (url: string) =>
-      (
-        await h
-          .http()
-          .get(new URL(url).pathname + new URL(url).search)
-          .buffer(true)
-          .parse((res, done) => {
-            const parts: Buffer[] = [];
-            res.on('data', (c: Buffer) => parts.push(c));
-            res.on('end', () => done(null, Buffer.concat(parts)));
-          })
-          .expect(200)
-      ).body as Buffer;
     const original = jpegWithExif();
     const id = await upload(original);
     const download = (who: WebSession) =>
@@ -583,5 +599,307 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       message: 'Only people who may see locations can open this photo.',
       details: expect.objectContaining({ reason: 'POSITION_NOT_REMOVABLE' }),
     });
+  });
+  it('PNG, WebP and HEIC through the real route: the copy has no position, the original stays, the owner gets it', async () => {
+    const tiff = () => Buffer.from(jpegWithExif().subarray(12, 12 + 178));
+    const exif = (b: Buffer) => b.toString('latin1').includes('GPS') || b.includes(tiff().subarray(130, 178));
+    const kinds: [string, Buffer][] = [
+      ['image/png', png(chunk('eXIf', tiff()))],
+      ['image/webp', webp(riff('EXIF', Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff()])))],
+      ['image/heic', heic(tiff())],
+    ];
+    for (const [mime, original] of kinds) {
+      const id = await upload(original, mime);
+      const ask = (who: WebSession | Session) =>
+        h
+          .http()
+          .post(`${api}/files/${id}/presign-download`)
+          .set({ ...who.headers, 'Idempotency-Key': randomUUID() });
+      const lead = await ask(s.lead!);
+      expect(lead.status, `${mime} ${JSON.stringify(lead.body)}`).toBe(200);
+      expect(lead.body.data.positionRemoved, mime).toBe(true);
+      const copy = await fetch(lead.body.data.url as string);
+      expect(copy.length, mime).toBe(original.length);
+      // the rationals of the coordinates are gone, the original still has them
+      expect(copy.includes(tiff().subarray(130, 178)), mime).toBe(false);
+      expect(exif(original)).toBe(true);
+      const own = await ask(phone.Pos!).expect(200);
+      expect(own.body.data.positionRemoved, mime).toBeUndefined();
+      expect((await fetch(own.body.data.url as string)).equals(original), mime).toBe(true);
+    }
+  });
+
+  it('hand-over conflicts: positions of the sender only for who may see them, on the web and on the phone', async () => {
+    const k = await h.owner.visitHandoverConflict.create({
+      data: {
+        tenantId: org.f.tenantId,
+        visitId: visits.D640!,
+        operationId: randomUUID(),
+        submittedBy: org.p.Pos!,
+        heldBy: org.p.Joint!,
+        handedOverAt: ist(RPT.mon, '12:00'),
+        plannedDate: new Date(`${RPT.mon}T00:00:00Z`),
+        cause: 'AFTER_HANDOVER',
+        op: 'UPDATE',
+        action: 'CHECK_IN',
+        clientTime: ist(RPT.mon, '13:00'),
+        payload: { checkInLat: LAT, checkInLng: LNG, place: { latitude: LAT, longitude: LNG }, note: 'shop' },
+      },
+    });
+    type Conflict = { id: string; payload?: Record<string, unknown> | null; positionsHidden?: true };
+    const of = async (who: WebSession | Session, p: string) =>
+      (await ok<Conflict[]>(who, p)).find((x) => x.id === k.id)!;
+    const lead = await get(s.lead!, `/admin/visits/handover-conflicts?visitId=${visits.D640}`).expect(200);
+    noPlace(lead.body);
+    expect((lead.body.data as Conflict[]).find((x) => x.id === k.id)).toBeDefined();
+    const mgr = await of(s.mgr!, `/admin/visits/handover-conflicts?visitId=${visits.D640}`);
+    expect(JSON.stringify(mgr)).toContain(String(LAT));
+    // the phone: the sender gets what they sent, the one who held the visit no content and no place
+    expect(JSON.stringify(await of(phone.Pos!, '/mobile/visits/handover-conflicts'))).toContain(String(LAT));
+    const held = await get(phone.Joint!, '/mobile/visits/handover-conflicts').expect(200);
+    noPlace(held.body);
+  });
+
+  it('attendance: the day without the places of somebody else, the distances limited; the register has none', async () => {
+    const dayId = randomUUID();
+    await h.owner.attendanceDay.create({
+      data: {
+        id: dayId,
+        tenantId: org.f.tenantId,
+        userId: org.p.Pos!,
+        date: new Date(`${RPT.tue}T00:00:00Z`),
+        statusCode: 'PRESENT',
+        statusCodes: ['PRESENT'],
+        checkInAt: ist(RPT.tue, '09:00'),
+        checkOutAt: ist(RPT.tue, '18:00'),
+        checkInLat: LAT,
+        checkInLng: LNG,
+        checkInAccuracyM: 7,
+        checkInGeofence: { result: 'OUTSIDE', distanceM: 640, radiusM: 200, name: 'Office' },
+        source: 'SYNC',
+      },
+    });
+    await h.owner.attendanceEvent.create({
+      data: {
+        tenantId: org.f.tenantId,
+        dayId,
+        userId: org.p.Pos!,
+        date: new Date(`${RPT.tue}T00:00:00Z`),
+        kind: 'CHECK_IN',
+        at: ist(RPT.tue, '09:00'),
+        lat: LAT,
+        lng: LNG,
+        accuracyM: 7,
+        geofence: { result: 'OUTSIDE', distanceM: 7420, radiusM: 200, name: 'Office' },
+        source: 'SYNC',
+        data: { place: { latitude: LAT, longitude: LNG } },
+      },
+    });
+    type Day = {
+      day: Record<string, unknown>;
+      events: { lat: number | null; geofence: Record<string, unknown> | null }[];
+      positionsHidden?: true;
+    };
+    const lead = await get(s.lead!, `/admin/attendance/days/${dayId}`).expect(200);
+    noPlace(lead.body);
+    const d = lead.body.data as Day;
+    expect(d.positionsHidden).toBe(true);
+    expect(d.day.checkInGeofence).toMatchObject({
+      result: 'OUTSIDE',
+      distanceM: 700,
+      distanceRounded: true,
+      name: 'Office',
+    });
+    expect(d.events[0]!.geofence).toMatchObject({ distanceM: 1000, distanceOver: true, radiusM: 200 });
+    const m = await ok<Day>(s.mgr!, `/admin/attendance/days/${dayId}`);
+    expect(m.day).toMatchObject({ checkInLat: LAT, checkInGeofence: { distanceM: 640 } });
+    expect(m.events[0]).toMatchObject({ lat: LAT, geofence: { distanceM: 7420 } });
+    const register = await get(s.lead!, `/admin/attendance/register?from=${RPT.mon}&to=${RPT.sun}&userId=${org.p.Pos}`);
+    expect(register.status, JSON.stringify(register.body)).toBe(200);
+    noPlace(register.body);
+  });
+
+  it('a plan without the GPS module: exact for everybody who may see it, on the web and the phone; back again: limited', async () => {
+    const plan = async (enabled: boolean | null) => {
+      const key = { tenantId_featureKey: { tenantId: org.f.tenantId, featureKey: 'gps_tracking' } };
+      if (enabled === null) await h.owner.tenantEntitlementOverride.delete({ where: key });
+      else
+        await h.owner.tenantEntitlementOverride.upsert({
+          where: key,
+          create: { tenantId: org.f.tenantId, featureKey: 'gps_tracking', enabled, reason: 'test' },
+          update: { enabled },
+        });
+      await h.owner.tenant.update({ where: { id: org.f.tenantId }, data: { entitlementVersion: { increment: 1 } } });
+    };
+    type Pull = { changes: { id: string; record?: Record<string, unknown> }[]; hasMore: boolean; nextCursor: string };
+    const jointSees = async () => {
+      const d = await ok<Pull>(phone.Joint!, '/mobile/sync/pull?dataset=visits');
+      return d.changes.find((x) => x.id === visits.D640)?.record;
+    };
+    await plan(false);
+    try {
+      expect((await listed(s.lead!)).D7420).toBe('7420');
+      expect(await jointSees()).toMatchObject({ checkInLat: LAT, checkInDistanceM: 640 });
+    } finally {
+      await plan(null);
+    }
+    expect((await listed(s.lead!)).D7420).toBe('1000+~');
+    expect(await jointSees()).toMatchObject({ checkInLat: null, checkInDistanceM: 700 });
+  });
+  it('the audit trail never shows a position: list, CSV, the platform view and the support view (P11-C83)', async () => {
+    const tenantId = org.f.tenantId;
+    const place = { latitude: LAT, longitude: LNG };
+    // one entry of each kind that stores a position
+    const kinds = [
+      {
+        action: 'attendance.checked_in',
+        entity: 'attendance_day',
+        after: {
+          checkInLat: LAT,
+          checkInLng: LNG,
+          checkInAccuracyM: 7,
+          checkInGeofence: { result: 'OUTSIDE', distanceM: 640 },
+        },
+      },
+      {
+        action: 'attendance.checked_out',
+        entity: 'attendance_day',
+        before: { checkOutLat: null },
+        after: { check_out_lat: LAT, check_out_lng: LNG, check_out_accuracy_m: 9 },
+      },
+      { action: 'attendance.break_started', entity: 'attendance_day', metadata: { lat: LAT, lng: LNG, accuracyM: 5 } },
+      {
+        action: 'visit.checked_in',
+        entity: 'visit',
+        after: { checkInLat: LAT, checkInLng: LNG, checkInDistanceM: 640, radiusResult: 'OUTSIDE', place },
+        metadata: { radiusM: 200, events: [{ kind: 'CHECK_IN', location: place }] },
+      },
+      { action: 'visit.checked_out', entity: 'visit', after: { checkOutLat: LAT, checkOutLng: LNG } },
+      { action: 'file.uploaded', entity: 'file', metadata: { exif: { lat: LAT, lng: LNG } } },
+    ];
+    for (const k of kinds)
+      await h.owner.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId: org.p.Pos!,
+          entityId: randomUUID(),
+          channel: 'MOBILE',
+          ...k,
+          action: `rps.${k.action}`,
+        },
+      });
+    const list = await get(s.auditor!, '/admin/audit-logs?action=rps.&pageSize=50').expect(200);
+    expect((list.body.data as unknown[]).length).toBe(kinds.length);
+    noPlace(list.body);
+    const visit = (
+      list.body.data as { action: string; after: Record<string, unknown>; metadata: Record<string, unknown> }[]
+    ).find((x) => x.action === 'rps.visit.checked_in')!;
+    // hidden values are marked, at any depth; a setting with such a name stays
+    expect(visit.after).toMatchObject({
+      checkInLat: '[hidden]',
+      checkInDistanceM: '[hidden]',
+      place: { latitude: '[hidden]', longitude: '[hidden]' },
+    });
+    expect(visit.metadata).toMatchObject({ radiusM: 200, events: [{ kind: 'CHECK_IN', location: '[hidden]' }] });
+    // the file follows the same rule as the screen
+    const csv = await get(s.auditor!, '/admin/audit-logs/export.csv?action=rps.').expect(200);
+    const text = String(csv.text);
+    for (const x of WRITTEN) expect(text).not.toContain(x);
+    expect(parseCsv(text).rows.length).toBe(kinds.length);
+    expect(text).toContain('[hidden]');
+    // the platform: its view of the organization and the support view under a grant
+    const sa = await platformLogin(h);
+    const support = await platformLogin(h, ['PLATFORM_SUPPORT']);
+    const plat = (p: string, who = sa) => h.http().get(`${api}/platform${p}`).set(who.headers);
+    const own = await plat(`/tenants/${tenantId}/audit?action=rps.&pageSize=50`).expect(200);
+    expect((own.body.data as unknown[]).length).toBe(kinds.length);
+    noPlace(own.body);
+    await h
+      .http()
+      .post(`${api}/platform/tenants/${tenantId}/support-access`)
+      .set(sa.headers)
+      .send({ platformUserId: support.id, durationMinutes: 30, reason: 'Ticket RPS: positions', ticketRef: 'T-RPS' })
+      .expect(200);
+    const viewed = await plat(`/support/tenants/${tenantId}/audit-logs?pageSize=100`, support).expect(200);
+    expect(JSON.stringify(viewed.body)).toContain('rps.visit.checked_in');
+    noPlace(viewed.body);
+  });
+  it('reload: each phone at a slot of its own, the same slot again; work not yet sent is accepted; a page goes on', async () => {
+    const config = h.app.get<AppConfig>(APP_CONFIG);
+    const spread = config.SYNC_RESHAPE_SPREAD_HOURS;
+    const tenantId = org.f.tenantId;
+    type Pull = { changes: { id: string }[]; nextCursor: string; hasMore: boolean; resetRequired: boolean };
+    const pull = (who: Session, dataset: string, cursor?: string) =>
+      ok<Pull>(who, `/mobile/sync/pull?dataset=${dataset}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    /** The cursor of the shape before B6d (an earlier server): the same, without the positions binding */
+    const older = (cursor: string) => {
+      const payload = JSON.parse(Buffer.from(cursor.split('.')[0]!, 'base64url').toString('utf8')) as { d: string };
+      expect(payload.d).toMatch(/\|pos:[^|]+\|shape:4$/);
+      return encodeCursor(
+        { ...payload, d: payload.d.replace(/\|pos:[^|]+\|shape:4$/, '|shape:3') } as Parameters<typeof encodeCursor>[0],
+        config.SYNC_CURSOR_SECRET,
+      );
+    };
+    const slot = (n: string) => reloadSlotMs(tenantId, org.p[n]!, spread);
+    expect(slot('Pos')).not.toBe(slot('Joint'));
+    expect(slot('Pos')).toBe(reloadSlotMs(tenantId, org.p.Pos!, spread));
+    const [early, late] = slot('Pos') < slot('Joint') ? ['Pos', 'Joint'] : ['Joint', 'Pos'];
+    const cursors = {
+      [early]: older((await pull(phone[early]!, 'visits')).nextCursor),
+      [late]: older((await pull(phone[late]!, 'visits')).nextCursor),
+    };
+    const was = await h.owner.platformSetting.findUnique({ where: { key: RELOAD_SETTING } });
+    // the reload began between the two slots: the earlier one is due, the later one not yet
+    const since = new Date(Date.now() - Math.round((slot(early) + slot(late)) / 2));
+    await h.owner.platformSetting.upsert({
+      where: { key: RELOAD_SETTING },
+      create: { key: RELOAD_SETTING, value: since.toISOString() },
+      update: { value: since.toISOString() },
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        expect((await pull(phone[early]!, 'visits', cursors[early])).resetRequired).toBe(true);
+        expect((await pull(phone[late]!, 'visits', cursors[late])).resetRequired).toBe(false);
+      }
+      // the reload: a first page and its cursor; an interrupted reload goes on from there and never starts again
+      const first = await pull(phone[early]!, 'visits');
+      expect(first.resetRequired).toBe(false);
+      const next = await pull(phone[early]!, 'visits', first.nextCursor);
+      expect(next.resetRequired).toBe(false);
+      // what the phone had not sent yet is taken as before: a check-in made offline before the reload
+      await h.owner.user.update({
+        where: { id: org.p.Pos! },
+        data: {
+          locationDisclosureAcceptedAt: new Date(),
+          locationDisclosureVersion: DEFAULT_LOCATION_DISCLOSURE_VERSION,
+        },
+      });
+      const madeAt = new Date(since.getTime() - 60_000);
+      // the organization's day of that moment (IST)
+      const today = new Date(madeAt.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+      const sent = await h
+        .http()
+        .post(`${api}/mobile/sync/push`)
+        .set({ ...phone.Pos!.headers, 'Idempotency-Key': randomUUID() })
+        .send({
+          operations: [
+            syncOp({
+              entity: 'attendance',
+              op: 'CREATE',
+              clientTime: madeAt.toISOString(),
+              payload: { date: today, checkInLat: LAT, checkInLng: LNG, checkInAccuracyM: 6 },
+            }),
+          ],
+        });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const [r] = sent.body.data.results as { status: string; serverRecord?: Record<string, unknown> }[];
+      expect(r!.status, JSON.stringify(r)).toBe('ACCEPTED');
+      // and it comes back to its own phone exact
+      expect(r!.serverRecord).toMatchObject({ checkInLat: LAT });
+    } finally {
+      if (was)
+        await h.owner.platformSetting.update({ where: { key: RELOAD_SETTING }, data: { value: was.value as never } });
+      else await h.owner.platformSetting.delete({ where: { key: RELOAD_SETTING } });
+    }
   });
 });
