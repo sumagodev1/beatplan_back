@@ -262,7 +262,38 @@ describeDb('Phase 11 B4a — targets, form values and one state per answer', () 
       figures: Object.fromEntries(await Promise.all(all.map(async (t) => [t, await figure(t)] as const))),
       route: Object.fromEntries(await Promise.all(all.map(async (t) => [t, await item(t)] as const))),
     });
-    await tx((t) => h.app.get(WeekClosureService).closeIn(t, o.tenantId, o.f.periods.week, null, FIX.today));
+    // B4b (P11-C61, a race): a target created while the closure is running waits for it, then is refused —
+    // the closure is held open after its work until the request is seen waiting
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let worked!: () => void;
+    const inside = new Promise<void>((r) => (worked = r));
+    const closing = tx(async (t) => {
+      const out = await h.app.get(WeekClosureService).closeIn(t, o.tenantId, o.f.periods.week, null, FIX.today);
+      worked();
+      await gate;
+      return out;
+    });
+    await inside;
+    const create = h
+      .http()
+      .post('/api/v1/admin/targets')
+      .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+      .send({ periodKind: 'WEEK', periodId: o.f.periods.week, nodeId: o.f.nodes.north, typeCode: 'VISITS2', value: 5 })
+      .then((r) => r);
+    const first = await Promise.race([
+      create.then(() => 'answered'),
+      new Promise((r) => setTimeout(() => r('waits'), 1_500)),
+    ]);
+    expect(first).toBe('waits');
+    release();
+    await closing;
+    const raced = await create;
+    expect([raced.status, raced.body.error?.details?.reason], JSON.stringify(raced.body)).toEqual([
+      409,
+      'PERIOD_CLOSED',
+    ]);
+    expect(await h.owner.target.count({ where: { periodId: o.f.periods.week, typeCode: 'VISITS2' } })).toBe(1);
     await facts();
     const closed = await now();
     expect(closed.figures[types.sales]).toEqual(['3200.00', '1700.25', '53.13']);

@@ -28,6 +28,8 @@ export type TargetFigure = {
   reason?: TargetReason;
   hiddenPeople?: true;
   closedValueAvailable?: false;
+  /** the KPI of the type has a planned side of its own (`plannedSource`): `planned` is that figure, never a commitment */
+  ownPlanned?: true;
 };
 export type KpiFigure = { code: string; labels: Record<string, string>; unit: string; value: number | null };
 /** Who asks: the keys and modules of the request (the figures check them like for `/kpis/values`). */
@@ -139,11 +141,12 @@ export class TargetFigures {
           const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
           for (const who of e.seen) e0.seen.add(who);
           const planned = vals.get(plannedCode(type));
+          const own = plan.length ? { ownPlanned: true as const } : {};
           if (draft) {
             // a node figure with a depth is never the whole node (§2.8, P11-K70)
             const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
-            items.set(type, this.draft(draftValue, p.omitted, vals.get(kpiKey!), planned, cut));
-          } else items.set(type, this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned));
+            items.set(type, { ...this.draft(draftValue, p.omitted, vals.get(kpiKey!), planned, cut), ...own });
+          } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
         }
         const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
         await f.logLocation(tx, p0, e0);

@@ -900,6 +900,11 @@ export const TargetAchievement = z
     hiddenPeople: z.literal(true).optional(),
     /** A closed week whose frozen node actual the caller may not read: the live actual within the caller's scope */
     closedValueAvailable: z.literal(false).optional(),
+    /**
+     * (Phase 11, P11-B98) Why `planned` is empty: NO_BASE = the type has no planned KPI of its own and the period covers
+     * part of a month with a monthly commitment; a monthly commitment is never split into weeks
+     */
+    plannedReason: z.enum(['NO_BASE']).optional(),
   })
   .meta({ id: 'TargetAchievement' });
 

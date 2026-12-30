@@ -577,7 +577,7 @@ export class TargetsService implements OnModuleInit {
         if (!p || p.kind !== input.periodKind) throw new AppError('NOT_FOUND', 'Period not found');
         period = p;
       } else period = await this.periods.ensure(tx, c.tenantId, input.periodKind, input.date ?? c.today);
-      if (period.status === 'CLOSED')
+      if (period.status === 'CLOSED' || (await this.periodClosed(tx, period.id)))
         throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: period.id });
       let nodeId = input.nodeId;
       if (!nodeId) {
@@ -701,7 +701,7 @@ export class TargetsService implements OnModuleInit {
             reason: 'APPROVAL_PENDING',
             approvalRequestId: t.approvalRequestId,
           });
-        if (t.period.status === 'CLOSED')
+        if (t.period.status === 'CLOSED' || (await this.periodClosed(tx, t.periodId)))
           throw new AppError('CONFLICT', 'The period is closed', { reason: 'PERIOD_CLOSED', periodId: t.periodId });
         const type = this.typeOf(await this.types(tx), t.typeCode);
         let parentNode: string;
@@ -1013,29 +1013,22 @@ export class TargetsService implements OnModuleInit {
     targets: { typeCode: string; value: number | null }[],
     types: Map<string, TypeInfo>,
     defs: KpiDef[],
-    pre?: { m: Measures; commits: Map<string, number> },
+    pre?: { m: Measures; commits: Commits },
   ) {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
     const m = pre?.m ?? (await this.kpi.measures(tx, s, from, to, defs));
     const dm = new Map(defs.map((d) => [d.code, d]));
     // planned commitments of the subject's monthly plans (node subjects), by metric
-    const commits = pre?.commits ?? new Map<string, number>();
-    if (!pre && s.kind === 'NODE') {
-      const rows = await tx.$queryRaw<{ metric_code: string; v: Prisma.Decimal }[]>`
-        SELECT i.metric_code, sum(i.value) AS v FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
-         JOIN planning_periods pp ON pp.id = p.period_id
-         WHERE p.kind = 'MONTH' AND p.node_id = ${s.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
-           AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date AND i.metric_code IS NOT NULL
-         GROUP BY i.metric_code`;
-      for (const r of rows) commits.set(r.metric_code, num(r.v));
-    }
+    const commits: Commits = pre?.commits ?? (await this.commitsOf(tx, s, period));
     const items = targets.map((tg) => {
       const type = this.typeOf(types, tg.typeCode);
       const def = type.kpiKey ? dm.get(type.kpiKey) : undefined;
       const actual = def ? this.kpi.value(def, m) : null;
-      const planned = this.kpi.planned(def, m) ?? commits.get(tg.typeCode) ?? null;
-      return { typeCode: tg.typeCode, type, target: tg.value, planned, actual, ...achievementOf(tg.value, actual) };
+      const plan = def?.definition.plannedSource
+        ? { planned: this.kpi.planned(def, m) }
+        : plannedOfCommits(commits, tg.typeCode);
+      return { typeCode: tg.typeCode, type, target: tg.value, ...plan, actual, ...achievementOf(tg.value, actual) };
     });
     const kpis = defs.map((d) => ({ code: d.code, labels: d.labels, unit: d.unit, value: this.kpi.value(d, m) }));
     return { items, kpis };
@@ -1154,7 +1147,7 @@ export class TargetsService implements OnModuleInit {
     period: PlanningPeriod,
     targets: { typeCode: string; value: number; draft?: boolean }[],
     types: Map<string, TypeInfo>,
-    commits: Map<string, number>,
+    commits: Commits,
   ) {
     return this.figuresOf(caller, s, period, targets, types, commits, false).then((r) => r.items);
   }
@@ -1165,7 +1158,7 @@ export class TargetsService implements OnModuleInit {
     period: PlanningPeriod,
     targets: { typeCode: string; value: number; draft?: boolean }[],
     types: Map<string, TypeInfo>,
-    commits: Map<string, number>,
+    commits: Commits,
     withKpis: boolean,
   ) {
     const r = await this.figures.read({
@@ -1190,12 +1183,12 @@ export class TargetsService implements OnModuleInit {
         ...(r ? {} : { reason: 'SCOPE' as const }),
       };
       const target = f.target ?? tg.value;
-      const planned = f.planned ?? commits.get(tg.typeCode) ?? null;
+      const plan = f.ownPlanned ? { planned: f.planned } : plannedOfCommits(commits, tg.typeCode);
       return {
         typeCode: tg.typeCode,
         type,
         target,
-        planned,
+        ...plan,
         actual: f.actual,
         gap: f.gap,
         achievementPct: f.achievementPct,
@@ -1208,19 +1201,36 @@ export class TargetsService implements OnModuleInit {
   }
 
   /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */
-  private async commitsOf(tx: Tx, s: Subject, period: PlanningPeriod): Promise<Map<string, number>> {
-    const commits = new Map<string, number>();
-    if (s.kind !== 'NODE') return commits;
+  private async commitsOf(tx: Tx, s: Subject, period: PlanningPeriod): Promise<Commits> {
+    if (s.kind !== 'NODE') return new Map();
+    return (await this.commitsMany(tx, [s.id], period)).get(s.id) ?? new Map();
+  }
+
+  /**
+   * Monthly commitments of the nodes for the months the period touches (P11-B98): their sum when the period covers each
+   * of those months whole (a month, a quarter), NO_BASE when it covers a part of one (a week): a monthly commitment is
+   * never split into weeks, and never stands for a part of its month.
+   */
+  private async commitsMany(tx: Tx, nodeIds: string[], period: PlanningPeriod): Promise<Map<string, Commits>> {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
-    const rows = await tx.$queryRaw<{ metric_code: string; v: Prisma.Decimal }[]>`
-      SELECT i.metric_code, sum(i.value) AS v FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
-       JOIN planning_periods pp ON pp.id = p.period_id
-       WHERE p.kind = 'MONTH' AND p.node_id = ${s.id}::uuid AND i.deleted_at IS NULL AND i.item_type = 'COMMITMENT'
-         AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date AND i.metric_code IS NOT NULL
-       GROUP BY i.metric_code`;
-    for (const r of rows) commits.set(r.metric_code, num(r.v));
-    return commits;
+    const out = new Map<string, Commits>();
+    if (!nodeIds.length) return out;
+    const rows = await tx.$queryRaw<{ node_id: string; metric_code: string; v: Prisma.Decimal; whole: boolean }[]>`
+      SELECT p.node_id::text, i.metric_code, sum(i.value) AS v,
+             bool_and(pp.start_date >= ${from}::date AND pp.end_date <= ${to}::date) AS whole
+        FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
+        JOIN planning_periods pp ON pp.id = p.period_id
+       WHERE p.kind = 'MONTH' AND p.node_id = ANY(${nodeIds}::uuid[]) AND i.deleted_at IS NULL
+         AND i.item_type = 'COMMITMENT' AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date
+         AND i.metric_code IS NOT NULL
+       GROUP BY p.node_id, i.metric_code`;
+    for (const r of rows) {
+      const m = out.get(r.node_id) ?? new Map<string, number | 'NO_BASE'>();
+      m.set(r.metric_code, r.whole ? num(r.v) : 'NO_BASE');
+      out.set(r.node_id, m);
+    }
+    return out;
   }
 
   /** kpi_snapshots rows of one subject (one row per KPI; target types add target / planned / gap / %). */
@@ -1342,22 +1352,7 @@ export class TargetsService implements OnModuleInit {
       const subjects = [...bySubject.values()].map((e) => e.s);
       const measures = await this.kpi.measuresMany(tx, subjects, from, to, defs);
       const nodeIds = subjects.filter((s) => s.kind === 'NODE').map((s) => s.id);
-      const commits = new Map<string, Map<string, number>>();
-      if (nodeIds.length) {
-        const rows = await tx.$queryRaw<{ node_id: string; metric_code: string; v: Prisma.Decimal }[]>`
-          SELECT p.node_id::text, i.metric_code, sum(i.value) AS v
-            FROM plan_items i JOIN plans p ON p.id = i.plan_id AND p.deleted_at IS NULL
-            JOIN planning_periods pp ON pp.id = p.period_id
-           WHERE p.kind = 'MONTH' AND p.node_id = ANY(${nodeIds}::uuid[]) AND i.deleted_at IS NULL
-             AND i.item_type = 'COMMITMENT' AND pp.start_date <= ${to}::date AND pp.end_date >= ${from}::date
-             AND i.metric_code IS NOT NULL
-           GROUP BY p.node_id, i.metric_code`;
-        for (const r of rows) {
-          const m = commits.get(r.node_id) ?? new Map<string, number>();
-          m.set(r.metric_code, num(r.v));
-          commits.set(r.node_id, m);
-        }
-      }
+      const commits = await this.commitsMany(tx, nodeIds, p);
       const values: Prisma.Sql[] = [];
       for (const { s, targets } of bySubject.values()) {
         const r = await this.achievementFor(
@@ -1367,7 +1362,7 @@ export class TargetsService implements OnModuleInit {
           [...targets.entries()].sort().map(([typeCode, value]) => ({ typeCode, value })),
           types,
           defs,
-          { m: measures.get(subjectKey(s)) ?? {}, commits: commits.get(s.id) ?? new Map<string, number>() },
+          { m: measures.get(subjectKey(s)) ?? {}, commits: commits.get(s.id) ?? (new Map() as Commits) },
         );
         values.push(...this.snapshotValues(p.id, s, r.items, r.kpis));
         n++;
@@ -1376,4 +1371,14 @@ export class TargetsService implements OnModuleInit {
     }
     return n;
   }
+}
+
+/** Monthly commitments of a node by metric: their sum, or NO_BASE (the period covers a part of a month, P11-B98). */
+type Commits = Map<string, number | 'NO_BASE'>;
+
+/** The planned side of a type without a planned KPI of its own: the commitments of whole months, never a part. */
+function plannedOfCommits(commits: Commits, typeCode: string): { planned: number | null; plannedReason?: 'NO_BASE' } {
+  const c = commits.get(typeCode);
+  if (c === 'NO_BASE') return { planned: null, plannedReason: 'NO_BASE' };
+  return { planned: c ?? null };
 }
