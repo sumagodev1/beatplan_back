@@ -479,11 +479,19 @@ export class FiguresService {
   /**
    * Whose rows a figure with location data counts (§2.8b): the caller's own, and those of people who are open to the
    * caller TODAY with every key of the KPI, on whatever day the work was. With ORG scope on gps.timeline.view everybody
-   * counts, also when a dashboard key has a smaller scope. This is the only place that decides it; every answer that
-   * adds up location data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
+   * counts, also when a dashboard key has a smaller scope — unless a key every figure needs besides (`alsoKeys`, the
+   * export keys of a file) has a smaller one. This is the only place that decides it; every answer that adds up location
+   * data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
-  whoCounts(c: Pick<FigureContext, 'auth' | 'today'>, visible: Visible, own = false): WhoCounts {
-    if (own || this.access.scope.grantOf(PERM.gpsTimelineView).scope === 'ORG') return null;
+  whoCounts(
+    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys?: readonly string[] },
+    visible: Visible,
+    own = false,
+  ): WhoCounts {
+    const wide = [PERM.gpsTimelineView, ...(c.alsoKeys ?? [])].every(
+      (k) => this.access.scope.grantOf(k).scope === 'ORG',
+    );
+    if (own || wide) return null;
     return (user) =>
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }

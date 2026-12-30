@@ -126,17 +126,17 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
       const input = KpiValuesRequest.parse({ period, ...body });
       return await h.app.get(KpiValuesService).values(auth, authz, modules, input, opts);
     });
-  /** Rows as names and values; each viewer's own row is "me". */
+  /** Rows as names and values, by name (the own row of each viewer stands first on its screen). */
   const names = (rows: readonly { key: object }[]) => rows.map((r) => (r.key as Row['key']).name);
-  const shown = (rows: readonly Row[], me: string) =>
-    rows.map((r) => [r.key.id === me ? 'me' : r.key.name, ...r.values.map((v) => v.value ?? v.reason)]);
+  const shown = (rows: readonly Row[]) =>
+    rows.map((r) => [r.key.name, ...r.values.map((v) => v.value ?? v.reason)].join(' ')).sort();
   const north = () => subjectIn(f, 'north');
   const people = { by: 'PEOPLE', codes: ['planned_visits', 'completed_visits'] };
 
   it('rows: only the people of the own team, as the team’s manager sees them', async () => {
     const file = await parts(wide, { ...people, subject: north() }, EXPORT);
     const screen = await parts(team, { ...people, subject: north() });
-    expect(shown(file.rows, wide)).toEqual(shown(screen.rows, team));
+    expect(shown(file.rows)).toEqual(shown(screen.rows));
     expect(names(file.rows)).not.toContain('Person C');
     // without the option: the screen of the organization, C's days in North are a row
     const all = await parts(wide, { ...people, subject: north() });
