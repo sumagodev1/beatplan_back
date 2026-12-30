@@ -3,7 +3,7 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import type { EntitlementService } from '../../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../../saas/entitlements.js';
 import { exportRowsThisMonth } from '../../saas/usage.js';
-import type { ColumnSubjects, ExportFileRef, ExportJobRef, ExportOrder } from './source.js';
+import { type ExportFileRef, type ExportJobRef, type ExportOrder, withBits } from './source.js';
 import type { ExportColumn } from './table.js';
 
 export const EXPORT_PURPOSE = 'EXPORT';
@@ -28,8 +28,6 @@ export type StoredDefinition = {
   organization?: string;
   person?: string;
   orderApplied: ExportOrder;
-  /** Written when the file is ready: the records each narrower column was open for (`ExportBatch.columnSubjects`) */
-  columnSubjects?: ColumnSubjects;
 };
 
 export const storedOf = (j: Pick<ExportJob, 'definition'>) => j.definition as unknown as StoredDefinition;
@@ -44,14 +42,13 @@ export const refOf = (j: ExportJob): ExportJobRef<unknown> => ({
 export function fileRefOf(j: ExportJob, s: ExportJobSubject | null): ExportFileRef<unknown> | null {
   if (!s || !j.scopeType || !j.startedAt) return null;
   const { userIds, customerIds, nodeIds } = s;
-  const subjects = { userIds, customerIds, nodeIds };
+  const subjects = withBits({ userIds, customerIds, nodeIds }, s.openBits);
   return {
     ...refOf(j),
     subjects,
     hashed: s.scopeHash !== null,
     scopeType: j.scopeType,
     startedAt: j.startedAt,
-    columnSubjects: storedOf(j).columnSubjects ?? null,
   };
 }
 

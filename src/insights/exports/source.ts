@@ -13,8 +13,18 @@ export type ExportViewer = {
   modules: ReadonlySet<string>;
 };
 export type ExportOrder = 'REQUESTED' | 'DEFAULT';
-/** Whose records are in the file: collected from the batches, stored with the job, given to the access checks. */
-export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[] };
+/**
+ * Whose records are in the file: collected from the batches, stored with the job, given to the access checks.
+ * `bits`: id → the openings of the source (bit i = opening i, §6.6) it was open to when its batch was written; an id
+ * without an entry was open to the rows only (1). The same id in several batches: what any of them was open to, because
+ * its value is in the file as soon as one of them was.
+ */
+export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[]; bits?: OpeningBits };
+export type OpeningBits = Record<string, number>;
+/** Openings of one file at most: one bit each in an integer */
+export const MAX_OPENINGS = 31;
+/** The openings an id of `s` was open to (1 = the rows only) */
+export const bitsOf = (s: Pick<ExportSubjects, 'bits'>, id: string): number => s.bits?.[id] ?? 1;
 /**
  * `subjects` is no option: a file whose people nobody noted down could never be checked at the download. `located`:
  * people whose location data the rows show (other than the person who asked); the frame writes the location log for
@@ -25,14 +35,7 @@ export type ExportBatch<C> = {
   next: C | null;
   subjects: ExportSubjects;
   located?: string[];
-  /**
-   * Columns that are open for fewer of the file's records than its rows (a key of their own with a narrower scope): for
-   * each, the ids of this batch's records it was open for. Collected with the subjects and checked one by one later.
-   */
-  columnSubjects?: ColumnSubjects;
 };
-/** Column key → ids of the file's records the column was open for */
-export type ColumnSubjects = Record<string, string[]>;
 export type ExportLine = { label: string; value: string };
 /** What a source says once all rows are read (`ExportSource.finish`). */
 export type ExportFinish = {
@@ -46,46 +49,63 @@ export type ExportFinish = {
   subjects?: ExportSubjects;
 };
 
-/** Collects ids up to `max`; above it, it lets go of them all, so its memory has a limit whatever a source returns. */
+const KINDS = ['userIds', 'customerIds', 'nodeIds'] as const;
+
+/**
+ * Collects ids with their openings up to `max` subjects (however many openings); above it, it lets go of them all, so its
+ * memory has a limit whatever a source returns.
+ */
 export class SubjectSet {
-  private readonly sets = { userIds: new Set<string>(), customerIds: new Set<string>(), nodeIds: new Set<string>() };
-  private readonly cols = new Map<string, Set<string>>();
+  private readonly sets = {
+    userIds: new Map<string, number>(),
+    customerIds: new Map<string, number>(),
+    nodeIds: new Map<string, number>(),
+  };
   private size = 0;
   private full = false;
   constructor(private readonly max: number) {}
 
   /** false = there are more than `max`, and nothing is collected any more */
-  add(s: ExportSubjects, columns: ColumnSubjects = {}): boolean {
-    const lists: [Set<string>, readonly string[]][] = [
-      ...(['userIds', 'customerIds', 'nodeIds'] as const).map((k) => [this.sets[k], s[k]] as [Set<string>, string[]]),
-      ...Object.entries(columns).map(([key, ids]) => {
-        const set = this.cols.get(key) ?? new Set<string>();
-        this.cols.set(key, set);
-        return [set, ids] as [Set<string>, string[]];
-      }),
-    ];
-    for (const [set, ids] of lists)
-      for (const id of ids) {
+  add(s: ExportSubjects): boolean {
+    for (const k of KINDS)
+      for (const id of s[k]) {
         if (this.full) return false;
-        const before = set.size;
-        set.add(id);
-        this.size += set.size - before;
-        if (this.size > this.max) {
+        const m = this.sets[k];
+        const before = m.get(id);
+        m.set(id, (before ?? 0) | bitsOf(s, id));
+        if (before === undefined && ++this.size > this.max) {
           this.full = true;
           for (const x of Object.values(this.sets)) x.clear();
-          this.cols.clear();
         }
       }
     return !this.full;
   }
-  /** Ids per narrower column (`ExportBatch.columnSubjects`); empty once there were too many */
-  columns(): ColumnSubjects {
-    return Object.fromEntries([...this.cols].map(([k, ids]) => [k, [...ids]]));
-  }
   view(): ExportSubjects {
+    const bits: OpeningBits = {};
+    const ids = (m: Map<string, number>) =>
+      [...m].map(([id, b]) => {
+        if (b !== 1) bits[id] = b;
+        return id;
+      });
     const { userIds, customerIds, nodeIds } = this.sets;
-    return { userIds: [...userIds], customerIds: [...customerIds], nodeIds: [...nodeIds] };
+    return { userIds: ids(userIds), customerIds: ids(customerIds), nodeIds: ids(nodeIds), bits };
   }
+}
+
+/**
+ * The bits as stored (`export_job_subjects.open_bits`): one per id of the users, customers and nodes in this order, so
+ * that the lists and the bits have the same length (a constraint of the table).
+ */
+export const storedBits = (s: ExportSubjects): number[] => KINDS.flatMap((k) => s[k].map((id) => bitsOf(s, id)));
+/** The subjects of a stored row with their bits; a row without bits (held against the hash) means the rows only */
+export function withBits(s: Omit<ExportSubjects, 'bits'>, stored: readonly number[]): ExportSubjects {
+  const ids = KINDS.flatMap((k) => s[k]);
+  const bits: OpeningBits = {};
+  if (stored.length === ids.length)
+    ids.forEach((id, i) => {
+      if (stored[i] !== 1) bits[id] = stored[i]!;
+    });
+  return { ...s, bits };
 }
 
 export type ExportJobRef<D> = { id: string; attempt: number; definition: D; locale: string };
@@ -97,8 +117,6 @@ export type ExportFileRef<D> = ExportJobRef<D> & {
   subjects: ExportSubjects;
   hashed: boolean;
   scopeType: string;
-  /** `ExportBatch.columnSubjects` of the whole file; null when there were too many (then `hashed`) or none */
-  columnSubjects: ColumnSubjects | null;
   /** Start of the attempt that made the file */
   startedAt: Date;
 };

@@ -34,6 +34,7 @@ import {
   type ExportSource,
   ExportSources,
   type ExportViewer,
+  storedBits,
   SubjectSet,
 } from './source.js';
 import { SinkFull, SpoolFile } from './spool.js';
@@ -514,7 +515,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
       rows += b.rows.length;
       if (rows > maxRows) throw new StopRun('FAILED', 'TOO_MANY_ROWS');
-      hashed = !subjects.add(b.subjects, b.columnSubjects);
+      hashed = !subjects.add(b.subjects);
       if (hashed && drifted) throw this.changed(j);
       // nobody's location data goes into the file before its reading is logged
       if (b.located?.length) await this.locate(run, source, viewer, job, b.located);
@@ -540,12 +541,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     const sha256 = await spool.finish();
 
     const collected = subjects.view();
-    const columns = subjects.columns();
-    const columnSubjects = !hashed && Object.keys(columns).length ? columns : null;
     const valid = await step('READ', (tx, grant, read, viewer) =>
       read(async () => {
         if (hashed && (await source.access.scopeHash(tx, viewer, job.definition, grant)) !== scope.hash) return false;
-        const made = { subjects: collected, hashed, scopeType: scope.type, startedAt: run.startedAt, columnSubjects };
+        const made = { subjects: collected, hashed, scopeType: scope.type, startedAt: run.startedAt };
         return source.access.stillValid(tx, viewer, { ...job, ...made }, grant);
       }),
     );
@@ -598,19 +597,23 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         expiresAt: retainUntil,
         notBefore: null,
         // the job's list says what the file says: the narrower sentence as it is now, and the lines of its end
-        ...(closing.length || info.some(said) !== stored.info.some(said) || columnSubjects
-          ? {
-              definition: {
-                ...stored,
-                info: [...info, ...closing],
-                ...(columnSubjects ? { columnSubjects } : {}),
-              } as unknown as Prisma.InputJsonObject,
-            }
+        ...(closing.length || info.some(said) !== stored.info.some(said)
+          ? { definition: { ...stored, info: [...info, ...closing] } as unknown as Prisma.InputJsonObject }
           : {}),
       });
       const scopeHash = hashed ? scope.hash : null;
+      // one entry per subject with the openings it was open to (§6.6); nothing of it in the job's definition
+      const { userIds, customerIds, nodeIds } = collected;
       await tx.exportJobSubject.create({
-        data: { jobId: run.jobId, tenantId: run.tenantId, ...collected, scopeHash },
+        data: {
+          jobId: run.jobId,
+          tenantId: run.tenantId,
+          userIds,
+          customerIds,
+          nodeIds,
+          openBits: hashed ? [] : storedBits(collected),
+          scopeHash,
+        },
       });
       await tx.fileMetadata.update({
         where: { id: fileId },

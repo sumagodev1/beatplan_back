@@ -2846,6 +2846,9 @@ model ExportJobSubject {
   userIds     String[] @default([]) @map("user_ids") @db.Uuid
   customerIds String[] @default([]) @map("customer_ids") @db.Uuid
   nodeIds     String[] @default([]) @map("node_ids") @db.Uuid
+  /// B7b: per id of user_ids ‖ customer_ids ‖ node_ids the openings it was open to when its batch was written (bit i =
+  /// opening i of the source, PHASE11_CONTRACT §6.6); empty when the file is held against the hash (check constraint)
+  openBits    Int[]    @default([]) @map("open_bits")
   scopeHash   String?  @map("scope_hash")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 

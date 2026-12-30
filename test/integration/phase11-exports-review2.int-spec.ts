@@ -266,11 +266,17 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
     const made = await raw('cols', 'RPT-10', body);
     expect((await drain('cols', made.id)).status).toBe('READY');
     expect((await load('cols', made.id)).status).toBe(200);
-    // the file says which of its customers the visit columns were open for
-    const kept = (await h.owner.exportJob.findUniqueOrThrow({ where: { id: made.id } })).definition as {
-      columnSubjects?: Record<string, string[]>;
-    };
-    expect(kept.columnSubjects?.visits).toContain(own);
+    // the file says which of its customers the visit columns were open for: bit 1, the second opening
+    const kept = await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: made.id } });
+    expect(kept.openBits).toHaveLength(kept.customerIds.length);
+    expect(kept.openBits[kept.customerIds.indexOf(own)]).toBe(3);
+    const openings = (
+      (await h.owner.exportJob.findUniqueOrThrow({ where: { id: made.id } })).definition as {
+        definition: { openings: string[][] };
+      }
+    ).definition.openings;
+    expect(openings).toHaveLength(2);
+    expect(openings[1]).toContain('visits');
     // the person moves to the other line: the customers stay open (whole organization), the visit columns do not
     await h.owner.nodeUserAssignment.updateMany({
       where: { userId: ids.cols!, effectiveTo: null },
