@@ -55,13 +55,14 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
         places: [['ORG_REPORTING', f.nodes.north]],
         grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW] }],
       },
-      // sees the whole organization, may export only North
+      // sees the whole organization, may export only North (a key of two roles has the wider scope: the export key
+      // is in the role of North only)
       exporter: {
         name: 'Viewer exporter',
         mobile: '9000007842',
         places: [['ORG_REPORTING', f.nodes.north]],
         grants: [
-          { scope: 'ORG', keys: [...STANDARD, ...VIEW, 'report.export.run'] },
+          { scope: 'ORG', keys: [...STANDARD, ...VIEW] },
           { scope: 'REPORTING_SUBTREE', keys: ['report.export.run'] },
         ],
       },
