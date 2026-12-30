@@ -88,9 +88,10 @@ export async function loadDatasets(tx: Tx): Promise<DatasetDef[]> {
 /** The keys that open the dataset for the builder: its own view keys besides the key that opens the builder. */
 export const datasetKeys = (d: DatasetDef, opener: string): string[] => [opener, ...d.viewKeys];
 
-export function datasetOpen(d: DatasetDef, v: Viewer, opener: string): boolean {
+/** `builder: false`: a system view, which needs no builder module (§1.3) */
+export function datasetOpen(d: DatasetDef, v: Viewer, opener: string, builder = true): boolean {
   return (
-    v.modules.has(BUILDER_MODULE) &&
+    (!builder || v.modules.has(BUILDER_MODULE)) &&
     (!d.module || v.modules.has(d.module)) &&
     datasetKeys(d, opener).every((k) => v.permissions.has(k)) &&
     // a dataset of location data needs the key of location data whatever field is used

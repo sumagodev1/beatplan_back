@@ -31,6 +31,7 @@ import type { DatasetDef, FieldDef } from './builder-types.js';
 import { BuilderService, type BuilderContext } from './builder.service.js';
 import { fieldOpen, loadDatasets } from './catalogue.js';
 import { plan, type Query } from './query-plan.js';
+import { ensureSystemViews, viewName } from './system-views.js';
 
 type View = z.input<typeof SavedView>;
 type Standard = z.output<typeof StandardViewQuery>;
@@ -116,7 +117,7 @@ export class ViewsService {
         const key = (row.query as { dataset?: unknown }).dataset;
         if (!(await datasets).some((x) => x.key === key)) return null;
         try {
-          return await this.builder.dataset(tx, m, String(key), PERM.reportStandardView);
+          return await this.builder.dataset(tx, m, String(key), PERM.reportStandardView, !row.isSystem);
         } catch (e) {
           if (e instanceof AppError) return null;
           throw e;
@@ -170,7 +171,7 @@ export class ViewsService {
     const mine = this.mine(m, row);
     return {
       id: row.id,
-      name: row.name,
+      name: viewName(row, m.language),
       source: row.source as View['source'],
       report: row.reportCode,
       query: null,
@@ -195,6 +196,7 @@ export class ViewsService {
   ): Promise<z.input<typeof SavedViewList>> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const m = await this.me(tx, auth, authz, modules);
+      await ensureSystemViews(tx, auth.tenantId);
       const rows = await tx.savedReportView.findMany({
         where: this.reachable(m),
         orderBy: [{ isSystem: 'desc' }, { name: 'asc' }, { id: 'asc' }],
@@ -490,7 +492,7 @@ export class ViewsService {
         const query = withoutWithheld(row.source, masked.query);
         const checked = await this.checked(tx, m, row.source, row.reportCode, query);
         await this.room(tx, m);
-        const name = input.name ?? (await this.freeName(tx, m, row.name));
+        const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language)));
         const copy = await tx.savedReportView.create({
           data: {
             tenantId: auth.tenantId,
@@ -531,18 +533,24 @@ export class ViewsService {
     id: string,
     input: z.output<typeof SavedViewRun>,
   ): Promise<z.input<typeof SavedViewResult>> {
-    const { row, restricted } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const { row, restricted, language } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const m = await this.me(tx, auth, authz, modules);
       const found = await this.find(tx, m, id);
-      if (found.row.source === 'BUILDER') return { row: found.row, restricted: false };
-      return { row: found.row, restricted: (await this.maskStandard(tx, m, found.row)).dropped.length > 0 };
+      const out = { row: found.row, language: m.language };
+      if (found.row.source === 'BUILDER') return { ...out, restricted: false };
+      return { ...out, restricted: (await this.maskStandard(tx, m, found.row)).dropped.length > 0 };
     });
-    const view = { id: row.id, name: row.name, source: row.source as View['source'], report: row.reportCode };
+    const view = {
+      id: row.id,
+      name: viewName(row, language),
+      source: row.source as View['source'],
+      report: row.reportCode,
+    };
     if (row.source === 'BUILDER') {
       const builder = await this.builder.guarded(auth, async (tx) => {
         const m = await this.me(tx, auth, authz, modules);
         const q = row.query as Query;
-        const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportStandardView);
+        const d = await this.builder.dataset(tx, m, q.dataset, PERM.reportStandardView, !row.isSystem);
         return this.builder.answer(tx, m, d, q, { mode: 'STORED', opener: PERM.reportStandardView, ...input });
       });
       return { view, builder, report: null, restricted: builder.restricted };

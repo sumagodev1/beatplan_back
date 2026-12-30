@@ -456,6 +456,56 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     expect(await cat('novisit')).not.toContain(v.id);
   });
 
+  // ───────────────────────────── system views ─────────────────────────────
+
+  it('system views: open with report.standard.view and the dataset keys, also without the builder module; hidden, never changed', async () => {
+    const views = async (who: string) =>
+      ((await api(who).get('/views')).body.data.views as View[]).filter((v) => v.system);
+    const reader = await views('reader');
+    expect(reader.map((v) => v.name).sort()).toEqual([
+      'Customer onboarding and verification',
+      'Missed-punch corrections',
+    ]);
+    const corrections = reader.find((v) => v.name === 'Missed-punch corrections')!;
+    expect([corrections.canEdit, corrections.owner.id, corrections.mine]).toEqual([false, null, false]);
+    expect((await run('reader', corrections.id)).builder.columns.length).toBe(8);
+
+    // the builder module off: system views still open, own builder views do not
+    const off = await h.owner.tenantEntitlementOverride.create({
+      data: { tenantId: org.tenantId, featureKey: 'report_builder', enabled: false },
+    });
+    const bump = () =>
+      h.owner.tenant.update({ where: { id: org.tenantId }, data: { entitlementVersion: { increment: 1 } } });
+    await bump();
+    try {
+      expect((await views('reader')).map((v) => v.id)).toContain(corrections.id);
+      expect((await api('reader').post(`/views/${corrections.id}/run`)).status).toBe(200);
+    } finally {
+      await h.owner.tenantEntitlementOverride.delete({ where: { id: off.id } });
+      await bump();
+    }
+
+    // never changed, by nobody
+    for (const who of ['owner', 'manager']) {
+      const r = await api(who).patch(`/views/${corrections.id}`, { version: 1, name: 'Mine' });
+      expect([r.status, r.body.error.details.reason]).toEqual([403, 'SYSTEM_VIEW']);
+    }
+    // copied: a private view of my own with its name in my language
+    const copy = await api('lead').post(`/views/${corrections.id}/copy`);
+    expect([copy.status, copy.body.data.view.name, copy.body.data.view.system]).toEqual([
+      201,
+      'Missed-punch corrections',
+      false,
+    ]);
+    // hidden by report.view.share with ORG scope only, and it stays hidden
+    expect((await api('subshare').del(`/views/${corrections.id}`)).status).toBe(403);
+    expect((await api('reader').del(`/views/${corrections.id}`)).status).toBe(403);
+    expect((await api('manager').del(`/views/${corrections.id}`)).status).toBe(200);
+    expect((await views('reader')).map((v) => v.id)).not.toContain(corrections.id);
+    expect((await views('owner')).map((v) => v.name)).not.toContain('Missed-punch corrections');
+    expect((await api('reader').get(`/views/${corrections.id}`)).status).toBe(404);
+  });
+
   // ───────────────────────────── standard views ─────────────────────────────
 
   it('a standard view: checked as a run of the report; a person outside the scope gives no rows', async () => {

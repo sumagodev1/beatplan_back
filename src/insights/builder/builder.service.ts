@@ -100,15 +100,15 @@ export class BuilderService {
   }
 
   /** One dataset; unknown or closed → 404, as the address of something one may not see (§5.4). */
-  async dataset(tx: Tx, c: BuilderContext, key: string, opener: string): Promise<DatasetDef> {
+  async dataset(tx: Tx, c: BuilderContext, key: string, opener: string, builder = true): Promise<DatasetDef> {
     const all = await loadDatasets(tx);
     const d = all.find((x) => x.key === key);
     if (!d) throw notFound();
-    if (!c.viewer.modules.has(BUILDER_MODULE))
+    if (builder && !c.viewer.modules.has(BUILDER_MODULE))
       throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: BUILDER_MODULE });
     if (d.module && !c.viewer.modules.has(d.module))
       throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: d.module });
-    if (!datasetOpen(d, c.viewer, opener)) {
+    if (!datasetOpen(d, c.viewer, opener, builder)) {
       const missing = [opener, ...d.viewKeys].filter((k) => !c.viewer.permissions.has(k));
       throw new AppError('FORBIDDEN', 'You do not have access to this data', {
         permission: missing[0] ?? PERM.gpsTimelineView,
