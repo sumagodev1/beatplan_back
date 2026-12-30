@@ -89,7 +89,10 @@ export type FigureClock = {
   timezone: string;
   /** The caller */
   actorId: string;
-  /** Coverage of many people that the job is about to store is not calculated here: BUILDING until then */
+  /**
+   * Coverage of many people that the job is about to store is not calculated here: BUILDING until then. One that is only
+   * compared with is not calculated either (WEB_ONLY)
+   */
   storedOnly?: boolean;
 };
 /** Measures that count the whole period, also the days after today (§2.2 "Running period"). */

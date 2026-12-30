@@ -597,7 +597,7 @@ export class FiguresService {
     ];
     return [
       ...both('main', item.main),
-      ...(item.previous ? both('previous', item.previous.spot) : []),
+      ...(item.previous ? both('previous', item.previous.spot).map((a) => ({ ...a, compared: true as const })) : []),
       ...item.trend.flatMap((s, i) => both(`t${i}`, s)),
     ];
   }
@@ -699,7 +699,7 @@ export class FiguresService {
           unit,
           direction: item.version.direction,
           value: cell.value,
-          ...(cell.value === null ? { reason: cell.reason ?? 'NO_BASE' } : {}),
+          ...(cell.value === null ? { reason: reasonOf(cell) } : {}),
           ...(cell.missing ? { missingComponents: cell.missing.map((x) => this.named(p, x)) } : {}),
           ...(cell.numerator !== undefined ? { numerator: cell.numerator } : {}),
           ...(cell.denominator !== undefined ? { denominator: cell.denominator } : {}),
@@ -730,7 +730,7 @@ export class FiguresService {
               from: s.days.from,
               to: s.days.to,
               value: t.value,
-              ...(t.value === null ? { reason: t.reason ?? 'NO_BASE' } : {}),
+              ...(t.value === null ? { reason: reasonOf(t) } : {}),
             };
           });
         if (shown.some((x) => x.people?.left)) v.hiddenPeople = true;
@@ -956,3 +956,6 @@ function sorted(f: KpiFormula | null): unknown {
   const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
   return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
 }
+
+/** Why a figure or a point of a trend has no value. WEB_ONLY is a reason of comparisons alone: these two always count. */
+const reasonOf = ({ reason }: Cell) => (reason === undefined || reason === 'WEB_ONLY' ? 'NO_BASE' : reason);

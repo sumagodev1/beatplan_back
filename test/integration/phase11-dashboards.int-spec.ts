@@ -884,19 +884,23 @@ describeDb('Phase 11 B5 — dashboards', () => {
       await h.owner.kpiPeriodCalculated.createMany({ data: calculated });
     });
 
-    it('coverage of every period: as the web, and BUILDING only for days that the next run of the job stores', async () => {
+    it('coverage of every period: as the web, BUILDING only for days that the next run stores, the comparison only when it is stored', async () => {
       const { tenantId } = o;
       const row = await stored('BUSINESS_HEAD', 'kpi_row');
       const { templateId } = await h.owner.dashboardWidget.findUniqueOrThrow({ where: { id: row.id } });
       const card2 = await h.owner.dashboardWidget.create({
         data: { tenantId, templateId, widgetKey: 'coverage', config: {}, sortOrder: 999 },
       });
-      type Item = Figures['items'][number] & { previous?: string | null };
+      type Item = Figures['items'][number] & {
+        previous?: string | null;
+        previousReason?: string;
+        previousPeriod?: { from: string; to: string };
+      };
       const coverage = (d: Data): Item[] => {
         const all = ('value' in d.data ? [(d.data as { value: Item }).value] : (d.data as Figures).items) as Item[];
         return all.filter((i) => i.code === 'coverage_pct');
       };
-      const both = (list: Item[]) => list.map((i) => [i.value, i.reason, i.previous]);
+      const both = (list: Item[]) => list.map((i) => [i.value, i.reason, i.previous, i.previousReason]);
       const onPhone = async (period: string) => {
         const d = (await phone('headPhone', { period })).body.data as Phone;
         return both([row.id, card2.id].flatMap((x) => coverage(d.data.find((y) => y.id === x)!.data!)));
@@ -906,22 +910,41 @@ describeDb('Phase 11 B5 — dashboards', () => {
           await data('head', row.id, { period: { preset } }),
           await data('head', card2.id, { period: { preset } }),
         ];
-        return both(cards.flatMap(coverage));
+        return cards.flatMap(coverage);
+      };
+      /** Planning periods with exactly these days: stored, or stored by the next run because of a mark */
+      const kept = async (d: { from: string; to: string }) => {
+        const p = await h.owner.planningPeriod.findFirst({
+          where: { tenantId, startDate: D(d.from), endDate: D(d.to) },
+          select: { id: true },
+        });
+        if (!p) return { stored: false, marked: false };
+        const where = { tenantId, periodId: p.id };
+        const [stored, marked] = [
+          await h.owner.kpiPeriodCalculated.count({ where }),
+          await h.owner.kpiPeriodMark.count({ where }),
+        ];
+        return { stored: stored > 0, marked: marked > 0 };
       };
       /** Coverage is compared with the whole week or month before, which can be one that waits too */
       const before: Record<string, string> = { THIS_WEEK: 'LAST_WEEK', THIS_MONTH: 'LAST_MONTH' };
+      let webOnly: string[] = [];
       const waiting = async () => {
         const seen = new Map<string, unknown[][]>();
         for (const p of PRESETS) seen.set(p, await onPhone(p));
         const out = PRESETS.filter((p) => seen.get(p)!.some(([, reason]) => reason === 'BUILDING'));
+        webOnly = PRESETS.filter((p) => seen.get(p)!.some((x) => x[3] === 'WEB_ONLY'));
+        const waits = (p: string | undefined) => out.includes(p ?? '');
         for (const p of PRESETS) {
           const web = await onWeb(p);
           expect(web, p).toHaveLength(2);
-          expect(web.flat(), p).not.toContain('BUILDING');
-          const waits = (x: string | undefined) => out.includes(x ?? '');
-          const expected = web.map(([value, reason, previous]) => [
+          expect(both(web).flat(), p).not.toContain('BUILDING');
+          expect(both(web).flat(), p).not.toContain('WEB_ONLY');
+          const old = await kept(web[0]!.previousPeriod!);
+          const missing = waits(before[p]) || old.marked ? 'BUILDING' : 'WEB_ONLY';
+          const expected = both(web).map(([value, reason, previous, why]) => [
             ...(waits(p) ? [null, 'BUILDING'] : [value, reason]),
-            waits(before[p]) ? null : previous,
+            ...(old.stored ? [previous, why] : [null, missing]),
           ]);
           expect(seen.get(p), p).toEqual(expected);
         }
@@ -937,6 +960,9 @@ describeDb('Phase 11 B5 — dashboards', () => {
         expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH', 'LAST_MONTH']);
         await job();
         expect(await waiting()).toEqual([]);
+        // a comparison that no run stores is only on the web, one that is stored is there
+        expect(webOnly).toEqual(expect.arrayContaining(['TODAY', 'YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']));
+        expect(webOnly.filter((p) => before[p])).toEqual([]);
         // an organization created this month: nothing keeps the month before, so nobody waits for it
         const december = { tenantId, kind: 'MONTH', startDate: D('2026-12-01') };
         await h.owner.planningPeriod.updateMany({
@@ -945,6 +971,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
         });
         await forget();
         expect(await waiting()).toEqual(['THIS_WEEK', 'LAST_WEEK', 'THIS_MONTH']);
+        expect(webOnly).toContain('THIS_MONTH');
         await job();
         expect(await waiting()).toEqual([]);
         await h.owner.planningPeriod.updateMany({

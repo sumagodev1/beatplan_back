@@ -72948,6 +72948,17 @@
             "type": "string",
             "pattern": "^-?\\d+\\.\\d{2}$"
           },
+          "previousReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL",
+              "WEB_ONLY"
+            ]
+          },
           "previousPeriod": {
             "type": "object",
             "properties": {
