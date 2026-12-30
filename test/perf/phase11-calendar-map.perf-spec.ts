@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
@@ -21,6 +21,8 @@ const HISTORY = Math.max(40, Number(process.env.PERF_HISTORY_DAYS ?? 40));
 const BEATS = Number(process.env.PERF_BEATS ?? 5_000);
 /** Measuring starts only once this file exists (the quiet window); the data is loaded before. */
 const WAIT_FOR = process.env.PERF_WAIT_FOR ?? '';
+/** Written once the data is loaded: the runner gives its slot back before the wait */
+const LOADED = process.env.PERF_LOADED ?? '';
 /**
  * Tables the map and calendar read raw: no ANALYZE and no autovacuum on them until the first measurement is done, so it
  * runs with the statistics of before the data (review of a9228f67).
@@ -276,6 +278,7 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
   const range = () => ({ from: addDays(today, -35), to: addDays(today, 6) });
 
   it('without fresh statistics (none since the data was loaded): the map with every layer and the node calendar ≤ 1 s', async () => {
+    if (LOADED) writeFileSync(LOADED, new Date().toISOString());
     if (WAIT_FOR) {
       log(`loaded; waiting for ${WAIT_FOR}`);
       while (!existsSync(WAIT_FOR)) await new Promise((r) => setTimeout(r, 5_000));
