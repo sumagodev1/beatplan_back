@@ -72948,6 +72948,16 @@
             "type": "string",
             "pattern": "^-?\\d+\\.\\d{2}$"
           },
+          "previousReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL"
+            ]
+          },
           "previousPeriod": {
             "type": "object",
             "properties": {
@@ -85139,6 +85149,15 @@
             "nullable": true,
             "type": "string"
           },
+          "statusCategory": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "IN_PROGRESS",
+              "DONE",
+              "CANCELLED"
+            ]
+          },
           "source": {
             "type": "string"
           },
@@ -92979,6 +92998,9 @@
               "UNPLANNED"
             ]
           },
+          "moved": {
+            "type": "boolean"
+          },
           "checkInAt": {
             "nullable": true,
             "type": "string"
@@ -93066,6 +93088,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",
@@ -93179,6 +93202,11 @@
             "maximum": 9007199254740991
           },
           "unplanned": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "rejected": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
@@ -93298,6 +93326,7 @@
           "missed",
           "pending",
           "unplanned",
+          "rejected",
           "productive",
           "outOfRadius",
           "evidenceMissing",
@@ -93503,6 +93532,9 @@
               "PLANNED",
               "UNPLANNED"
             ]
+          },
+          "moved": {
+            "type": "boolean"
           },
           "checkInAt": {
             "nullable": true,
@@ -93821,6 +93853,7 @@
           "statusLabels",
           "statusCategory",
           "source",
+          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",

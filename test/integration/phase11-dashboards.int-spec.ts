@@ -482,7 +482,7 @@ describeDb('Phase 11 B5 — dashboards', () => {
         status: live,
         workflowVersion,
       } = await h.owner.plan.findUniqueOrThrow({
-        where: { id: o.f.plans.A! },
+        where: { id: o.f.plans.A },
       });
       const own = { tenantId, periodId, kind: 'WEEK', ownerUserId: userId };
       const plan =

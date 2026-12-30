@@ -197,7 +197,8 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
     ];
     const own = ['portal.org.access', 'portal.mobile.access', 'visit.record.view', 'plan.record.view'];
     own.push('att.record.view', 'att.record.mark');
-    await grantFix(h, o.f, o.p.Tina!, [{ scope: 'OWN', keys: own }]);
+    // people in the field: `team_live` of a whole organization counts only those who mark attendance
+    for (const who of ['Tina', 'Uma', 'Omar']) await grantFix(h, o.f, o.p[who]!, [{ scope: 'OWN', keys: own }]);
     const mobile = ['9000007901', '9000007902'];
     const id = await addFixViewer(h, o.f, {
       ...{ name: 'Manager', mobile: mobile[0]!, places: [['ORG_REPORTING', o.n.Region!]] },
@@ -238,7 +239,7 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
 
   it('a team: figure = card = page = live team', async () => {
     const nodeId = o.n.Region!;
-    expect(await figure(manager, { kind: 'NODE', treeKey: 'ORG_REPORTING', id: nodeId })).toEqual(REGION);
+    expect(await figure(manager, { kind: 'NODE', id: nodeId })).toEqual(REGION);
     expect(await card(manager, 'MANAGER', 'visits_today')).toEqual(REGION);
     expect(await card(manager, 'MANAGER', 'team_live')).toEqual(REGION);
     expect(counted(await page(manager))).toEqual(REGION);
