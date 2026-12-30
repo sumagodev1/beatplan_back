@@ -113,6 +113,8 @@ export type ReportRun = {
   includeInactive: boolean;
   /** The caller's openings of the report's rows: one of them is enough, each with all its keys */
   open: Visible[];
+  /** Keys of the export, for a file only: rows that are figures are asked for with them as well (P11-C84) */
+  fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
   columnOpen: ReadonlyMap<string, Visible>;
   /** Columns of the answer, in its order, only those the caller may see */
@@ -181,8 +183,11 @@ type RecordRows = {
   open(run: ReportRun): Prisma.Sql;
   /** Columns that are searched */
   search: readonly string[];
-  /** Common filters that `source` applies itself; a definition can offer no others, the frame applies none here */
-  applies?: readonly FilterKind[];
+  /**
+   * Common filters that `source` applies itself; a definition can offer no others, the frame applies none here. Never the
+   * customer: that one is applied by the frame, to the column with the customer of a row.
+   */
+  applies?: readonly Exclude<FilterKind, 'CUSTOMER'>[];
   // these belong to the figures and days of a person, or to the frame's rule for customers: nobody would read them here
   gap?: undefined;
   missing?: undefined;
@@ -199,7 +204,7 @@ type DatasetBase = {
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).
    */
-  groups?: { of: ReportDataset; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
+  groups?: { of: ReportDataset & { groups?: undefined }; sql: (run: ReportRun, rows: Prisma.Sql) => Prisma.Sql };
   /** Column (type CUSTOMER) with the customer of a row; `source` delivers the id. Name and code are also searched. */
   customer?: string;
   /** Columns that follow the order of the report, before the key of the row */

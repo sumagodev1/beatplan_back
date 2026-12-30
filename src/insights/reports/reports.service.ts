@@ -54,6 +54,8 @@ type Cell = z.output<typeof ReportCell>;
 /** A run that was checked, with everything its answer needs. */
 export type PreparedRun = {
   purpose: Purpose;
+  /** A file that holds only a part of the area of the screen, because the caller may export no more */
+  narrower: boolean;
   run: ReportRun;
   ds: ReportDataset;
   texts: ReportTexts;
@@ -113,6 +115,7 @@ export class ReportsService {
       const ds = this.datasets.get(report.def.dataset);
       const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
       const texts = await this.texts(tx, auth, [report]);
+      const narrower = this.access.narrower(auth, report.def, v);
       const shape = (d: ReportDef, defaults: readonly string[]) => {
         const columns = d.columns.filter((c) => columnOpen(c, v));
         const has = new Set(columns.map((c) => c.key));
@@ -130,6 +133,7 @@ export class ReportsService {
         ...this.head(def, texts),
         subject: subjectOf(ds),
         ...shape(def, report.defaultColumns),
+        ...(narrower === null ? {} : { exportNarrower: narrower }),
         detail:
           behind && shape(withKpis(behind, this.datasets.get(behind.dataset), c, today, null), behind.defaultColumns),
         defaultPeriod: report.defaultPeriod,
@@ -305,6 +309,7 @@ export class ReportsService {
     const labelled = def.columns.filter((x) => x.type === 'LABEL' || x.type === 'LABELS');
     return {
       purpose,
+      narrower: purpose === 'EXPORT' && this.access.narrower(c.auth, report.def, c.viewer) === true,
       run: {
         def,
         c,
@@ -318,6 +323,7 @@ export class ReportsService {
         own,
         includeInactive: includeInactive ?? false,
         open,
+        fileKeys: purpose === 'EXPORT' ? exportKeys(report.def) : [],
         columnOpen: new Map(gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, x.requires!, 'all')])),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
@@ -463,12 +469,14 @@ export class ReportsService {
    * How a file of this run is read (B7b). Every batch makes its rows again, so a long period is cut into parts of some
    * days, one behind the other in the order of the file. That needs an order by day: another one is kept only when the
    * whole period is one part, otherwise the file has the order of the report (`reordered`). The parts depend on nothing
-   * but the run, so they are the same after a restart.
+   * but the run, so they are the same after a restart. `narrower`: the file says that it holds only the area that the
+   * person may export.
    */
-  file(report: PreparedRun): { report: PreparedRun; parts: Days[]; reordered: boolean } {
-    const { run } = forFile(report);
+  file(report: PreparedRun): { report: PreparedRun; parts: Days[]; reordered: boolean; narrower: boolean } {
+    const { run, narrower } = forFile(report);
     const byDay = run.def.defaultSort;
-    if (byDay.key !== 'day' || daysIn(run.days) <= PART_DAYS) return { report, parts: [run.days], reordered: false };
+    if (byDay.key !== 'day' || daysIn(run.days) <= PART_DAYS)
+      return { report, parts: [run.days], reordered: false, narrower };
     const reordered = report.sort.key !== 'day';
     const sort = reordered ? byDay : report.sort;
     const parts: Days[] = [];
@@ -476,7 +484,7 @@ export class ReportsService {
       const to = addDays(from, PART_DAYS - 1);
       parts.push({ from, to: to < run.days.to ? to : run.days.to });
     }
-    return { report: { ...report, sort }, parts: sort.dir === 'DESC' ? parts.reverse() : parts, reordered };
+    return { report: { ...report, sort }, parts: sort.dir === 'DESC' ? parts.reverse() : parts, reordered, narrower };
   }
 
   /** The totals of a file: those of the screen, with the people whose location data is in them (`behind`). */
