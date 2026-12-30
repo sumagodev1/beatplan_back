@@ -75820,6 +75820,12 @@
             "enum": [
               false
             ]
+          },
+          "plannedReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE"
+            ]
           }
         },
         "required": [
