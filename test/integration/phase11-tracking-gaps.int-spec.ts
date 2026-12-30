@@ -365,14 +365,14 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
   it('every column of the daily facts is either emptied with the GPS figures or known not to come from positions', async () => {
     const other = [
       ...['tenant_id', 'user_id', 'date', 'edition', 'org_node_id', 'territory_node_id', 'dyn', 'computed_at'],
-      // the place in the structure that a closed week keeps, no position
-      ...['org_path', 'territory_path'],
       ...['working_day', 'attended_days', 'half_days', 'absent_days', 'leave_days', 'late_days', 'early_exit_days'],
       ...['late_minutes', 'worked_minutes', 'worked_off_days', 'planned_visits', 'planned_to_date', 'completed_visits'],
       ...['completed_planned_visits', 'unplanned_visits', 'productive_visits', 'missed_visits', 'pending_visits'],
       ...['carry_forward_count', 'rescheduled_visits', 'reassigned_visits', 'planned_activities', 'activities_done'],
       ...['new_customers', 'tasks_due', 'tasks_closed', 'tasks_on_time', 'approvals_decided', 'approval_minutes'],
       'expense_approved',
+      // the place in the structure that a closed week keeps, no position
+      ...['org_path', 'territory_path'],
     ];
     const cols = await h.owner.$queryRaw<{ c: string }[]>`
       SELECT attname AS c FROM pg_attribute WHERE attrelid = 'kpi_daily_facts'::regclass AND attnum > 0 AND NOT attisdropped`;
