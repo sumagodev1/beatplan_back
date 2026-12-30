@@ -555,18 +555,21 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           .get(PrismaService)
           .withTenant(f.tenantId, (tx) => h.app.get(ExportAccessService).viewer(tx, f.tenantId, leadId));
         if ('code' in v) throw new Error(v.code);
+        // as the export job reads: with the person's scopes of now (ExportAccessService.as)
         const asked = async (alsoKeys?: string[]) =>
           (
-            await h.app.get(TargetFigures).read({
-              auth: v.auth,
-              authz: v.authz,
-              modules: v.modules,
-              subject: { kind: 'NODE', id: x },
-              periodId: f.periods.week,
-              types: [{ code: 'KM', kpiKey: KM }],
-              kpis: false,
-              ...(alsoKeys ? { alsoKeys } : {}),
-            })
+            await h.app.get(ExportAccessService).as(v, () =>
+              h.app.get(TargetFigures).read({
+                auth: v.auth,
+                authz: v.authz,
+                modules: v.modules,
+                subject: { kind: 'NODE', id: x },
+                periodId: f.periods.week,
+                types: [{ code: 'KM', kpiKey: KM }],
+                kpis: false,
+                ...(alsoKeys ? { alsoKeys } : {}),
+              }),
+            )
           )?.items.get('KM');
         // the screen: the frozen actual of the node, everybody counts
         expect(await asked()).toEqual({ target: 120, planned: null, actual: 48, gap: 72, achievementPct: 40 });
