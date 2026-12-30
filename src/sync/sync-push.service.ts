@@ -333,8 +333,11 @@ export class SyncPushService {
     // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
     await store.savepoint?.();
     const first = await this.attempt(store, actor, op, now, skewMs);
-    // P11-C49: the visit was handed over while this operation waited for it: decided again as work of the first person
-    if (first.status === 'CONFLICT' && op.entity === 'visit' && store.visitRules?.()?.rules.handedOver) {
+    // P11-C49: the visit changed hands while this operation was decided (handed over, or taken back by the first
+    // person's check-in): decided once more on what is saved now. Without this the loser of two check-ins at the same
+    // moment heard "outside your scope", and nobody else heard anything.
+    const mayHaveMoved = first.status === 'CONFLICT' || first.error?.code === 'SCOPE_VIOLATION';
+    if (mayHaveMoved && op.entity === 'visit' && store.visitRules?.()?.rules.handedOver) {
       const v = await store.getVisit(op.entityId);
       if (v && !v.deletedAt && v.userId !== actor.userId && !first.error?.details?.reason)
         return this.attempt(store, actor, op, now, skewMs);
@@ -348,7 +351,39 @@ export class SyncPushService {
     const bound = store.visitRules?.();
     const c = await bound?.rules.storedConflict?.(bound.tx, op.operationId);
     if (!c) return null;
-    return c.submittedBy === actor.userId ? c.result : foreignDuplicate(op.operationId);
+    if (c.submittedBy !== actor.userId) return foreignDuplicate(op.operationId);
+    // the same id with other content was never kept: the answer to the first one must not close it on the phone
+    if (this.isOther(c.contentHash, actor, op))
+      return {
+        operationId: op.operationId,
+        status: 'CONFLICT',
+        error: {
+          code: 'CONFLICT',
+          message: 'This change was already sent with other content',
+          details: { reason: 'OPERATION_ID_REUSED' },
+        },
+      };
+    return c.result;
+  }
+
+  /** Hash of what was sent; null when it is nested too deep to be written as text (the push must not fail for ever). */
+  private hashOf(actor: Actor, op: SyncOperation): string | null {
+    try {
+      return this.clientRequests?.contentHash(sentBy(actor, op)) ?? null;
+    } catch (e) {
+      if (e instanceof RangeError) return null;
+      throw e;
+    }
+  }
+
+  /** Other content than the stored hash was made of? Unknown (no hash) = no. */
+  private isOther(stored: string | null | undefined, actor: Actor, op: SyncOperation): boolean {
+    try {
+      return this.clientRequests?.differs(stored, sentBy(actor, op)) ?? false;
+    } catch (e) {
+      if (e instanceof RangeError) return true; // nested too deep now, and it was not then
+      throw e;
+    }
   }
 
   /** Applies the operation; a business outcome rolls its writes back to the savepoint and is answered. */
@@ -371,7 +406,7 @@ export class SyncPushService {
         action: op.action ?? null,
         status: 'ACCEPTED',
         clientTime: new Date(op.clientTime),
-        contentHash: this.clientRequests?.contentHash(sentBy(actor, op)) ?? null,
+        contentHash: this.hashOf(actor, op),
       });
       return {
         operationId: op.operationId,
@@ -445,7 +480,7 @@ export class SyncPushService {
     who: { op: SyncOperation; actor: Actor; policy: PushPolicy | null },
   ): Promise<SyncPushResult> {
     const { operationId, entity, entityId, serverVersion } = prior;
-    const other = this.clientRequests?.differs(prior.contentHash, sentBy(who.actor, who.op)) ?? false;
+    const other = this.isOther(prior.contentHash, who.actor, who.op);
     if (other)
       logger.warn(
         { tenantId: who.actor.tenantId, operationId, entity: who.op.entity, op: who.op.op, before: entity },
@@ -691,6 +726,7 @@ export class SyncPushService {
           op,
           now,
           skewMs,
+          contentHash: this.hashOf(actor, op),
         }
       : null;
   }

@@ -5,6 +5,7 @@ import {
   isTrackingDay,
   localParts,
   policyHash,
+  retentionCuts,
   trackPolicyOf,
   uploadEveryMinutes,
 } from './tracking-policy.js';
@@ -60,5 +61,25 @@ describe('consent staleness (§11.5)', () => {
     expect(
       consentIssues({ disclosureVersion: 'v2', policyHash: 'abc' }, { disclosureVersion: 'v1', policyHash: 'abc' }),
     ).toEqual([{ path: 'disclosureVersion', code: 'STALE_VERSION', params: { current: 'v2' } }]);
+  });
+});
+
+describe('retentionCuts at the end of a month (P11-C62 review)', () => {
+  it('the last day of the shorter month, never days later; a leap year has 29 February', () => {
+    const p = { rawRetentionDays: 30, summaryRetentionMonths: 13 };
+    expect(['2027-03-29', '2027-03-30', '2027-03-31'].map((d) => retentionCuts(d, p).summaryFrom)).toEqual([
+      '2026-02-28',
+      '2026-02-28',
+      '2026-02-28',
+    ]);
+    expect(['2029-03-29', '2029-03-30', '2029-03-31'].map((d) => retentionCuts(d, p).summaryFrom)).toEqual([
+      '2028-02-29',
+      '2028-02-29',
+      '2028-02-29',
+    ]);
+    expect(retentionCuts('2027-03-31', p).rawFrom).toBe('2027-03-01');
+    expect(retentionCuts('2026-12-29', { rawRetentionDays: 7, summaryRetentionMonths: 1 }).summaryFrom).toBe(
+      '2026-11-29',
+    );
   });
 });

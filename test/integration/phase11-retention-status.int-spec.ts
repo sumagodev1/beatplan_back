@@ -10,6 +10,7 @@ import {
 } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { JobContext } from '../../src/jobs/scheduled-job.js';
+import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
 import { MapSettingsService } from '../../src/maps/map-settings.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
@@ -314,10 +315,34 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
   });
 
   it('work for people: no step for an organization that does not operate', async () => {
-    for (const name of NOT_OPERATING) {
-      const c = ctx(orgs[name]!.tenantId);
-      for (const job of [FieldMaintenanceJob, LeaveAccrualJob, InsightsFactsJob])
-        expect(await h.app.get(job).run(c), `${name} ${job.name}`).toMatchObject({ organizations: 0, attempted: 0 });
+    // B3d: the KPI facts job has a retention step, so it visits every organization; none of its work steps may run
+    const steps = Reflect.get(h.app.get(InsightsFactsJob), 'steps') as TenantStep[];
+    const ran: string[] = [];
+    const record = (key: string) => () => (ran.push(key), Promise.resolve({}));
+    const spies = steps.map((s) =>
+      s.runChunked
+        ? vi.spyOn(s, 'runChunked').mockImplementation(record(s.key))
+        : vi.spyOn(s, 'run').mockImplementation(record(s.key)),
+    );
+    try {
+      for (const name of NOT_OPERATING) {
+        const c = ctx(orgs[name]!.tenantId);
+        for (const job of [FieldMaintenanceJob, LeaveAccrualJob])
+          expect(await h.app.get(job).run(c), `${name} ${job.name}`).toMatchObject({ organizations: 0, attempted: 0 });
+        ran.length = 0;
+        expect(await h.app.get(InsightsFactsJob).run(c), `${name} InsightsFactsJob`).toMatchObject({
+          attempted: 1,
+          failed: 0,
+        });
+        // B3d security review S2: the backfill too, so the node sums of the months retention deletes can be made
+        expect(ran.sort(), `${name} InsightsFactsJob steps`).toEqual(['backfill', 'retention']);
+      }
+      // and an organization that operates gets every step
+      ran.length = 0;
+      await h.app.get(InsightsFactsJob).run({ ...ctx(orgs.active!.tenantId), trigger: 'MANUAL' });
+      expect(ran.sort()).toEqual(['backfill', 'marks', 'partitions', 'period', 'retention', 'rollover', 'today']);
+    } finally {
+      for (const s of spies) s.mockRestore();
     }
     expect(await h.app.get(LeaveAccrualJob).run(ctx(orgs.active!.tenantId))).toMatchObject({ organizations: 1 });
   });
@@ -375,6 +400,11 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
       work: ['orphans'],
     });
     expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
+    // B3d: the KPI facts' retention runs for every organization, and (security review S2) the backfill it waits for
+    expect(groups(h.app.get(InsightsFactsJob))).toEqual({
+      retention: ['backfill', 'retention'],
+      work: ['marks', 'partitions', 'period', 'rollover', 'today'],
+    });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
     ).toThrow(/module/);

@@ -52,12 +52,42 @@ export const FACTS = {
   rangeBacklog: 40_000,
   /** days a rollover that missed days catches up at most (the backfill covers older days) */
   rolloverCatchUpDays: 400,
-  /** person-days a run of `marks` sets aside at most (one that cannot be written) before the step fails (review S1) */
+  /**
+   * person-days a run of `marks` sets aside at most (one that cannot be written): then the step fails (review S1), or,
+   * when only marks given back by the rollover failed, it ends with its counts (B3d code review M1)
+   */
   setAsideMax: 10,
+  /** a person-day set aside again waits 1, 2, 4 … days before it is given back, at most this many (B3d review M1) */
+  setAsideRetryMaxDays: 32,
 } as const;
 
-/** A mark set aside (review S1): its person-day failed alone; the rollover gives it back once a day. */
+/** A mark set aside (review S1): its person-day failed alone; the rollover gives it back (see {@link RETRY}). */
 export const SET_ASIDE = 'failed:';
+/**
+ * Reason of a mark the rollover gave back (B3d code review M1): a range mark, so the fresh marks of the day go first, and
+ * recognisable, so a run whose only failures are such marks does not fail the organization.
+ */
+export const RETRY = 'range:retry:';
+/**
+ * The person-day's try is noted; it is given back after 1, 2, 4 … 32 days (B3d code review M1). A try counts only when
+ * the day was due again, so at most one per organization day (second look).
+ */
+export function setAsideSql(tenantId: string, userIds: string[], days: string[], today: IsoDay): Prisma.Sql {
+  return Prisma.sql`
+    INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, tries, retry_on)
+    SELECT ${tenantId}::uuid, x.u, x.d, 1, ${today}::date + 1
+      FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(u, d)
+    ON CONFLICT (tenant_id, user_id, date) DO UPDATE
+      -- second look: a try counts only when the day was due again (at most one per organization day), not for every
+      -- failed change before it; the power is capped before the cast (2^31 overflows an integer)
+      SET tries = CASE WHEN kpi_set_aside_days.retry_on <= ${today}::date
+                       THEN kpi_set_aside_days.tries + 1 ELSE kpi_set_aside_days.tries END,
+          retry_on = CASE WHEN kpi_set_aside_days.retry_on <= ${today}::date
+                          THEN ${today}::date + LEAST(power(2, LEAST(kpi_set_aside_days.tries, 30))::bigint,
+                                                      ${FACTS.setAsideRetryMaxDays}::bigint)::int
+                          ELSE kpi_set_aside_days.retry_on END,
+          updated_at = now()`;
+}
 
 /** Advisory lock keys (one namespace per organization; persons inside it). */
 const orgKey = orgFactsKey;
@@ -164,6 +194,11 @@ export class FactsService implements OnModuleInit {
     await this.attendance.write(tx, c, pairs.userIds, pairs.days);
     await this.gps.write(tx, c, pairs.userIds, pairs.days, cuts.rawFrom);
     await tx.$executeRaw(zeroFutureSql(c, pairs.userIds, pairs.days));
+    // written: no longer set aside (B3d code review M1), whoever wrote it — the job, a request or the backfill (second
+    // look: a day repaired by a request stayed counted, and the retention then waited for it)
+    await tx.$executeRaw`
+      DELETE FROM kpi_set_aside_days s USING unnest(${pairs.userIds}::uuid[], ${pairs.days}::date[]) AS x(user_id, date)
+       WHERE s.tenant_id = ${c.tenantId}::uuid AND s.user_id = x.user_id AND s.date = x.date`;
     return n;
   }
 
@@ -224,7 +259,9 @@ export class FactsService implements OnModuleInit {
   private async requeueLate(tx: Tx, tenantId: string, today: IsoDay, gone: Gone[]): Promise<void> {
     // never a day whose raw positions retention deleted (B3c review M1: its stored summary stays)
     const rawFrom = (await this.gps.cuts(tx, { tenantId, today })).rawFrom;
-    const late = gone.filter((g) => g.reason === TRACKING_MARK && g.date < today && g.date >= rawFrom);
+    const late = gone.filter(
+      (g) => g.reason.replace(RETRY, '') === TRACKING_MARK && g.date < today && g.date >= rawFrom,
+    );
     if (!late.length) return;
     await tx.$executeRaw`
       INSERT INTO location_summary_dirty (tenant_id, user_id, date)
@@ -233,8 +270,15 @@ export class FactsService implements OnModuleInit {
       ON CONFLICT DO NOTHING`;
   }
 
-  /** The oldest person-day of the queue (as a chunk of one would take it): its marks become one set-aside mark. */
-  async setAsideOldest(tx: Tx, tenantId: string): Promise<{ userId: string; date: IsoDay } | null> {
+  /**
+   * The oldest person-day of the queue (as a chunk of one would take it): its marks become one set-aside mark, and its
+   * try is noted ({@link setAsideSql}). `retry`: all its marks were given back by the rollover (none is new).
+   */
+  async setAsideOldest(
+    tx: Tx,
+    tenantId: string,
+    today: IsoDay,
+  ): Promise<{ userId: string; date: IsoDay; retry: boolean } | null> {
     const [r] = await tx.$queryRaw<{ user_id: string; date: string }[]>`
       SELECT user_id::text, date::text FROM (
         (SELECT user_id, date, 0 AS k, id FROM kpi_dirty_marks
@@ -244,12 +288,14 @@ export class FactsService implements OnModuleInit {
           WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'range:%' ORDER BY id LIMIT 1)) x
        ORDER BY k LIMIT 1`;
     if (!r) return null;
-    await tx.$executeRaw`
+    const [x] = await tx.$queryRaw<{ retry: boolean }[]>`
       WITH d AS (DELETE FROM kpi_dirty_marks WHERE user_id = ${r.user_id}::uuid AND date = ${r.date}::date
-                  AND reason NOT LIKE 'failed:%' RETURNING reason)
-      INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
-      SELECT ${tenantId}::uuid, ${r.user_id}::uuid, ${r.date}::date, ${SET_ASIDE} || min(reason) FROM d`;
-    return { userId: r.user_id, date: r.date };
+                  AND reason NOT LIKE 'failed:%' RETURNING reason),
+      i AS (INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+            SELECT ${tenantId}::uuid, ${r.user_id}::uuid, ${r.date}::date, ${SET_ASIDE} || min(reason) FROM d)
+      SELECT COALESCE(bool_and(reason LIKE ${RETRY + '%'}), false) AS retry FROM d`;
+    await tx.$executeRaw(setAsideSql(tenantId, [r.user_id], [r.date], today));
+    return { userId: r.user_id, date: r.date, retry: !!x?.retry };
   }
 
   /**
@@ -278,8 +324,10 @@ export class FactsService implements OnModuleInit {
     let days = 0;
     let chunks = 0;
     let setAside = 0;
+    let setAsideNew = 0;
+    let setAsideStopped = 0;
     // review S1: a chunk that fails is repeated at half the size; a single person-day that still fails is set aside
-    // (logged, given back by the next rollover), so one bad row never stops the organization
+    // (logged, given back by a later rollover), so one bad row never stops the organization
     let probe: number | null = null;
     for (;;) {
       const size = probe ?? this.chunkSizeOf(tenantId);
@@ -292,10 +340,18 @@ export class FactsService implements OnModuleInit {
           probe = Math.floor(size / 2);
           continue;
         }
-        if (setAside >= FACTS.setAsideMax) throw e;
-        const pair = await inTx((tx) => this.setAsideOldest(tx, tenantId));
+        if (setAside >= FACTS.setAsideMax) {
+          // B3d code review M1: only marks given back by the rollover failed — the step ends with its counts (they
+          // wait for the next run, after the fresh marks); a new mark that fails still fails the organization
+          if (setAsideNew) throw e;
+          setAsideStopped = 1;
+          logger.warn({ tenantId, setAside }, 'insights.facts marks given back fail again: the run ends here');
+          break;
+        }
+        const pair = await inTx((tx) => this.setAsideOldest(tx, tenantId, today));
         if (!pair) throw e;
         setAside++;
+        if (!pair.retry) setAsideNew++;
         probe = null;
         logger.error({ tenantId, ...pair, err: e }, 'insights.facts a person-day could not be written: set aside');
         continue;
@@ -315,10 +371,19 @@ export class FactsService implements OnModuleInit {
       chunks++;
       if (performance.now() - started > FACTS.runBudgetMs) break;
     }
+    // person-days set aside and not written yet, in the job's summary so that somebody notices (B3d code review M1)
+    const [open] = await inTx(
+      (tx) => tx.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM kpi_set_aside_days WHERE tenant_id = ${tenantId}::uuid`,
+    );
+    // second look: per organization in the log (the job's totals add every organization up)
+    if (open?.n) logger.warn({ tenantId, setAsideOpen: open.n }, 'insights.facts person-days set aside');
     return {
       factDays: days,
       factChunks: chunks,
       ...(setAside ? { setAside } : {}),
+      ...(setAsideStopped ? { setAsideStopped } : {}),
+      ...(open?.n ? { setAsideOpen: open.n } : {}),
       ...ranges,
       ...(rangeMarks ? { rangeMarks } : {}),
     };
@@ -371,9 +436,14 @@ export class FactsService implements OnModuleInit {
     const k = Math.max(1, Math.floor(this.ranges.chunk / Math.max(1, Number(c?.n ?? 1))));
     const to = r.to_day;
     const lo = addDays(to, 1 - k) > r.from_day ? addDays(to, 1 - k) : r.from_day;
+    // only_stored: the stored LIVE days of the range, for one person as for everybody (B3c security check L2)
     const who = r.user_id
-      ? Prisma.sql`SELECT ${r.user_id}::uuid AS user_id, d::date AS date
-                     FROM generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d`
+      ? r.only_stored
+        ? Prisma.sql`SELECT f.user_id, f.date FROM kpi_daily_facts f
+                      WHERE f.tenant_id = ${tenantId}::uuid AND f.user_id = ${r.user_id}::uuid AND f.edition = 'LIVE'
+                        AND f.date BETWEEN ${lo}::date AND ${to}::date`
+        : Prisma.sql`SELECT ${r.user_id}::uuid AS user_id, d::date AS date
+                       FROM generate_series(${lo}::date, ${to}::date, INTERVAL '1 day') d`
       : r.only_stored
         ? Prisma.sql`SELECT f.user_id, f.date FROM kpi_daily_facts f
                       WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${lo}::date AND ${to}::date`
@@ -502,12 +572,17 @@ export class FactsService implements OnModuleInit {
       const ran = s?.rollover_day && s.rollover_day < addDays(day, -1) ? s.rollover_day : addDays(day, -1);
       const from = ran < floor ? floor : ran;
       const n = await this.markRange(tx, tenantId, 'ALL', addDays(day, -1), day, 'rollover');
-      // review S1: the person-days set aside are tried again once a day
+      // review S1: the person-days set aside are given back — B3d code review M1: each when its wait is over (1, 2, 4 …
+      // days after its last try), as a range mark of its own kind (after the fresh marks, recognisable)
       await tx.$executeRaw`
-        WITH d AS (DELETE FROM kpi_dirty_marks WHERE tenant_id = ${tenantId}::uuid AND reason LIKE 'failed:%'
+        WITH d AS (DELETE FROM kpi_dirty_marks m WHERE m.tenant_id = ${tenantId}::uuid AND m.reason LIKE 'failed:%'
+                      AND NOT EXISTS (SELECT 1 FROM kpi_set_aside_days s
+                                       WHERE s.tenant_id = m.tenant_id AND s.user_id = m.user_id AND s.date = m.date
+                                         AND s.retry_on > ${day}::date)
                     RETURNING user_id, date, reason)
         INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
-        SELECT ${tenantId}::uuid, user_id, date, substr(reason, ${SET_ASIDE.length + 1}) FROM d`;
+        SELECT ${tenantId}::uuid, user_id, date,
+               ${RETRY} || regexp_replace(substr(reason, ${SET_ASIDE.length + 1}), '^range:(retry:)?', '') FROM d`;
       // older days through a range mark (short transactions)
       if (from < addDays(day, -1))
         await tx.$executeRaw`

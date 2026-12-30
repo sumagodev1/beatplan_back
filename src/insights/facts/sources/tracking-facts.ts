@@ -56,7 +56,8 @@ export class TrackingFacts {
    * Minutes of every pair up to today whose raw positions are kept; the rule stored with a past day is used again
    * (a later policy change does not alter it); a day older than the raw positions keeps its stored values. So does a
    * past day that has lost raw positions to retention although it is inside the current raw cut (the period was made
-   * shorter, the job ran, then longer again; or part of a day): fewer left of the positions its daily summary counted
+   * shorter, the job ran, then longer again; or part of a day): its daily summary marked final by retention
+   * (`raw_deleted_at`, P11-B74), or — for a summary from before that column — fewer left of the positions it counted
    * (received up to its computed_at; late ones do not make up for them, see `summarizeIn`), or
    * none at all while stored tracked minutes exist (B3c security audit S4). Today: the distance from the raw positions
    * with the summary's filter.
@@ -64,14 +65,20 @@ export class TrackingFacts {
   async write(tx: Tx, c: FactContext, userIds: string[], days: IsoDay[], rawCut: IsoDay): Promise<void> {
     const all = await tx.$queryRaw<(Pair & { rule: ComplianceRule | null; lost: boolean })[]>`
       SELECT f.user_id::text, f.date::text, f.tracking_rule AS rule,
-             f.date < ${c.today}::date AND (raw.known < COALESCE(l.samples, 0) OR (raw.n = 0 AND f.tracked_minutes > 0)) AS lost
+             f.date < ${c.today}::date AND (l.raw_deleted_at IS NOT NULL OR raw.known < COALESCE(l.samples, 0)
+                                      OR (raw.n = 0 AND f.tracked_minutes > 0)) AS lost
         FROM kpi_daily_facts f
         JOIN unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date) ON x.user_id = f.user_id AND x.date = f.date
         LEFT JOIN location_daily_summaries l ON l.tenant_id = f.tenant_id AND l.user_id = f.user_id AND l.date = f.date
+        -- the positions of the day's window in the organization's zone now, as the summary reads them (tracksOf;
+        -- recorded_on is the day in the zone of the upload: after a change of the zone it differs, B3c security L1)
         CROSS JOIN LATERAL (SELECT count(*)::int AS n,
-                                  count(*) FILTER (WHERE s.received_at <= l.computed_at)::int AS known
+                                   count(*) FILTER (WHERE s.received_at <= l.computed_at)::int AS known
                              FROM location_samples s
-                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id AND s.recorded_on = f.date) raw
+                             WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id
+                               AND s.recorded_on BETWEEN f.date - 1 AND f.date + 1
+                               AND s.recorded_at >= (f.date::timestamp AT TIME ZONE ${c.timezone})
+                               AND s.recorded_at < ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone})) raw
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE'
          AND f.date <= ${c.today}::date AND f.date >= ${rawCut}::date`;
     const rows = all.filter((r) => !r.lost);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import { WeekClosureService } from '../../src/planning/week-closure.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -233,6 +234,35 @@ describeDb('Phase 8 module 6 — week closure: pending, summary frozen, carry to
       )
       .catch((e: { code?: string; details?: { reason?: string } }) => e);
     expect((again as { details?: { reason?: string } }).details?.reason).toBe('ALREADY_CLOSED');
+  });
+
+  it('a deadlock with somebody at work: the job step and closing by hand start again at once (review K-c)', async () => {
+    const deadlock = () => Object.assign(new Error('deadlock detected'), { code: '40P01' });
+    const job = h.app.get(PlanningMaintenanceJob);
+    let losses = 1;
+    let runs = 0;
+    job.addStep({
+      key: 'testDeadlock',
+      order: 5,
+      run: () => {
+        runs++;
+        return losses-- > 0 ? Promise.reject(deadlock()) : Promise.resolve({ testDone: 1 });
+      },
+    });
+    const once = await job.runTenant(A.tenantId, A.today, '00:05');
+    expect([once.testDone, once.stepsFailed, runs]).toEqual([1, undefined, 2]);
+    // not for ever: after the third loss it is a failed step, the next run of the job takes it up
+    losses = 9;
+    runs = 0;
+    const never = await job.runTenant(A.tenantId, A.today, '00:05');
+    expect([never.testDone, never.stepsFailed, runs]).toEqual([undefined, 1, 3]);
+    losses = 0;
+
+    const closing = vi.spyOn(h.app.get(WeekClosureService), 'closeIn').mockRejectedValueOnce(deadlock());
+    const r = await send('post', '/admin/planning/weeks/close', { date: shift(A.today, -7) });
+    expect(closing).toHaveBeenCalledTimes(2);
+    expect(r.body.error?.message ?? '').not.toContain('concurrent change');
+    closing.mockRestore();
   });
 
   it('authorization: cross-tenant, field user, module off', async () => {

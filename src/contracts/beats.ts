@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SystemReason } from './system-reason.js';
 import { inYearRangeRule, LanguageLabels } from './common.js';
 
 /**
@@ -45,6 +46,7 @@ export const BeatAssignee = z
     effectiveFrom: z.string(),
     effectiveTo: z.string().nullable(),
     reason: z.string().nullable(),
+    systemReason: SystemReason,
   })
   .meta({ id: 'BeatAssignee' });
 
@@ -108,6 +110,7 @@ export const BeatHistoryEntry = z
     action: z.string(),
     changes: z.record(z.string(), z.unknown()),
     reason: z.string().nullable(),
+    systemReason: SystemReason,
     actorUserId: z.uuid().nullable(),
     actorName: z.string().nullable(),
   })

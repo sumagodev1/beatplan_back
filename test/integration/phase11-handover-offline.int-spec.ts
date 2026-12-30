@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
+import { PrismaSyncStore } from '../../src/sync/prisma-sync.store.js';
 import { VisitHandoverService } from '../../src/visits/visit-handover.service.js';
 import { plainJpeg, sha256 } from '../support/files.js';
 import { placeOn } from '../support/hierarchy.js';
@@ -462,6 +464,35 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
     expect(wins.size).toBe(2);
   });
 
+  it("the first person's check-in is saved between two looks of the new person's check-in: kept, not out of scope", async () => {
+    const w = await planned();
+    await handOver(F.first, F.taker);
+    const v = await version(w.visitId);
+    // the new person's check-in has read the visit as its own; before it reads again, the first one is saved
+    let earlier: Res[] = [];
+    const read = PrismaSyncStore.prototype.loadWorkflow;
+    const spy = vi.spyOn(PrismaSyncStore.prototype, 'loadWorkflow').mockImplementationOnce(async function (
+      this: PrismaSyncStore,
+      ...args
+    ) {
+      earlier = await push(first, [act(w.visitId, 'check_in', w.v, 40, POS)]);
+      return read.apply(this, args);
+    });
+    let late: Res[];
+    try {
+      late = await push(taker, [act(w.visitId, 'check_in', v, 0, POS)]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(earlier[0]!.status).toBe('ACCEPTED');
+    expect(late[0]).toMatchObject({
+      status: 'CONFLICT',
+      error: { details: { reason: 'HANDED_OVER', toUserId: F.first } },
+    });
+    expect((await conflicts(w.visitId)).map((k) => [k.submittedBy, k.cause])).toEqual([[F.taker, 'STARTED']]);
+    expect((await visit(w.visitId)).userId).toBe(F.first);
+  });
+
   it('the hand-over waits for the check-in, or the check-in for the hand-over: decided on what was saved first', async () => {
     const w = await planned();
     // the check-in reaches the visit while the hand-over holds it
@@ -812,9 +843,16 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
         await push(first, [at(act(w.visitId, 'check_in', w.v, 0, POS), born - 11 * 60_000)]);
         expect(await causes(w.visitId)).toEqual(['TIME_REFUSED', 'TIME_REFUSED']);
         expect(await holder(w.visitId)).toBe(F.taker);
+        // refused for its time once: a time that fits does not bring it back any more
+        await push(first, [at(act(w.visitId, 'check_in', w.v, 0, POS), born + 60_000)]);
+        expect(await causes(w.visitId)).toEqual(['TIME_REFUSED', 'TIME_REFUSED', 'TIME_REFUSED']);
+        expect(await holder(w.visitId)).toBe(F.taker);
         // inside the tolerance of the clock check (10 minutes)
-        const [r] = await push(first, [at(act(w.visitId, 'check_in', w.v, 0, POS), born - 9 * 60_000)]);
-        expect([r!.status, await holder(w.visitId)]).toEqual(['ACCEPTED', F.first]);
+        const w2 = await planned();
+        await h.owner.visit.update({ where: { id: w2.visitId }, data: { createdAt: new Date(born) } });
+        await handOver(F.first, F.taker);
+        const [r] = await push(first, [at(act(w2.visitId, 'check_in', w2.v, 0, POS), born - 9 * 60_000)]);
+        expect([r!.status, await holder(w2.visitId)]).toEqual(['ACCEPTED', F.first]);
       });
 
       it('A to B to A to B: a time when B had it the first time is refused', async () => {
@@ -1099,6 +1137,59 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
       expect(new Set(same.map((r) => JSON.stringify(r))).size).toBe(1);
       expect(JSON.stringify(await push(third, [op]))).not.toContain(F.taker);
       expect(await conflicts(w.visitId)).toHaveLength(1);
+      // the same id with other content: not the first answer again, which would close it on the phone
+      const [other] = await push(first, [{ ...op, payload: { ...op.payload, notes: 'other words' } }]);
+      expect([other!.status, other!.error?.details]).toEqual(['CONFLICT', { reason: 'OPERATION_ID_REUSED' }]);
+      expect(await push(first, [op])).toEqual(same[0]);
+      expect(await conflicts(w.visitId)).toHaveLength(1);
+    });
+
+    it('what could not be stored is named, without its content, for whoever reads the record', async () => {
+      const w = await planned();
+      await handOver(F.first, F.taker);
+      await taken(w);
+      const form = { formKey: 'visit', formVersion: 77, values: { remark: 'IMPORTANT' } };
+      await push(first, [act(w.visitId, 'complete', w.v, 40, { notes: 'n', form, customData: { gone: 'OLD' } })]);
+      const [k] = await conflicts(w.visitId);
+      expect(k!.notStored).toEqual(['form.*', 'form', 'customData.*']);
+      const read = async (s: { headers: Record<string, string> }, path: string) =>
+        (await h.http().get(`${api}${path}`).set(s.headers).expect(200)).body.data.find(
+          (x: { id: string }) => x.id === k!.id,
+        ) as { notStored: string[] };
+      const mine = '/mobile/visits/handover-conflicts?pageSize=100';
+      expect((await read(first, mine)).notStored).toEqual(k!.notStored);
+      expect((await read(admin, `/admin/visits/handover-conflicts?visitId=${w.visitId}`)).notStored).toEqual(
+        k!.notStored,
+      );
+      // the one who has the visit learns that the record exists, not what was in it
+      expect((await read(taker, mine)).notStored).toEqual([]);
+      const row = await h.owner.auditLog.findFirstOrThrow({
+        where: { tenantId: F.tenantId, action: 'visit.handover_conflict', entityId: w.visitId },
+      });
+      expect(row.metadata).toMatchObject({ notStored: k!.notStored });
+      expect(JSON.stringify([k, row])).not.toMatch(/IMPORTANT|OLD/);
+    });
+
+    it('a photo that shows a position in the list is noted in the access log', async () => {
+      const w = await planned();
+      await handOver(F.first, F.taker);
+      const f = randomUUID();
+      await push(first, [act(w.visitId, 'check_in', w.v, 0, { notes: 'x', photoFileIds: [f] })]);
+      await h.owner.fileMetadata.update({
+        where: { id: f },
+        data: { status: 'READY', exif: { takenAt: null, ...POS } },
+      });
+      const noted = () =>
+        h.owner.locationAccessAudit.count({ where: { tenantId: F.tenantId, subjectUserId: F.first } });
+      const before = await noted();
+      const list = () =>
+        h.http().get(`${api}/admin/visits/handover-conflicts?visitId=${w.visitId}`).set(admin.headers).expect(200);
+      expect((await list()).body.data[0].files[0].exif).toMatchObject(POS);
+      expect(await noted()).toBe(before + 1);
+      // without a position nothing is noted
+      await h.owner.fileMetadata.update({ where: { id: f }, data: { exif: { takenAt: null, lat: null, lng: null } } });
+      await list();
+      expect(await noted()).toBe(before + 1);
     });
   });
 

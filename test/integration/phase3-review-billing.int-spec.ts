@@ -95,7 +95,9 @@ describeDb('Phase 3 review — billing, jobs, catalogue and platform roles', () 
         .expect(400);
       expect(r.body.error.code).toBe('VALIDATION_FAILED');
       expect(r.body.error.details[0].path).toBe('asOf');
+      const { id: tenantId } = await strict.owner.tenant.findFirstOrThrow({ select: { id: true } });
       const ok = await runJobAndWait(strict, s.headers, 'usage.metering', {
+        tenantId,
         asOf: todayIn('Asia/Kolkata'), // JOBS_TIMEZONE default
         reason: 'Today run',
       });

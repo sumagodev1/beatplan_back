@@ -831,6 +831,8 @@ export class HierarchyService {
     return this.run(auth, async ({ tx }) => {
       const v = await this.treeVisible(auth, treeKey, 'view');
       await this.tree(tx, treeKey);
+      const held = RequestContext.get()?.scopes;
+      const personnel = !!held && [PERM.hierarchyAssign, PERM.employeeEdit].some((k) => held.has(k));
       const filter = seesAll(v)
         ? Prisma.sql`TRUE`
         : Prisma.sql`(CASE
@@ -873,7 +875,8 @@ export class HierarchyService {
           entityId: r.entity_id,
           params: objOf(r.params),
           summary: r.summary,
-          reason: r.reason,
+          // the reason of a placement is a personnel text (exit, transfer): for those who place people (P11-C65)
+          reason: r.action.startsWith('assignment.') && !personnel ? null : r.reason,
           actorUserId: r.actor_user_id,
           actorName: r.actor_name,
           restructureOperationId: r.restructure_operation_id,
