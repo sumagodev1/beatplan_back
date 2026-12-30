@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
@@ -16,6 +17,25 @@ const N = Number(process.env.PERF_N ?? 5_000);
 const DAYS = Number(process.env.PERF_DAYS ?? 60);
 /** Days of history of the raw records (visits, plan items, tasks): at least 40 (review of the speed, point 8). */
 const HISTORY = Math.max(40, Number(process.env.PERF_HISTORY_DAYS ?? 40));
+/** Beats of 10 customers, one per person (review M3: at least 5 000). */
+const BEATS = Number(process.env.PERF_BEATS ?? 5_000);
+/** Measuring starts only once this file exists (the quiet window); the data is loaded before. */
+const WAIT_FOR = process.env.PERF_WAIT_FOR ?? '';
+/**
+ * Tables the map and calendar read raw: no ANALYZE and no autovacuum on them until the first measurement is done, so it
+ * runs with the statistics of before the data (review of a9228f67).
+ */
+const RAW_TABLES = [
+  'customers',
+  'visits',
+  'plans',
+  'plan_items',
+  'tasks',
+  'beats',
+  'beat_customers',
+  'beat_assignments',
+  'geofences',
+];
 const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const ceiling = (name: string, ms: number) => Number(process.env[`PERF_${name}_CEILING_MS`] ?? ms);
 const D = (day: string) => new Date(`${day}T00:00:00Z`);
@@ -24,19 +44,21 @@ const MAP_LAYERS = 'customers,visits_planned,visits_completed,visits_pending,ter
 
 /**
  * PHASE11_CONTRACT §7.1 / §7.2 (B9, review of 5828ac4): the calendar of a node over 42 days with every layer — which
- * since the repairs also asks a PEOPLE breakdown per view key for `hiddenPeople` — as the organization's admin and as a
+ * asks whether people out of scope worked (`hiddenPeople`, a yes/no) — as the organization's admin and as a
  * manager without the whole-organization right, and the map with every layer. 5 000 people (Root > 100 areas > 10
  * teams > 49 places, one person on each of the first 5 000 places), DAYS days of facts, 10 customers per person and
  * HISTORY (≥ 40) days of raw records: 8 completed visits, 10 plan items (8 done, 1 missed, 1 pending; planned from today
- * on, 6 days ahead) and 5 tasks a day per person (about 1.6 M visits, 2.3 M plan items, 1.2 M tasks for 5 000), 500
- * beats of 10 customers, 1 000 geofences. p95 of 20 requests after two not counted; the limit is the one of the other
- * insight routes (breakdown, 1 s).
+ * on, 6 days ahead) and 5 tasks a day per person (about 1.6 M visits, 2.3 M plan items, 1.2 M tasks for 5 000), BEATS
+ * (≥ 5 000, review M3) beats of 10 customers, one per person (the map draws at most 2 000), 1 000 geofences. p95 of 20
+ * requests after two not counted; the limit is the one of the other insight routes (breakdown, 1 s).
  */
 describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
   let h: Harness;
   let app: PrismaClient;
   let admin: WebSession;
   let manager: WebSession;
+  /** Signs in again (after the wait for the quiet window the sessions may have run out) */
+  let signIn: () => Promise<void> = () => Promise.resolve();
   let root = '';
   let area = '';
   let today: IsoDay;
@@ -54,6 +76,7 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
     root = T.nodeIds.ORG_REPORTING!.root!;
     const sql = (q: string, ...v: unknown[]) => h.owner.$executeRawUnsafe(q, ...v);
     const own = `tenant_id = '${t}'::uuid AND tree_key = 'ORG_REPORTING'`;
+    for (const table of RAW_TABLES) await sql(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
     const t0 = performance.now();
     for (const table of [
       'node_user_assignments',
@@ -177,13 +200,13 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
       )}`,
     );
     await sql(
-      `INSERT INTO beats (id, tenant_id, code, name) SELECT gen_random_uuid(), '${t}'::uuid, 'CMB-' || g, 'Beat ' || g FROM generate_series(1, 500) g`,
+      `INSERT INTO beats (id, tenant_id, code, name) SELECT gen_random_uuid(), '${t}'::uuid, 'CMB-' || g, 'Beat ' || g FROM generate_series(1, ${BEATS}) g`,
     );
     await sql(
       `WITH b AS (SELECT id, row_number() OVER (ORDER BY code) AS rn FROM beats WHERE tenant_id = '${t}'::uuid AND code LIKE 'CMB-%'),
             u AS (SELECT id, row_number() OVER (ORDER BY employee_code) AS rn FROM users WHERE tenant_id = '${t}'::uuid AND employee_code LIKE 'CM-%')
        INSERT INTO beat_assignments (id, tenant_id, beat_id, kind, user_id, effective_from)
-       SELECT gen_random_uuid(), '${t}'::uuid, b.id, 'USER', u.id, current_date - 100 FROM b JOIN u ON u.rn = b.rn * 10`,
+       SELECT gen_random_uuid(), '${t}'::uuid, b.id, 'USER', u.id, current_date - 100 FROM b JOIN u ON u.rn = (b.rn - 1) % ${N} + 1`,
     );
     await sql(
       `INSERT INTO beat_customers (id, tenant_id, beat_id, customer_id, sequence)
@@ -203,15 +226,6 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
       'hierarchy_closure_history',
       'node_user_assignments',
       'users',
-      'customers',
-      'visits',
-      'plans',
-      'plan_items',
-      'tasks',
-      'beats',
-      'beat_customers',
-      'beat_assignments',
-      'geofences',
     ])
       await sql(`ANALYZE ${table}`);
     for (const table of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
@@ -228,13 +242,17 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
       },
     });
     log(`built in ${Math.round(performance.now() - t0)} ms`);
-    admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     const { mobile } = await h.owner.user.findUniqueOrThrow({ where: { id: T.managerId } });
-    manager = await webLogin(h, T.code, mobile, DEMO_PASSWORD);
+    signIn = async () => {
+      admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      manager = await webLogin(h, T.code, mobile, DEMO_PASSWORD);
+    };
+    await signIn();
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t } });
   }, 1_800_000);
   afterAll(async () => {
     log(`p95 of ${RUNS} (ms, N=${N}, days=${DAYS}): ${JSON.stringify(times)}`);
+    for (const table of RAW_TABLES) await h?.owner.$executeRawUnsafe(`ALTER TABLE ${table} RESET (autovacuum_enabled)`);
     await app?.$disconnect();
     await h?.close();
   });
@@ -256,6 +274,27 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
     h.http().get(`/api/v1/insights/${path}`).query(q).set(s.headers);
   /** 42 days: five weeks before today, today and six days ahead (tasks from today on). */
   const range = () => ({ from: addDays(today, -35), to: addDays(today, 6) });
+
+  it('without fresh statistics (none since the data was loaded): the map with every layer and the node calendar ≤ 1 s', async () => {
+    if (WAIT_FOR) {
+      log(`loaded; waiting for ${WAIT_FOR}`);
+      while (!existsSync(WAIT_FOR)) await new Promise((r) => setTimeout(r, 5_000));
+      log('measuring');
+      await signIn();
+    }
+    const q = { date: yesterday, layers: MAP_LAYERS };
+    await p95('mapAdminNoStats', ceiling('MAP', 1_000), () => get(admin, 'map', q));
+    await p95('mapAdminCustomersNoStats', ceiling('MAP', 1_000), () =>
+      get(admin, 'map', { date: yesterday, layers: 'customers' }),
+    );
+    await p95('calendarAdminNoStats', ceiling('CALENDAR', 1_000), () =>
+      get(admin, 'calendar', { nodeId: root, layers: CALENDAR_LAYERS, ...range() }),
+    );
+    for (const table of RAW_TABLES) {
+      await h.owner.$executeRawUnsafe(`ANALYZE ${table}`);
+      await h.owner.$executeRawUnsafe(`ALTER TABLE ${table} RESET (autovacuum_enabled)`);
+    }
+  }, 7_200_000);
 
   it('the calendar of the root node, 42 days, every layer, as the admin ≤ 1 s', async () => {
     const q = { nodeId: root, layers: CALENDAR_LAYERS, ...range() };

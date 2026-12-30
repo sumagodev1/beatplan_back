@@ -164,7 +164,8 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
     await map(admin, { layers: 'visits_completed' });
     const added = (await ofDay()).slice(rows.length);
     expect(added).toHaveLength(1);
-    expect(added[0]).toMatchObject({ subjectUserId: first, subjects: 1, subjectUserIds: [] });
+    // a row of the map always carries its list, also for one person (the opening of one visit carries none)
+    expect(added[0]).toMatchObject({ subjectUserId: first, subjects: 1, subjectUserIds: [first] });
     void rest;
     // after the window: everybody again, one row
     await h.owner
@@ -173,6 +174,37 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
     const again = (await ofDay()).slice(rows.length + 1);
     expect(again).toHaveLength(1);
     expect(again[0]!.subjects).toBe(people.length);
+    // another address or channel within the window: a row of its own
+    let n = (await ofDay()).length;
+    await h.owner
+      .$executeRaw`UPDATE location_access_audit SET ip = '203.0.113.9' WHERE actor_user_id = ${adminId}::uuid`;
+    await map(admin, { layers: 'visits_completed' });
+    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
+    n = (await ofDay()).length;
+    await h.owner
+      .$executeRaw`UPDATE location_access_audit SET channel = 'OTHER' WHERE actor_user_id = ${adminId}::uuid AND channel IS DISTINCT FROM 'OTHER'`;
+    await map(admin, { layers: 'visits_completed' });
+    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
+    // only rows of the map count: the opening of a single visit of each person (same address and channel) does not
+    const [last] = (await ofDay()).slice(-1);
+    await h.owner
+      .$executeRaw`UPDATE location_access_audit SET at = at - interval '11 minutes' WHERE actor_user_id = ${adminId}::uuid`;
+    for (const u of people)
+      await h.owner.locationAccessAudit.create({
+        data: {
+          tenantId: o.tenantId,
+          actorUserId: adminId,
+          subjectUserId: u,
+          kind: 'VISIT_DETAIL',
+          rangeFrom: D(DAY),
+          rangeTo: D(DAY),
+          ip: last!.ip,
+          channel: last!.channel,
+        },
+      });
+    n = (await ofDay()).length;
+    await map(admin, { layers: 'visits_completed' });
+    expect((await ofDay()).slice(n)).toMatchObject([{ subjects: people.length }]);
   });
 
   it('without gps.timeline.view: every visit at its customer, a hidden position looks exactly like none; nothing logged', async () => {
@@ -414,6 +446,17 @@ describeDb('Phase 11 B9 — map (§7.2)', () => {
     expect(c.total).toBe(side * side);
     expect(c.clusters!.length).toBeLessThanOrEqual(2000);
     expect(c.clusters!.reduce((a, x) => a + x.count, 0)).toBe(side * side);
+    // without a box: the grid spans the extent of what is placed, read once (review of a9228f67: no ANALYZE after the
+    // rows were added, so the planner may guess few rows)
+    const t0 = performance.now();
+    const r = await get(admin, { date: DAY, layers: 'customers' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const all = layer(r.body.data as MapAnswer, 'customers');
+    expect(performance.now() - t0).toBeLessThan(5_000);
+    expect(all.total).toBeGreaterThan(2000);
+    expect(all.points).toBeUndefined();
+    expect(all.clusters!.length).toBeLessThanOrEqual(2000);
+    expect(all.clusters!.reduce((a, x) => a + x.count, 0)).toBe(all.total);
   });
 
   it('rules of the request: a bad box, a node and a person together, an unknown layer → 400', async () => {

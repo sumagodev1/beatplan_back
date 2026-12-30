@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { dueWithinSql } from '../../src/insights/calendar/calendar-layers.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 import { addFixViewer, FIX } from '../fixtures/kpi-fix.js';
 import { D, figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
 import {
@@ -251,6 +253,54 @@ describeDb('Phase 11 B9 — review (P11-C63, S1, S2, L1, L2)', () => {
       expect(!!c.body.data.hiddenPeople, who).toBe(listed);
       expect(listed, who).toBe(who === 'north');
     }
+  });
+
+  it('a change the request did not calculate: the calendar and the figure both say until when they are complete', async () => {
+    // a mark the request leaves to the job (as a refresh that gave up waiting): the stored value is answered with asOf
+    const at = new Date('2026-06-01T00:00:00.000Z'); // before the clock of the test and of the server
+    const mark = await h.owner.kpiDirtyMark.create({
+      data: { tenantId: o.tenantId, userId: o.f.users.A, date: D('2027-01-07'), reason: 'failed:test', markedAt: at },
+    });
+    try {
+      const nodeId = o.f.nodes.north;
+      const cal = await get('admin', 'calendar', { nodeId, from: FIX.from, to: FIX.to, layers: 'planned_visits' });
+      expect(cal.status, JSON.stringify(cal.body)).toBe(200);
+      const fig = await h
+        .http()
+        .post('/api/v1/kpis/values')
+        .set(admin.headers)
+        .send({
+          period: { from: FIX.from, to: FIX.to },
+          codes: ['planned_visits'],
+          subject: { kind: 'NODE', id: nodeId },
+        });
+      expect(fig.status, JSON.stringify(fig.body)).toBe(200);
+      expect(cal.body.data.asOf).toBe(at.toISOString());
+      expect(fig.body.data.asOf).toBe(at.toISOString());
+    } finally {
+      await h.owner.kpiDirtyMark.delete({ where: { id: mark.id } });
+    }
+  });
+
+  it('tasks by due day: the hour that comes twice at midnight (Atlantic/Azores, 31 October 2027)', async () => {
+    // 01:00 summer time (UTC+0) goes back to 00:00 (UTC-1): 00:00 to 01:00 local of 31 October comes twice
+    const within = async (t: string, from: string, to: string) => {
+      const [r] = await h.owner.$queryRaw<{ ok: boolean }[]>`
+        SELECT ${dueWithinSql(Prisma.sql`${new Date(t)}::timestamptz`, from, to, 'Atlantic/Azores')} AS ok`;
+      return r!.ok;
+    };
+    const cases: [string, string, boolean][] = [
+      ['2027-10-30T23:59:00Z', '2027-10-30', true],
+      ['2027-10-30T23:59:00Z', '2027-10-31', false],
+      ['2027-10-31T00:00:00Z', '2027-10-31', true], // the first 00:00
+      ['2027-10-31T00:30:00Z', '2027-10-31', true], // in the first of the two hours
+      ['2027-10-31T01:30:00Z', '2027-10-31', true], // in the second
+      ['2027-11-01T00:59:00Z', '2027-10-31', true], // 23:59 local
+      ['2027-11-01T01:00:00Z', '2027-10-31', false],
+      ['2027-11-01T01:00:00Z', '2027-11-01', true],
+      ['2027-10-31T00:30:00Z', '2027-10-30', false],
+    ];
+    for (const [t, day, ok] of cases) expect(await within(t, day, day), `${t} ${day}`).toBe(ok);
   });
 
   it('#4 a team’s beat only for people whose membership is valid on the map’s day', async () => {
