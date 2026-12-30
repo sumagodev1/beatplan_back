@@ -29,9 +29,12 @@ export class ReportDatasets {
     if (this.all.has(d.key)) throw new Error(`Report dataset ${d.key} is registered twice`);
     // the frame checks nobody for these rows: without a rule they would be open to everybody with the report
     const of: ReportDataset | undefined = d.groups?.of;
-    for (const x of [d, of])
-      if (x?.subject === 'RECORD' && typeof x.open !== 'function')
-        throw new Error(`Report dataset ${x.key} does not say who may see its records`);
+    for (const x of [d, of]) {
+      if (x?.subject !== 'RECORD') continue;
+      // the type asks for the rule; a dataset of a pack is checked here when the server starts
+      const rule: unknown = x.open;
+      if (typeof rule !== 'function') throw new Error(`Report dataset ${x.key} does not say who may see its records`);
+    }
     // the checks here and of a definition look at the dataset and the rows behind it, not deeper
     if (of?.groups) throw new Error(`Report dataset ${d.key} groups the groups of ${of.key}`);
     this.all.set(d.key, d);
