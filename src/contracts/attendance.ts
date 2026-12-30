@@ -194,6 +194,8 @@ export const AttendanceRegisterRow = z
         leaveTypeCode: z.string().nullable(),
         /** Phase 10 (§7.4): when "Start field work" was recorded (null = not yet / step not used) */
         fieldWorkStartedAt: z.string().nullable().optional(),
+        /** Phase 11 B4b (§2.9, additive): the half of an approved half-day leave; null = none or a full day */
+        leavePart: z.enum(['MORNING', 'AFTERNOON']).nullable().optional(),
       }),
     ),
     totals: z.object({
@@ -251,7 +253,16 @@ export const AttendanceRegisterRow = z
         .number()
         .int()
         .describe(
-          'How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked and is not in `absent`.',
+          'How many of the `leave` days were a half-day leave without a check-in (each 0.5 in `leaveDays`). The other half of such a day was not worked: 0.5 in `absentDays` (not in `absent`, which counts days).',
+        ),
+      /** Phase 11 B4b (§2.9, additive): absence in days, as the KPI facts count it */
+      absentDays: z
+        .number()
+        .multipleOf(0.5)
+        .min(0)
+        .optional()
+        .describe(
+          'Absence counted in days, as Attendance % counts it: an `absent` day is 1, or its share when it has approved leave (a half day 0.5, the other 0.5 in `leaveDays`); a half-day leave without a check-in adds 0.5. A day closed ABSENT counts only in `absent`, also when it was worked (never in present, late, early exit, half day or on duty). An ABSENT row on a day that is no working day of the person (weekly off, holiday, before the first or after the last day) is in no total.',
         ),
     }),
   })
@@ -274,6 +285,8 @@ export const MyAttendanceDay = z
     flags: z.array(z.string()),
     correctionPending: z.boolean(),
     leaveTypeCode: z.string().nullable(),
+    /** Phase 11 B4b (§2.9, additive): the half of an approved half-day leave; null = none or a full day */
+    leavePart: z.enum(['MORNING', 'AFTERNOON']).nullable().optional(),
     /** calendar of the date: HOLIDAY (label = holiday name) / WEEKLY_OFF (label null), null = working day */
     nonWorking: z.object({ kind: z.enum(['HOLIDAY', 'WEEKLY_OFF']), label: z.string().nullable() }).nullable(),
     /** the employee's resolved shift of the date (correction dialog defaults), null = none configured */

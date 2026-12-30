@@ -165,12 +165,12 @@ export class FigureAccess {
     return depths.length ? { treeKey: s.treeKey, actorId: v.actorId, maxDepth: Math.min(...depths) } : null;
   }
 
-  private async covers(tx: Tx, v: Visible, s: Subject, f: Filters, today: IsoDay): Promise<boolean> {
+  private async covers(tx: Tx, v: Visible, s: Subject | null, f: Filters, today: IsoDay): Promise<boolean> {
     const parts = this.filterParts(v, f, today);
-    if (s.kind === 'ORG') {
+    if (s?.kind === 'ORG') {
       if (!seesAll(v)) return false;
-    } else if (s.kind === 'NODE') parts.push(this.scope.figureNodeSql(v, s.treeKey, Prisma.sql`${s.id}::uuid`, today));
-    else parts.push(this.scope.figureUserSql(v, Prisma.sql`${s.id}::uuid`, today));
+    } else if (s?.kind === 'NODE') parts.push(this.scope.figureNodeSql(v, s.treeKey, Prisma.sql`${s.id}::uuid`, today));
+    else if (s) parts.push(this.scope.figureUserSql(v, Prisma.sql`${s.id}::uuid`, today));
     return this.all(tx, parts);
   }
 
@@ -203,6 +203,11 @@ export class FigureAccess {
     if (!parts.length) return true;
     const [r] = await tx.$queryRaw<{ ok: boolean }[]>`SELECT (${andAll(parts)}) AS ok`;
     return r?.ok === true;
+  }
+
+  /** Would the filter options of a screen with this opening offer every one of these ids? (reports, §8.2b) */
+  offers(tx: Tx, v: Visible, f: Filters, today: IsoDay): Promise<boolean> {
+    return this.covers(tx, v, null, f, today);
   }
 
   private nodeOffered(v: Visible, treeKey: string, id: string, today: IsoDay): Prisma.Sql {

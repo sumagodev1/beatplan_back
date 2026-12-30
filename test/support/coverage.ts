@@ -52,9 +52,12 @@ export async function coverageBothWays(
         const read = async (visits: 'ALL' | 'COUNTED') =>
           tx.$queryRaw<(CoverageRow & { old: boolean })[]>`
             ${await svc.blockCte(tx, tenantId, p, d.last, who, kept, slice, visits)}
-            SELECT d.id::text, d.user_id::text AS person, d.territory_node_id::text AS territory, po.node_id::text AS place,
+            SELECT d.id::text, d.user_id::text AS person, d.territory_node_id::text AS territory,
+                   (SELECT x.node_id::text FROM node_user_assignments x WHERE x.user_id = d.user_id AND x.is_primary
+                       AND x.tree_key = 'ORG_REPORTING' AND daterange(x.effective_from, x.effective_to, '[]') @> ${d.last}::date
+                   ) AS place,
                    d.every, d.exists_in_period AS exists, d.due, d.visited, d.planned, d.last_before IS NOT NULL AS old
-              FROM d LEFT JOIN po ON po.user_id = d.user_id ORDER BY d.id`;
+              FROM d ORDER BY d.id`;
         const [a, b] = [await read('ALL'), await read('COUNTED')];
         const plain = (rows: typeof a): CoverageRow[] => rows.map(({ old: _old, ...x }) => x);
         const forgotten = a.filter((x) => x.old).length - b.filter((x) => x.old).length;

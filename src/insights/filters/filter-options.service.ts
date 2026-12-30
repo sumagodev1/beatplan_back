@@ -13,6 +13,7 @@ import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { ReportDefinitions } from '../reports/report-definitions.js';
 import { FIGURE_SURFACES, type SurfaceContext } from './figure-surfaces.js';
 
 type Query = z.output<typeof FilterOptionsQuery>;
@@ -32,6 +33,7 @@ export class FilterOptionsService {
     private readonly prisma: PrismaService,
     private readonly access: FigureAccess,
     private readonly definitions: KpiDefinitionsService,
+    private readonly reports: ReportDefinitions,
   ) {}
 
   async options(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, q: Query): Promise<Answer> {
@@ -46,6 +48,7 @@ export class FilterOptionsService {
         viewer: { permissions: authz.permissions, modules },
         surfaces: this.access.surfaces(authz.permissions),
         definitions: this.definitions,
+        reports: this.reports,
         grantOf: (key) => this.access.scope.grantOf(key),
         authz,
         channel: RequestContext.get()?.channel === 'MOBILE' ? 'MOBILE' : 'WEB',

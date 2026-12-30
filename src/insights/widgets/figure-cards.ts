@@ -258,9 +258,10 @@ export class FigureCards {
 
   /** My targets of the week or month: a week when the period is one, else the month its last day lies in. */
   async myTarget(c: FigureCall): Promise<z.output<typeof WidgetMyTarget>> {
+    const { auth, authz, modules } = c;
     const last = c.days.to > c.today && c.days.from <= c.today ? c.today : c.days.to;
     const periodKind = c.days.kind === 'WEEK' ? ('WEEK' as const) : ('MONTH' as const);
-    const r = await this.targets.mine(c.auth, { periodKind, date: last });
+    const r = await this.targets.mine({ auth, authz, modules }, { periodKind, date: last });
     return {
       periodKind,
       from: r.periodStart,
@@ -293,8 +294,7 @@ export class FigureCards {
       c.authz,
       c.modules,
       { ...input, ...this.type(c), ...(Object.keys(filters).length ? { filters } : {}) },
-      c.surfaces,
-      c.storedOnly,
+      { card: true, surfaces: c.surfaces, storedOnly: c.storedOnly },
     );
     return { data, ignored: data.subject.kind === 'ME' ? given : [] };
   }
