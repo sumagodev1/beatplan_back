@@ -39,6 +39,13 @@ const SCHEMAS: Record<(typeof PULL_DATASETS)[number], z.ZodObject | null> = {
 };
 /** dataset → key → why the pull leaves it out */
 const NOT_ON_THE_PULL: Partial<Record<(typeof PULL_DATASETS)[number], Record<string, string>>> = {
+  // §4.2d (B6d): sent only when true, so that released apps see no new key with a false value
+  visits: {
+    checkInDistanceOver: 'only when the distance is above the limit',
+    checkInDistanceRounded: 'only when the distance was rounded up',
+    positionsHidden: 'only when a stored position was left out',
+  },
+  attendance: { positionsHidden: 'only when a stored position was left out' },
   entity_records: {
     sla: 'a running timer (overdue flips without any record write, so an offline copy would go stale); GET /entities/:key/records/:id returns it',
   },
