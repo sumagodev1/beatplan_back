@@ -4,7 +4,8 @@ import { FigureReader, type Scoped } from '../../src/insights/kpi/figure-reader.
 import { closureRebuildTree, REPORTING_TREE, TERRITORY_TREE } from '../../src/hierarchy/hierarchy-sql.js';
 import { placeOn } from '../../src/insights/reports/report-reader.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { FiguresService } from '../../src/insights/kpi/figures.service.js';
+import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -233,10 +234,25 @@ describeDb('Phase 11 — one area without statistics', () => {
       ['a node without any row', node(nobody)],
       ['a viewer without a place', limited(nobody, 1000)],
     ];
+    // somebody who stands on the top node, today and in the whole period
+    const chief = await h.owner.user.findFirstOrThrow({ where: { tenantId, employeeCode: 'ID-1' } });
+    await h.owner.nodeUserAssignment.create({
+      data: {
+        ...{ tenantId, treeKey: 'ORG_REPORTING', nodeId: top.id, userId: chief.id, isPrimary: false },
+        effectiveFrom: new Date('2025-01-01'),
+      },
+    });
+    scopes.push(
+      ['everything below the top', limited(chief.id, 1000)],
+      ['one level below the top', limited(chief.id, 1)],
+    );
     const seen: Record<string, number> = {};
     /** By the place of the person on the day, as the rows of a report ask it, instead of the place that a fact keeps */
     const byPerson: Record<string, number> = {};
-    await h.app.get(PrismaService).withTenant(tenantId, async (tx) => {
+    /** Scopes whose list was left out, because it would hold every node of the tree */
+    const unlisted = new Set<string>();
+    const compare = async (tx: Tx) => {
+      unlisted.clear();
       await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
       // the days that are read: all of them, a part, and none of those that are asked for
       for (const [from, to] of [
@@ -269,11 +285,29 @@ describeDb('Phase 11 — one area without statistics', () => {
           byPerson[name] = same.n;
           const listed = await reader.withAreas(tx, s, from, to, today);
           expect(listed.areas?.size, name).toBe(1);
+          for (const a of [...listed.areas!.values(), ...known.areas!.values()])
+            if (a.ever === null) unlisted.add(name);
           const want = await rows(s);
           expect(await rows(listed), `${name}, read for ${from}..${to}`).toEqual(want);
           seen[name] = want.n;
         }
-    });
+    };
+    const prisma = h.app.get(PrismaService);
+    const inOneState = () =>
+      prisma.withTenant(tenantId, compare, { isolationLevel: 'RepeatableRead', timeoutMs: 60_000 });
+    await inOneState();
+    expect([...unlisted].sort()).toEqual(['everything below the top', 'the whole tree']);
+    // a node that is not below the top, or could come in between: then the list is needed
+    const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
+    const second = await h.owner.hierarchyNode.create({ data: { ...copy, code: 'AR-SECOND-TOP' } });
+    await inOneState();
+    expect([...unlisted]).toEqual([]);
+    await h.owner.hierarchyNode.delete({ where: { id: second.id } });
+    await prisma.withTenant(tenantId, compare, { timeoutMs: 60_000 });
+    expect([...unlisted]).toEqual([]);
+    expect(seen['everything below the top']).toBe(seen['the whole tree']);
+    // the people stand three levels below
+    expect(seen['one level below the top']).toBeLessThan(PEOPLE);
     expect(seen['the whole tree']).toBeGreaterThanOrEqual(PEOPLE * DAYS);
     expect(seen['the area it came to']).toBeGreaterThan(0);
     expect(seen['the area it left']! + seen['the area it came to']!).toBe(PEOPLE * DAYS);
@@ -285,6 +319,7 @@ describeDb('Phase 11 — one area without statistics', () => {
     expect(byPerson['everything below']).toBe(byPerson['the area it left']);
     // who has no place belongs to nobody, not even to the top node
     expect(byPerson['the whole tree']).toBe(seen['the whole tree']! - 15);
+    expect(byPerson['everything below the top']).toBe(byPerson['the whole tree']);
     expect([byPerson['a node without any row'], byPerson['a viewer without a place']]).toEqual([0, 0]);
   }, 120_000);
 
@@ -321,6 +356,46 @@ describeDb('Phase 11 — one area without statistics', () => {
     },
     120_000,
   );
+
+  it('a node made between the plan of a report and its answer belongs to the answer', async () => {
+    const figures = h.app.get<unknown, { refresh(plan: unknown): Promise<void> }>(FiguresService);
+    const total = async () => {
+      const r = await run(admin, 'RPT-05', { nodeId: area })();
+      expect(r.status).toBe(200);
+      return (r.body as { data: { pagination: { total: number } } }).data.pagination.total;
+    };
+    const before = await total();
+    // a person of the other area, on a place that never moved
+    const [guest] = await h.owner.$queryRaw<{ id: string }[]>`
+      SELECT a.user_id::text AS id FROM node_user_assignments a JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'AR-%'
+        JOIN hierarchy_nodes n ON n.id = a.node_id AND n.code LIKE 'ARPLACE-%'
+       WHERE a.tenant_id = ${tenantId}::uuid AND a.effective_to IS NULL AND a.node_id <> ALL(${places}::uuid[]) LIMIT 1`;
+    const above = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: area } });
+    const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = above;
+    const refresh = figures.refresh.bind(figures);
+    const spy = vi.spyOn(figures, 'refresh').mockImplementationOnce(async (plan) => {
+      await refresh(plan);
+      const made = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: area, code: 'AR-NEW' } });
+      for (const [ancestor, depth] of [
+        [made.id, 0],
+        [area, 1],
+      ] as const)
+        await h.owner.$executeRaw`
+          INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
+          VALUES (${tenantId}::uuid, 'ORG_REPORTING', ${ancestor}::uuid, ${made.id}::uuid, ${depth}, ${period.from}::date)`;
+      await h.owner.nodeUserAssignment.updateMany({
+        where: { tenantId, userId: guest!.id },
+        data: { nodeId: made.id },
+      });
+    });
+    try {
+      expect(await total()).toBe(before + DAYS);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await total()).toBe(before + DAYS);
+  }, 60_000);
 
   it('the calendar and the map of the area', async () => {
     const get = (path: string, query: object) => async () =>

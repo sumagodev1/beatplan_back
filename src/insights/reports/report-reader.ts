@@ -369,7 +369,7 @@ export class ReportReader {
         ? Prisma.sql`(u.id IN (
       SELECT pa.user_id FROM node_user_assignments pa
        WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until}
-         AND pa.node_id = ANY(${area.ever}::uuid[])) ${kept(tree, nodes)})`
+         ${area.ever ? Prisma.sql`AND pa.node_id = ANY(${area.ever}::uuid[])` : Prisma.empty}) ${kept(tree, nodes)})`
         : Prisma.sql`TRUE`;
     };
     const under = (tree: string, id: string) => placed(areaKey(tree, id), tree, Prisma.sql`ARRAY[${id}::uuid]`);

@@ -466,6 +466,37 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     expect((await run('RPT-01', { filters: tuesday })).hiddenPeople).toBeUndefined();
   });
 
+  it('columns that are read for the page only are closed to the caller like every other one', async () => {
+    const late = ['first_at', 'last_at', 'status'];
+    const where = { code: 'RPT-05' };
+    const { columns } = await h.owner.reportDefinition.findUniqueOrThrow({ where });
+    const body = {
+      columns: ['person', ...late],
+      filters: { period: { from: RPT.before, to: RPT.before }, nodeId: org.n.RX1 },
+    };
+    const open = await run('RPT-05', body, 'narrow');
+    expect(open.rows).toHaveLength(3);
+    expect(open.rows[0]!.cells.first_at).not.toBeNull();
+    await h.owner.reportDefinition.update({
+      where,
+      data: {
+        columns: (columns as { key: string }[]).map((c) =>
+          late.includes(c.key) ? { ...c, requires: ['gps.timeline.view'] } : c,
+        ),
+      },
+    });
+    try {
+      const r = await run('RPT-05', body, 'narrow');
+      expect(r.rows.map((x) => word(x.cells.person))).toEqual(['Moved@RX1', 'P1@RX1', 'P2@RX1']);
+      expect(late.map((k) => r.rows[0]!.cells[k])).toEqual([null, null, null]);
+      expect(r.rows[0]!.reasons).toEqual(Object.fromEntries(late.map((k) => [k, 'SCOPE'])));
+      // who is open to the caller with that key has the same cells as before
+      expect(r.rows.slice(1).map((x) => x.cells)).toEqual(open.rows.slice(1).map((x) => x.cells));
+    } finally {
+      await h.owner.reportDefinition.update({ where, data: { columns: columns as object[] } });
+    }
+  });
+
   it('a column with a smaller scope is empty with a reason, and its total holds only what is shown', async () => {
     const body = {
       columns: ['person', 'distance'],

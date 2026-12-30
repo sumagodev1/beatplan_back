@@ -31,14 +31,15 @@ export type Scoped = {
   areas?: Areas;
 };
 /**
- * The nodes of one condition on a place. `ever` = nodes that fulfil it on some day at all; `moved` = those of them that do
- * not on every day of `from` to `to`. `people`, when they were asked for: whose primary place fulfils it on every day of
+ * The nodes of one condition on a place. `ever` = nodes that fulfil it on some day at all, null = every node that the tree
+ * has (checked, see `withAreas`; an empty list is no node); `moved` = those of them that do not on every day of `from` to
+ * `to`. `people`, when they were asked for: whose primary place fulfils it on every day of
  * `from` to `to`, and whose may on some of them. Everybody else has no such place on any of these days.
  */
 type Area = {
   from: IsoDay;
   to: IsoDay;
-  ever: string[];
+  ever: string[] | null;
   moved: string[];
   people?: { always: string[]; sometimes: string[] };
 };
@@ -158,7 +159,9 @@ const inArea = (
   dated: (node: Prisma.Sql) => Prisma.Sql,
 ): Prisma.Sql => {
   if (!area) return dated(node);
-  const inside = (n: Prisma.Sql) => Prisma.sql`(${n} IS NOT NULL AND ${n} = ANY(${area.ever}::uuid[])
+  const inside = (
+    n: Prisma.Sql,
+  ) => Prisma.sql`(${n} IS NOT NULL ${area.ever ? Prisma.sql`AND ${n} = ANY(${area.ever}::uuid[])` : Prisma.empty}
     AND ((${day} BETWEEN ${area.from}::date AND ${area.to}::date
           ${area.moved.length ? Prisma.sql`AND ${n} <> ALL(${area.moved}::uuid[])` : Prisma.empty}) OR ${dated(n)}))`;
   // a place that is itself looked up is looked up once, not for each part of the condition
@@ -166,6 +169,7 @@ const inArea = (
     ? inside(node)
     : Prisma.sql`(SELECT ${inside(Prisma.sql`pl.n`)} FROM (SELECT ${node} AS n OFFSET 0) pl)`;
 };
+const PLACE_TREES: readonly string[] = [REPORTING_TREE, TERRITORY_TREE];
 const COLUMN_OF = /^[a-z_]+\.[a-z_]+$/;
 
 /**
@@ -309,6 +313,11 @@ export class FigureReader {
    * The same scope with the nodes of its places, read once for all statements about `from` to `to`; without this the
    * answers are the same, only slower (see `inArea`). `people`: also who stands on them (see `byPeople`), for statements
    * that look places up.
+   *
+   * The list of the top node, or of a caller who stands on it, holds the whole tree (50 000 nodes are 2 MB in every
+   * statement). It is left out where it says nothing: when each node of the tree is on it, and only in a transaction
+   * that sees one state of the database, because a node made after the list was read would otherwise count as on it. Who
+   * has no place still has none, and `moved` stays: this is never "no limit".
    */
   async withAreas(
     tx: Tx,
@@ -353,16 +362,23 @@ export class FigureReader {
                  WHERE pa.tree_key = ${treeKey} AND pa.is_primary AND pa.effective_from <= ${to}::date
                    AND (pa.effective_to IS NULL OR pa.effective_to >= ${from}::date)
                  GROUP BY pa.user_id HAVING bool_or((pa.node_id IN (SELECT n.id FROM n)) IS TRUE)) a`;
+      // the places of facts and people are nodes of these two trees; asked with any other tree they lie in none of it
+      const all = PLACE_TREES.includes(treeKey)
+        ? Prisma.sql`current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
+            AND NOT EXISTS (SELECT 1 FROM hierarchy_nodes hn
+                             WHERE hn.tree_key = ${treeKey} AND (hn.id IN (SELECT n.id FROM n)) IS NOT TRUE)`
+        : Prisma.sql`FALSE`;
       type Ids = string[] | null;
-      const [r] = await tx.$queryRaw<{ ever: Ids; moved: Ids; always?: Ids; sometimes?: Ids }[]>`
+      const [r] = await tx.$queryRaw<{ all: boolean; ever: Ids; moved: Ids; always?: Ids; sometimes?: Ids }[]>`
         WITH n AS MATERIALIZED (
           SELECT x.id, bool_or(x.valid_from <= ${from}::date AND (x.valid_to IS NULL OR x.valid_to > ${to}::date)) AS whole
             FROM (${rows}) x GROUP BY 1)
-        SELECT m.* ${o.people ? Prisma.sql`, p.*` : Prisma.empty}
-          FROM (SELECT array_agg(n.id::text) AS ever, array_agg(n.id::text) FILTER (WHERE NOT n.whole) AS moved FROM n) m
+        SELECT w."all", CASE WHEN NOT w."all" THEN (SELECT array_agg(n.id::text) FROM n) END AS ever,
+               (SELECT array_agg(n.id::text) FROM n WHERE NOT n.whole) AS moved ${o.people ? Prisma.sql`, p.*` : Prisma.empty}
+          FROM (SELECT ${all} AS "all") w
           ${o.people ? Prisma.sql`CROSS JOIN (${people}) p` : Prisma.empty}`;
       areas.set(key, {
-        ...{ from, to, ever: r?.ever ?? [], moved: r?.moved ?? [] },
+        ...{ from, to, ever: r?.all ? null : (r?.ever ?? []), moved: r?.moved ?? [] },
         ...(o.people ? { people: { always: r?.always ?? [], sometimes: r?.sometimes ?? [] } } : {}),
       });
     }
