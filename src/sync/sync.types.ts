@@ -124,6 +124,14 @@ export interface SyncStore {
   getVisit(id: string): Promise<VisitRow | null>;
   /** P10-BF64: the name of a visit's customer for the push answer's `serverRecord.customerName` (optional store) */
   customerName?(id: string): Promise<string | null>;
+  /**
+   * §4.2d (B6d): a visit or attendance record of an answer as this caller may see it: without the positions of another
+   * person, the distance limited (optional store; without it the record is sent as it is)
+   */
+  limitPositions?(
+    entity: 'visit' | 'attendance',
+    record: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
   createVisit(
     row: Omit<VisitRow, 'version' | 'deletedAt'>,
     workflowVersion: number,

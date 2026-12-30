@@ -15,6 +15,8 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { storedBytes } from '../saas/usage.js';
 import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
 import { FileParents } from './file-parents.js';
+import { stripPositions } from './position-strip.js';
+import { fileMetaFor, PositionAccess } from '../rbac/position-access.js';
 import { FileStorageAdapter, LocalDiskStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
 import type { Readable } from 'node:stream';
 
@@ -94,6 +96,7 @@ export class FilesService {
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly positions: PositionAccess,
   ) {
     this.purposes = new SharedCache(prisma, {
       ttlMs: PURPOSES_TTL_MS,
@@ -441,7 +444,44 @@ export class FilesService {
   }
 
   get(auth: AuthContext, id: string): Promise<FileMeta> {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => fileMeta(await this.loadVisible(tx, auth, id)));
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = fileMeta(await this.loadVisible(tx, auth, id));
+      // §4.2d: the position in the EXIF of somebody else's photo
+      return fileMetaFor(m, await this.positions.view(tx, auth, [m.ownerUserId])).meta;
+    });
+  }
+
+  /**
+   * §4.2d (B6d): what a caller gets of a stored image. The uploader, and whoever sees the uploader's positions, get the
+   * original. Everybody else gets a copy without the position (made beside the original at the first such request, never
+   * counted as storage), or the original when it holds none; `null` when its metadata can't be read for sure: the
+   * caller never gets the original then. The original is evidence and never changes.
+   */
+  private async deliverable(tx: Tx, auth: AuthContext, f: FileMetadata) {
+    const original = { key: f.storageKey, positionRemoved: false };
+    if (!f.mime?.startsWith('image/') || (f.ownerUserId && f.ownerUserId === auth.userId)) return original;
+    if ((await this.positions.view(tx, auth, [f.ownerUserId])).exact(f.ownerUserId)) return original;
+    if (this.withoutPosition.has(f.storageKey)) return original;
+    const copy = FilesService.positionFreeKey(f.storageKey);
+    if (await this.storage.head(copy)) return { key: copy, positionRemoved: true };
+    const body = await this.storage.read(f.storageKey);
+    if (!body) return null;
+    const r = stripPositions(body);
+    if (r.kind === 'UNREADABLE') return null;
+    if (r.kind === 'NONE') {
+      this.withoutPosition.add(f.storageKey);
+      // a bounded memory: the oldest go first
+      if (this.withoutPosition.size > 10_000) this.withoutPosition.delete(this.withoutPosition.values().next().value!);
+      return original;
+    }
+    await this.storage.put(copy, r.body, f.mime);
+    return { key: copy, positionRemoved: true };
+  }
+  /** Stored images that hold no position (no copy needed) */
+  private readonly withoutPosition = new Set<string>();
+  /** The key of the copy of an image without its position: beside the original, deleted with it */
+  static positionFreeKey(key: string): string {
+    return `${key}.noposition`;
   }
 
   async presignDownload(auth: AuthContext, id: string) {
@@ -449,6 +489,11 @@ export class FilesService {
       const f = await this.loadVisible(tx, auth, id);
       if (f.status !== 'READY')
         throw new AppError('CONFLICT', 'The file is not available', { reason: 'NOT_READY', status: f.status });
+      const shown = await this.deliverable(tx, auth, f);
+      if (!shown)
+        throw new AppError('CONFLICT', 'Only people who may see locations can open this photo.', {
+          reason: 'POSITION_NOT_REMOVABLE',
+        });
       const purpose = await this.purpose(f.purpose);
       if (purpose?.sensitive)
         await this.audit.record(tx, {
@@ -462,13 +507,17 @@ export class FilesService {
       const s = await this.storage.presignGet(
         {
           tenantId: auth.tenantId,
-          key: f.storageKey,
+          key: shown.key,
           mime: f.mime ?? 'application/octet-stream',
           fileName: f.fileName,
         },
         DOWNLOAD_TTL_S,
       );
-      return { url: s.url, expiresAt: s.expiresAt.toISOString() };
+      return {
+        url: s.url,
+        expiresAt: s.expiresAt.toISOString(),
+        ...(shown.positionRemoved ? { positionRemoved: true as const } : {}),
+      };
     });
   }
 
@@ -504,22 +553,43 @@ export class FilesService {
             entityId: f.id,
             metadata: { purpose: f.purpose, parent: { type: parentType, id: parentId } },
           });
-        const s = await this.storage.presignGet(
-          { tenantId: auth.tenantId, key: f.storageKey, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
-          DOWNLOAD_TTL_S,
-        );
-        items.push({
+        const entry = {
           fileId: f.id,
           purpose: f.purpose,
           contentType: f.mime ?? 'image/jpeg',
           sizeBytes: f.sizeBytes == null ? null : Number(f.sizeBytes),
           createdAt: f.createdAt.toISOString(),
+        };
+        // §4.2d: one photo whose position can't be removed never fails the list: no link, and why
+        const shown = await this.deliverable(tx, auth, f);
+        if (!shown) {
+          items.push({ ...entry, downloadUrl: null, expiresAt: null, reason: 'POSITION_NOT_REMOVABLE' as const });
+          continue;
+        }
+        const s = await this.storage.presignGet(
+          { tenantId: auth.tenantId, key: shown.key, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
+          DOWNLOAD_TTL_S,
+        );
+        items.push({
+          ...entry,
           downloadUrl: s.url,
           expiresAt: s.expiresAt.toISOString(),
+          ...(shown.positionRemoved ? { positionRemoved: true as const } : {}),
         });
       }
       return { items };
     });
+  }
+
+  /** §4.2d: file descriptions as this caller may see them: the EXIF position of somebody else's photo is null */
+  async describedFor(tx: Tx, auth: AuthContext, metas: FileMeta[]): Promise<FileMeta[]> {
+    if (!metas.some((m) => m.exif && (m.exif.lat !== null || m.exif.lng !== null))) return metas;
+    const pos = await this.positions.view(
+      tx,
+      auth,
+      metas.map((m) => m.ownerUserId),
+    );
+    return metas.map((m) => fileMetaFor(m, pos).meta);
   }
 
   /** Files of one parent the caller may see (detail screens: evidence, receipts, attachments). */
@@ -842,7 +912,13 @@ export class FilesService {
     });
     // and what an upload left under its own key (interrupted, or never completed)
     for (const r of rows)
-      for (const key of new Set([r.storageKey, this.storage.uploadKey(r.storageKey)])) await this.storage.delete(key);
+      for (const key of new Set([
+        r.storageKey,
+        this.storage.uploadKey(r.storageKey),
+        // the copy of an image without its position (§4.2d)
+        FilesService.positionFreeKey(r.storageKey),
+      ]))
+        await this.storage.delete(key);
     if (rows.length)
       await tx.fileMetadata.updateMany({
         where: { id: { in: rows.map((r) => r.id) } },

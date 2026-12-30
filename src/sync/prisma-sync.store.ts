@@ -37,6 +37,7 @@ import type {
 } from './sync.types.js';
 import { SyncUnitOfWork } from './sync.types.js';
 import { SyncHandlerRegistry } from './sync-handlers.js';
+import { limitRecord, PositionAccess } from '../rbac/position-access.js';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const day = (d: Date) => d.toISOString().slice(0, 10);
@@ -184,8 +185,22 @@ export class PrismaSyncStore implements SyncStore {
     private readonly scope?: ScopeService,
     private readonly visitEvents?: VisitEventsHub,
     private readonly handlers?: SyncHandlerRegistry,
+    private readonly positions?: PositionAccess,
   ) {
     if (writer) this.customerRules = this.rules(writer);
+  }
+
+  async limitPositions(entity: 'visit' | 'attendance', record: Record<string, unknown>) {
+    if (!this.positions || typeof record.id !== 'string') return record;
+    const [row] =
+      entity === 'visit'
+        ? await this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM visits WHERE id = ${record.id}::uuid`
+        : await this.tx.$queryRaw<
+            { user_id: string }[]
+          >`SELECT user_id::text FROM attendance_days WHERE id = ${record.id}::uuid`;
+    const owner = row?.user_id ?? null;
+    const pos = await this.positions.viewFor(this.tx, this.tenantId, this.actorUserId, [owner]);
+    return limitRecord(record, owner, pos, entity);
   }
 
   handler(entity: string) {
@@ -579,6 +594,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly scope: ScopeService,
     @Optional() private readonly visitEvents?: VisitEventsHub,
     @Optional() private readonly handlers?: SyncHandlerRegistry,
+    @Optional() private readonly positions?: PositionAccess,
   ) {
     super();
   }
@@ -598,6 +614,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
           this.scope,
           this.visitEvents,
           this.handlers,
+          this.positions,
         ),
       ),
     );

@@ -101,6 +101,17 @@ export class PositionAccess {
     return { on: true, limitM, exact: (u) => !!u && seen.has(u) };
   }
 
+  /**
+   * What a pull cursor of `visits` and `attendance` is bound to beside its scope: whether the caller gets positions, and
+   * whose (module in effect, scope of `gps.timeline.view` with the caller's scope version). A change in either answers
+   * `resetRequired`, so exact values go from the phone at the next pull (§4.2d; never spread).
+   */
+  async binding(tx: Tx, auth: AuthContext): Promise<string> {
+    if (!(await this.on(auth.tenantId))) return 'pos:all';
+    const v = this.scope.visible(auth, [PERM.gpsTimelineView]);
+    return `pos:${v.grants.length ? await this.scope.cursorBinding(tx, v) : 'own'}`;
+  }
+
   /** The view of a request that has no AuthContext of its own (the phone's sync: tenant and person) */
   viewFor(tx: Tx, tenantId: string, userId: string, people: Iterable<string | null | undefined>) {
     return this.view(tx, { tenantId, userId } as AuthContext, people);
@@ -225,12 +236,17 @@ export function limitRecord<R extends Record<string, unknown>>(
 
 /** Platform setting: since when the phones reload visits and attendance once, for the rule of §4.2d (the migration) */
 export const RELOAD_SETTING = 'sync.positionsReloadFrom';
-const DAY_MS = 86_400_000;
-/** Where in the day after `since` the reload of this person falls: the same place for the same person, spread evenly */
-export function reloadSlotMs(userId: string): number {
-  return createHash('sha256').update(userId).digest().readUInt32BE(0) % DAY_MS;
+const HOUR_MS = 3_600_000;
+/**
+ * Where in the window after `since` the reload of this person falls: hash of organization and person modulo the window,
+ * the same place for the same person, spread evenly (`SYNC_RESHAPE_SPREAD_HOURS`; 0 = at once).
+ */
+export function reloadSlotMs(tenantId: string, userId: string, spreadHours: number): number {
+  const window = Math.round(spreadHours * HOUR_MS);
+  if (window <= 0) return 0;
+  return createHash('sha256').update(`${tenantId}:${userId}`).digest().readUInt32BE(0) % window;
 }
-/** Has this person's phone to reload visits and attendance (§4.2d, spread over a day)? */
-export function reloadDue(userId: string, since: Date | null, now: number): boolean {
-  return !!since && now >= since.getTime() + reloadSlotMs(userId);
+/** Has this person's phone to reload visits and attendance now (§4.2d)? Never before the migration wrote `since`. */
+export function reloadDue(tenantId: string, userId: string, since: Date | null, now: number, spreadHours: number) {
+  return !!since && now >= since.getTime() + reloadSlotMs(tenantId, userId, spreadHours);
 }

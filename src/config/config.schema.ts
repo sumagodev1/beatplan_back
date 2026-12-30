@@ -138,6 +138,11 @@ export const ConfigSchema = z
     /** Rows newer than now - lag are held back one pull so slow concurrent commits are never skipped. */
     SYNC_PULL_SAFETY_LAG_MS: z.coerce.number().int().min(0).max(60_000).default(2000),
     SYNC_OFFLINE_THRESHOLD_SECONDS: z.coerce.number().int().min(30).default(300),
+    /**
+     * §4.2d (B6d): a reload of a dataset whose record shape changed is spread over this many hours, each person at a time
+     * of its own after the moment the migration wrote; 0 = at once.
+     */
+    SYNC_RESHAPE_SPREAD_HOURS: z.coerce.number().int().min(0).max(24 * 14).default(24),
     CORS_ORIGINS: z
       .string()
       .default('')

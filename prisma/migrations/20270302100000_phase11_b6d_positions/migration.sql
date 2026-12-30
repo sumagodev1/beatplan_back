@@ -17,3 +17,9 @@ UPDATE "tenants" t
  WHERE jsonb_typeof(t."policy_settings" #> '{visit,radiusM}') = 'number'
    AND (t."policy_settings" #>> '{visit,radiusM}')::numeric > 1000
    AND (t."policy_settings" #> '{gps,checkInDistanceLimitM}') IS NULL;
+
+-- 3. Phones hold visits and attendance days with the positions of other people: they reload both once, each person at
+--    a time of its own within the day after this moment (sync-pull POSITIONS_SHAPE, §4.2d).
+INSERT INTO "platform_settings" ("key", "value", "version", "updated_at")
+VALUES ('sync.positionsReloadFrom', to_jsonb(to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')), 1, CURRENT_TIMESTAMP)
+ON CONFLICT ("key") DO NOTHING;

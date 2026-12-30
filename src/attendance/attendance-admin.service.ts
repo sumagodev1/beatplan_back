@@ -1,3 +1,4 @@
+import { ALL_EXACT, fileMetaFor, hidePositions, limitGeofence, limitRecord, PositionAccess } from '../rbac/position-access.js';
 import type { StatusKind } from './attendance-rules.js';
 import { randomUUID } from 'node:crypto';
 import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
@@ -67,6 +68,7 @@ export class AttendanceAdminService {
     private readonly scope: ScopeService,
     private readonly corrections: AttendanceCorrectionsService,
     @Optional() private readonly files?: FilesService,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   /** Visible people (scope of att.record.view) filtered by node / team / user / text, paged by name. */
@@ -430,7 +432,12 @@ export class AttendanceAdminService {
       ]);
       const wf = await loadPublishedWorkflow(tx, 'visit');
       const done = new Set(wf?.definition.states.filter((s) => s.category === 'DONE').map((s) => s.code) ?? []);
-      const selfie = d.selfieFileId && this.files ? await this.selfie(tx, d.selfieFileId) : null;
+      const stored = d.selfieFileId && this.files ? await this.selfie(tx, d.selfieFileId) : null;
+      // §4.2d: the positions of the day as this caller may see them (exact for the person and with gps.timeline.view)
+      const pos = this.positions ? await this.positions.view(tx, auth, [d.userId]) : ALL_EXACT;
+      const shown = pos.exact(d.userId);
+      const selfieOf = stored ? fileMetaFor(stored, pos) : null;
+      const selfie = selfieOf?.meta ?? null;
       // location of the day is personal data: every read is logged (C.2 #41)
       await this.audit.record(tx, {
         tenantId: auth.tenantId,
@@ -440,12 +447,11 @@ export class AttendanceAdminService {
         entityId: d.id,
         metadata: { userId: d.userId, date: day },
       });
-      const { userId: _u, deletedAt: _x, ...rec } = this.ctx.view(d, masters);
-      return {
-        day: rec,
-        userId: d.userId,
-        userName: user.name,
-        events: events.map((e) => ({
+      const { userId: _u, deletedAt: _x, ...view } = this.ctx.view(d, masters);
+      const rec: typeof view & { positionsHidden?: true } = limitRecord(view, d.userId, pos, 'attendance');
+      let hidden = !!rec.positionsHidden || !!selfieOf?.hidden;
+      const rows = events.map((e) => {
+        const row = {
           id: e.id,
           kind: e.kind,
           at: e.at.toISOString(),
@@ -458,9 +464,27 @@ export class AttendanceAdminService {
           source: e.source,
           actorUserId: e.actorUserId,
           data: (e.data as Record<string, unknown>) ?? {},
-        })),
+        };
+        if (shown) return row;
+        const data = hidePositions(row.data);
+        hidden ||= e.lat !== null || e.lng !== null || data.hidden;
+        return {
+          ...row,
+          lat: null,
+          lng: null,
+          accuracyM: null,
+          geofence: limitGeofence(row.geofence, pos.limitM) as Record<string, unknown> | null,
+          data: data.value,
+        };
+      });
+      return {
+        day: rec,
+        userId: d.userId,
+        userName: user.name,
+        events: rows,
         corrections,
         selfie,
+        ...(hidden ? { positionsHidden: true as const } : {}),
         visits: await (async () => {
           const doneIds = visits.filter((x) => done.has(x.status)).map((x) => x.id);
           const linked = await plannedVisitIds(tx, doneIds);

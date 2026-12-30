@@ -86,6 +86,12 @@ export const VisitRecord = z
     /** Phase 10 (§11.8): why the phone had no position at check-in, as it sent it (null: had one / older build) */
     noFixReason: z.string().nullable().optional(),
     checkInDistanceM: z.number().nullable().optional(),
+    /** §4.2d (B6d): the distance is limited (rounded up to 100 m, at most the limit); sent only when true */
+    checkInDistanceRounded: z.literal(true).optional(),
+    /** §4.2d: the real distance is more than `checkInDistanceM` (the organization's limit); sent only when true */
+    checkInDistanceOver: z.literal(true).optional(),
+    /** §4.2d: at least one stored position of another person was left out; sent only when true */
+    positionsHidden: z.literal(true).optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     durationMin: z.number().int().nullable().optional(),
     productive: z.boolean().optional(),
@@ -139,7 +145,11 @@ export const AttendanceRecord = z
     fieldWorkStartedAt: z.string().nullable().optional(),
     checkInAccuracyM: z.number().nullable().optional(),
     checkOutAccuracyM: z.number().nullable().optional(),
-    /** `{ result: INSIDE | OUTSIDE | NO_ANCHOR | NO_FIX | SKIPPED, anchor, geofenceId, customerId, distanceM, radiusM }` */
+    /**
+     * `{ result: INSIDE | OUTSIDE | NO_ANCHOR | NO_FIX | SKIPPED, anchor, geofenceId, customerId, distanceM, radiusM }`;
+     * §4.2d (B6d): for whom the positions of this person are limited, `distanceM` of OUTSIDE is rounded up to 100 m and at
+     * most the limit, with `distanceRounded: true` and above the limit `distanceOver: true`
+     */
     checkInGeofence: z.record(z.string(), z.unknown()).nullable().optional(),
     checkOutGeofence: z.record(z.string(), z.unknown()).nullable().optional(),
     selfieFileId: z.uuid().nullable().optional(),
@@ -151,6 +161,8 @@ export const AttendanceRecord = z
     /** SYNC | LEAVE | CALENDAR | JOB | CORRECTION */
     source: z.string().optional(),
     leaveTypeCode: z.string().nullable().optional(),
+    /** §4.2d (B6d): at least one stored position of another person was left out; sent only when true */
+    positionsHidden: z.literal(true).optional(),
   })
   .meta({ id: 'AttendanceRecord' });
 export type AttendanceRecord = z.infer<typeof AttendanceRecord>;

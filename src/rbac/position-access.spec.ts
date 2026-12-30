@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { crossFieldIssues } from '../policy/policy-engine.js';
 import { TRACKING_MODULE } from '../tracking/tracking.service.js';
-import { distanceLimit, GPS_MODULE, limitDistance } from './position-access.js';
+import {
+  ALL_EXACT,
+  distanceLimit,
+  GPS_MODULE,
+  hidePositions,
+  limitDistance,
+  limitGeofence,
+  limitRecord,
+  type PositionView,
+  reloadDue,
+  reloadSlotMs,
+} from './position-access.js';
 
 describe('place of other people at check-in (§4.2d)', () => {
   it('the module of positions is the tracking module', () => {
@@ -49,5 +60,82 @@ describe('place of other people at check-in (§4.2d)', () => {
     ]);
     // 450 counts as 500: not below a radius of 500
     expect(crossFieldIssues(doc(1000, 500), doc(450, 500))).toEqual([]);
+  });
+
+  const limited: PositionView = { on: true, limitM: 1000, exact: (u) => u === 'me' };
+
+  it('a visit record of another person: no position anywhere in it, the distance limited with its markers', () => {
+    const rec = {
+      id: 'v1',
+      checkInLat: 19.99,
+      checkInLng: 73.78,
+      checkInAccuracyM: 8,
+      checkInDistanceM: 640,
+      radiusResult: 'OUTSIDE',
+      events: [{ kind: 'CHECK_IN', lat: 19.99, lng: 73.78, data: { place: { latitude: 19.99 } } }],
+      customData: { siteLat: 19.9 },
+    };
+    expect(limitRecord(rec, 'other', limited, 'visit')).toEqual({
+      id: 'v1',
+      checkInLat: null,
+      checkInLng: null,
+      checkInAccuracyM: null,
+      checkInDistanceM: 700,
+      checkInDistanceRounded: true,
+      radiusResult: 'OUTSIDE',
+      events: [{ kind: 'CHECK_IN', lat: null, lng: null, data: { place: { latitude: null } } }],
+      customData: { siteLat: null },
+      positionsHidden: true,
+    });
+    // the own record, one with the key, and all while the module is off: as stored
+    expect(limitRecord(rec, 'me', limited, 'visit')).toBe(rec);
+    expect(limitRecord(rec, 'other', ALL_EXACT, 'visit')).toBe(rec);
+    // INSIDE is exact; nothing stored stays null without a marker
+    expect(limitRecord({ checkInDistanceM: 180, radiusResult: 'INSIDE' }, 'other', limited, 'visit')).toEqual({
+      checkInDistanceM: 180,
+      radiusResult: 'INSIDE',
+    });
+    expect(limitRecord({ checkInDistanceM: null }, 'other', limited, 'visit')).toEqual({ checkInDistanceM: null });
+  });
+
+  it('an attendance day: the geofence distance of OUTSIDE limited, the result, radius and anchor stay', () => {
+    const g = { result: 'OUTSIDE', distanceM: 7420, radiusM: 200, anchor: 'Office' };
+    expect(limitGeofence(g, 1000)).toEqual({ ...g, distanceM: 1000, distanceRounded: true, distanceOver: true });
+    expect(limitGeofence({ ...g, result: 'INSIDE', distanceM: 120 }, 1000)).toEqual({
+      ...g,
+      result: 'INSIDE',
+      distanceM: 120,
+    });
+    const day = { checkInLat: 1, checkInLng: 2, checkInGeofence: g, checkOutGeofence: null };
+    expect(limitRecord(day, 'other', limited, 'attendance')).toEqual({
+      checkInLat: null,
+      checkInLng: null,
+      checkInGeofence: { ...g, distanceM: 1000, distanceRounded: true, distanceOver: true },
+      checkOutGeofence: null,
+      positionsHidden: true,
+    });
+    expect(hidePositions({ a: [{ lng: 3 }], b: 'lat' })).toEqual({
+      value: { a: [{ lng: null }], b: 'lat' },
+      hidden: true,
+    });
+  });
+
+  it('phones reload once, each person at a time of its own within the window, the same time for the same person', () => {
+    const slots = ['u1', 'u2', 'u3', 'u4'].map((u) => reloadSlotMs('t1', u, 24));
+    expect(new Set(slots).size).toBe(4);
+    for (const s of slots) {
+      expect(s).toBeGreaterThanOrEqual(0);
+      expect(s).toBeLessThan(24 * 3_600_000);
+    }
+    expect(reloadSlotMs('t1', 'u1', 24)).toBe(slots[0]);
+    // the organization is part of it
+    expect(reloadSlotMs('t2', 'u1', 24)).not.toBe(slots[0]);
+    const since = new Date('2027-01-01T00:00:00Z');
+    const at = since.getTime() + slots[0]!;
+    expect(reloadDue('t1', 'u1', since, at - 1, 24)).toBe(false);
+    expect(reloadDue('t1', 'u1', since, at, 24)).toBe(true);
+    // not before the migration wrote the moment; window 0 = at once
+    expect(reloadDue('t1', 'u1', null, at, 24)).toBe(false);
+    expect(reloadDue('t1', 'u1', since, since.getTime(), 0)).toBe(true);
   });
 });

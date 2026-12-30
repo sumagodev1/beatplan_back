@@ -380,6 +380,11 @@ export const AttendanceDayDetail = z
     events: z.array(AttendanceEventRow),
     corrections: z.array(AttendanceCorrectionRow),
     selfie: FileMeta.nullable(),
+    /**
+     * §4.2d (B6d): a position of the day (check-in, check-out, an event, the selfie's EXIF) was left out for this caller;
+     * the screen shows the office's place with its radius instead. Sent only when true.
+     */
+    positionsHidden: z.literal(true).optional(),
     /** completed = plannedDone + unplannedDone (§11.11) */
     visits: z.object({
       planned: z.number().int(),

@@ -560,7 +560,7 @@ export class TasksService implements OnModuleInit {
     const [row] = await this.rows(tx, [t], wf);
     const [history, attachments, cat] = await Promise.all([
       tx.taskHistory.findMany({ where: { taskId: t.id }, orderBy: [{ at: 'asc' }, { id: 'asc' }] }),
-      this.files.ofParent(tx, 'task', t.id),
+      this.files.ofParent(tx, 'task', t.id).then((m) => this.files.describedFor(tx, auth, m)),
       this.masterMeta(tx, 'task_category', t.categoryCode),
     ]);
     // batch attachments live on the first task of the batch
@@ -572,7 +572,9 @@ export class TasksService implements OnModuleInit {
               where: { batchId: t.batchId },
               orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             });
-            return first && first.id !== t.id ? this.files.ofParent(tx, 'task', first.id) : [];
+            return first && first.id !== t.id
+              ? this.files.describedFor(tx, auth, await this.files.ofParent(tx, 'task', first.id))
+              : [];
           })();
     const names = new Map(
       (
