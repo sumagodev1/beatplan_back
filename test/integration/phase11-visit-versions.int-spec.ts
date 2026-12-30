@@ -99,6 +99,84 @@ describeDb('Phase 11 — visits under an older workflow version', () => {
   });
   afterAll(async () => h.close());
 
+  describe('an action of the phone', () => {
+    it('renamed done code: the state of the own version, and nothing only the newest one asks for', async () => {
+      const w = await work(V.doneRenamed, 'PLANNED');
+      expect(await send(w.visitId, 'check_in', { ...POS, status: 'IN_PROGRESS' })).toMatchObject({
+        status: 'ACCEPTED',
+      });
+      // the phone names the state as its newest version calls it
+      const r = await send(w.visitId, 'complete', { outcome: 'ORDER', status: 'COMPLETED' });
+      expect(r).toMatchObject({ status: 'ACCEPTED', serverRecord: { status: 'FINISHED', statusCategory: 'DONE' } });
+      expect(await state(w.visitId)).toEqual(['FINISHED', V.doneRenamed]);
+      expect((await visit(w.visitId)).completedAt).not.toBeNull();
+      expect((await h.owner.planItem.findUniqueOrThrow({ where: { id: w.itemId } })).state).toBe('EXECUTED');
+      expect(await audit(w.visitId, 'visit.complete')).toEqual([null]);
+      const pull = await h
+        .http()
+        .get('/api/v1/mobile/sync/pull')
+        .query({ dataset: 'visits' })
+        .set(first.headers)
+        .expect(200);
+      const { record } = (pull.body.data.changes as Change[]).find((c) => c.id === w.visitId)!;
+      expect(record).toMatchObject({ status: 'FINISHED', statusCategory: 'DONE' });
+    });
+
+    it('renamed open code: the visit can be worked on', async () => {
+      const w = await work(V.openRenamed, 'WAITING');
+      expect(await send(w.visitId, 'check_in', POS)).toMatchObject({ status: 'ACCEPTED' });
+      expect(await state(w.visitId)).toEqual(['IN_PROGRESS', V.openRenamed]);
+    });
+
+    it('renamed action: by the newest version, which the visit then runs in; the audit says so', async () => {
+      const w = await work(V.actionRenamed, 'PLANNED');
+      expect(await send(w.visitId, 'check_in', POS)).toMatchObject({ status: 'ACCEPTED' });
+      expect(await state(w.visitId)).toEqual(['IN_PROGRESS', NEWEST]);
+      expect(await audit(w.visitId, 'visit.check_in')).toEqual([{ from: V.actionRenamed, to: NEWEST }]);
+      // from now on with the evidence of that version
+      expect(await send(w.visitId, 'complete', { outcome: 'ORDER' })).toMatchObject({
+        ...{ status: 'REJECTED', error: { code: 'EVIDENCE_REQUIRED', details: { missing: ['comment'] } } },
+      });
+      expect(await send(w.visitId, 'complete', { outcome: 'ORDER', comment: 'Done' })).toMatchObject({
+        status: 'ACCEPTED',
+      });
+      expect(await state(w.visitId)).toEqual(['COMPLETED', NEWEST]);
+    });
+
+    it('renamed state and action: from the open states of the newest version, which all do the same', async () => {
+      const w = await work(V.bothRenamed, 'WAITING');
+      expect(await send(w.visitId, 'check_in', POS)).toMatchObject({ status: 'ACCEPTED' });
+      expect(await state(w.visitId)).toEqual(['IN_PROGRESS', NEWEST]);
+    });
+
+    it('an action only the older version has', async () => {
+      const w = await work(V.actionRenamed, 'PLANNED');
+      expect(await send(w.visitId, 'start', POS)).toMatchObject({ status: 'ACCEPTED' });
+      expect(await state(w.visitId)).toEqual(['IN_PROGRESS', V.actionRenamed]);
+    });
+
+    it('neither version has the action, or the state it names: refused, nothing changed', async () => {
+      const w = await work(V.openRenamed, 'WAITING');
+      const before = await visit(w.visitId);
+      for (const op of [
+        await act(w.visitId, 'complete', { outcome: 'ORDER' }),
+        await act(w.visitId, 'check_in', { ...POS, status: 'COMPLETED' }),
+      ])
+        expect((await push([op]))[0]).toMatchObject({ status: 'REJECTED', error: { code: 'INVALID_TRANSITION' } });
+      expect(await visit(w.visitId)).toEqual(before);
+    });
+
+    it('the same operation again: answered, not done twice', async () => {
+      const w = await work(V.actionRenamed, 'PLANNED');
+      const op = await act(w.visitId, 'check_in', POS);
+      expect((await push([op]))[0]).toMatchObject({ status: 'ACCEPTED' });
+      const after = await visit(w.visitId);
+      expect((await push([op]))[0]).toMatchObject({ status: 'DUPLICATE_ALREADY_PROCESSED' });
+      expect(await visit(w.visitId)).toEqual(after);
+      expect(await audit(w.visitId, 'visit.check_in')).toHaveLength(1);
+    });
+  });
+
   describe('pending work never disappears', () => {
     it('hand-over: the open visit goes to the new person with its planned work', async () => {
       const w = await work(V.openRenamed, 'WAITING');

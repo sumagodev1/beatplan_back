@@ -26,6 +26,7 @@ import { fieldsOf } from '../customers/customers.service.js';
 import { CustomFieldsService } from '../entities/custom-fields.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { workflowsOfVisit, type VisitWorkflows } from '../visits/visit-states.js';
 import type {
   AttendancePatch,
   AttendanceRow,
@@ -225,7 +226,7 @@ export class PrismaSyncStore implements SyncStore {
     await this.tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sync_op');
   }
 
-  async visitTransitioned(before: VisitRow, after: VisitRow, category: string | null): Promise<void> {
+  async visitTransitioned(before: VisitRow, after: VisitRow, category: string | null, action: string): Promise<void> {
     if (!this.visitEvents) return;
     await this.visitEvents.transitioned(this.tx, {
       tenantId: this.tenantId,
@@ -237,6 +238,7 @@ export class PrismaSyncStore implements SyncStore {
       from: before.status,
       to: after.status,
       category,
+      action,
       missedReason: after.missedReason ?? null,
       notes: after.notes ?? null,
     });
@@ -546,6 +548,10 @@ export class PrismaSyncStore implements SyncStore {
 
   loadWorkflow(key: string) {
     return loadPublishedWorkflow(this.tx, key);
+  }
+
+  workflowsOfVisit(visitId: string, newest: VisitWorkflows['newest']) {
+    return workflowsOfVisit(this.tx, visitId, newest);
   }
 
   async getSettings() {

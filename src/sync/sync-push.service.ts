@@ -23,6 +23,7 @@ import { SYNC_ENTITY_MODULE } from '../saas/module-keys.js';
 import { holdsKey } from '../rbac/navigation.js';
 import { PERM, SYNC_PULL_GATES, SYNC_PUSH_GATES } from '../rbac/permission-keys.js';
 import { applyLogic } from '../form-engine/index.js';
+import { visitTransition, type VisitWorkflows } from '../visits/visit-states.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, ProcessedOp, SyncStore, VisitRow } from './sync.types.js';
@@ -752,7 +753,7 @@ export class SyncPushService {
     const h = await rules.handedOver(hc, v);
     const wf = h && (await store.loadWorkflow('visit'));
     if (!h || !wf) return own(op);
-    const { row, workedAt } = await rules.takeBack(hc, h, wf.definition);
+    const { row, workedAt } = await rules.takeBack(hc, h, await this.workflowsOf(store, op.entityId, wf));
     try {
       return await own({ ...op, baseVersion: row.version });
     } catch (e) {
@@ -861,10 +862,17 @@ export class SyncPushService {
         if (tech) return tech;
       }
       const before = this.checkExisting(await store.getVisit(op.entityId), op, owner);
-      const t = wf.definition.transitions.find((x) => x.from === before.status && x.action === op.action);
-      if (!t || (p.status !== undefined && p.status !== t.to)) {
+      const workflows = await this.workflowsOf(store, op.entityId, wf);
+      const found = visitTransition(workflows, before.status, op.action);
+      const t = found?.transition;
+      // the phone names the state as the newest version calls it; the action decides which one that is for this visit
+      const renamed =
+        found?.version !== wf.version &&
+        wf.definition.transitions.some((x) => x.action === op.action && x.to === p.status);
+      if (!found || !t || (p.status !== undefined && p.status !== t.to && !renamed)) {
         throw reject('INVALID_TRANSITION', `${before.status} → ${p.status ?? op.action} is not allowed`);
       }
+      const moved = found.version !== workflows.own.version;
       await this.assertMaster(store, 'visit_outcome', p.outcome, 'outcome');
       await this.assertMaster(store, 'missed_reason', p.missedReason, 'missedReason');
       // Phase 8: a missed reason whose master metadata says remarkRequired (seed: OTHER) needs a remark.
@@ -915,9 +923,11 @@ export class SyncPushService {
       if (t.evidence?.gps && (lat == null || lng == null)) missing.push('gps');
       if ((t.evidence?.comment || t.reasonRequired) && !(p.comment ?? p.notes)) missing.push('comment');
       if (missing.length) throw reject('EVIDENCE_REQUIRED', 'Add the required evidence', { missing });
-      const category = categoryOf(wf.definition, t.to);
+      const category = categoryOf(found.definition, t.to);
       const patch: Record<string, unknown> = {
         status: t.to,
+        // code and version always fit together
+        workflowVersion: moved ? found.version : undefined,
         notes: p.notes ?? (p.comment !== undefined ? p.comment : undefined),
         outcome: p.outcome,
         missedReason: p.missedReason,
@@ -937,18 +947,28 @@ export class SyncPushService {
         action: t.action,
         evidence: t.evidence,
         // P9-B4: state hooks + transition side effects of the visit workflow (run by the visit rules)
-        effects: orderedEffects(wf.definition, before.status, t.to, t, true),
+        effects: orderedEffects(found.definition, t.from, t.to, t, true),
       };
       if (bound && hc) Object.assign(patch, await bound.rules.beforeTransition(hc, before, ref, category, raw));
       let after =
         (await store.updateVisit(op.entityId, before.version, stripUndefined(patch), actor.userId)) ??
         (await this.lostRace(() => store.getVisit(op.entityId)));
       if (bound && hc) after = await bound.rules.afterTransition(hc, before, after, ref, category, raw);
-      await store.visitTransitioned?.(before, after, category);
-      await this.record(store, op, `visit.${op.action}`, before, after);
+      await store.visitTransitioned?.(before, after, category, t.action);
+      const versions = { workflowVersion: { from: workflows.own.version, to: found.version } };
+      await this.record(store, op, `visit.${op.action}`, before, after, moved ? versions : {});
       return after;
     }
     throw reject('FORBIDDEN', 'Visits cannot be deleted; use a workflow action');
+  }
+
+  /** The workflow version the visit runs in and the newest one (test stores know only one). */
+  private async workflowsOf(
+    store: SyncStore,
+    visitId: string,
+    newest: VisitWorkflows['newest'],
+  ): Promise<VisitWorkflows> {
+    return (await store.workflowsOfVisit?.(visitId, newest)) ?? { own: newest, newest };
   }
 
   // ───────────────────────── attendance ─────────────────────────
@@ -1001,8 +1021,15 @@ export class SyncPushService {
     throw reject('FORBIDDEN', `${op.op} is not supported for attendance`);
   }
 
-  private async record(store: SyncStore, op: SyncOperation, action: string, before: Row | null, after: Row) {
-    const metadata = { operationId: op.operationId, clientTime: op.clientTime, source: 'mobile_sync' };
+  private async record(
+    store: SyncStore,
+    op: SyncOperation,
+    action: string,
+    before: Row | null,
+    after: Row,
+    more: Record<string, unknown> = {},
+  ) {
+    const metadata = { ...more, operationId: op.operationId, clientTime: op.clientTime, source: 'mobile_sync' };
     await store.audit({
       action,
       entity: op.entity,

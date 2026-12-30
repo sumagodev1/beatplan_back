@@ -27,7 +27,6 @@ import {
 } from '../generated/prisma/client.js';
 import { logger } from '../common/logging/logger.js';
 import { CommitOutcomeUnknownError, retryOnSerializationFailure } from '../common/prisma-errors.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { cancelOpenVisits, visitInCategory, visitMeanings } from '../visits/visit-states.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
@@ -282,7 +281,7 @@ export class ExceptionsService implements OnModuleInit {
       where: { id: { in: ids }, state: { in: ['PLANNED', 'PENDING'] } },
       data: { state: 'MISSED', version: { increment: 1 }, updatedAt: new Date() },
     });
-    if (waiting.length && (await this.wasCancelled(tx, e))) {
+    if (waiting.length && e.action === SYSTEM_CANCEL_ACTION) {
       // cancelled by somebody entitled to, not missed: the work ends with the visit (its reason stays on the visit)
       await this.endWaiting(tx, e, waiting, 'VISIT_CANCELLED');
       return;
@@ -316,14 +315,6 @@ export class ExceptionsService implements OnModuleInit {
        ORDER BY id FOR UPDATE`;
     if (!rows.length) return [];
     return tx.carryForwardRecord.findMany({ where: { id: { in: rows.map((r) => r.id) } } });
-  }
-
-  /** Did the visit get here through the workflow's cancel action (not by being missed)? */
-  private async wasCancelled(tx: Tx, e: VisitTransitionEvent): Promise<boolean> {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    return !!wf?.definition.transitions.some(
-      (t) => t.action === SYSTEM_CANCEL_ACTION && t.from === e.from && t.to === e.to,
-    );
   }
 
   /** Waiting records end with their visit: closed (history kept), a reassignment waiting for approval is withdrawn. */

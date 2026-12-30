@@ -1,4 +1,4 @@
-import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import type { VisitWorkflows } from '../visits/visit-states.js';
 import type { SyncOperation, SyncPushResult } from '../contracts/sync.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import type { VisitPatch, VisitRow } from './sync.types.js';
@@ -85,11 +85,7 @@ export type VisitRules = {
    * P11-C49: work done before the hand-over on a visit nobody has started since: the visit goes back to the caller
    * (planned work, records, trail, notices). Otherwise HandedOverOutcome.
    */
-  takeBack?(
-    c: VisitHookCtx,
-    h: VisitHandOver,
-    workflow: WorkflowDefinition,
-  ): Promise<{ row: VisitRow; workedAt: Date }>;
+  takeBack?(c: VisitHookCtx, h: VisitHandOver, workflows: VisitWorkflows): Promise<{ row: VisitRow; workedAt: Date }>;
   /** P11-C49: keeps the refused work (record, files, trail, notices) and gives the answer to the phone */
   keepConflict?(c: VisitHookCtx, o: HandedOverOutcome): Promise<SyncPushResult>;
   /** P11-C49: the answer already given to this operation */
