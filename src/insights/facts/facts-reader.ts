@@ -24,12 +24,12 @@ const COLUMN = /^[a-z_]+$/;
 export class FactsReader {
   /**
    * The frontier of the backfill (B3d, §2.6, P11-C45): days from `from` on hold facts; an older day answers BUILDING
-   * while `done` is false. `from` null = the backfill has not begun (every day before yesterday is BUILDING).
+   * while `done` is false, a day before `until` is never filled (RETENTION). `from` null = the backfill has not begun (every day before yesterday is BUILDING).
    */
-  async filled(tx: Tx): Promise<{ from: IsoDay | null; done: boolean }> {
-    const [r] = await tx.$queryRaw<{ from: string | null; done: boolean }[]>`
-      SELECT backfill_from::text AS "from", backfill_done_at IS NOT NULL AS done FROM kpi_fact_state`;
-    return { from: r?.from ?? null, done: r?.done ?? false };
+  async filled(tx: Tx): Promise<{ from: IsoDay | null; until: IsoDay | null; done: boolean }> {
+    const [r] = await tx.$queryRaw<{ from: string | null; until: string | null; done: boolean }[]>`
+      SELECT backfill_from::text AS "from", backfill_until::text AS "until", backfill_done_at IS NOT NULL AS done FROM kpi_fact_state`;
+    return { from: r?.from ?? null, until: r?.until ?? null, done: r?.done ?? false };
   }
 
   /** Is the closure history of the tree complete (no fill waiting, §13.B2)? */

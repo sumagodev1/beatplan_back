@@ -349,6 +349,28 @@ export class FigureReader {
     });
   }
 
+  /**
+   * Location data of whole months that retention has emptied, from the sums it kept per reporting node (§2.6 v2.5). Only
+   * for the node itself: its months have no people, so rows, filters and a limited scope get nothing from here.
+   * One answer per range that is complete: a month without a row, or without this measure, leaves the range out.
+   */
+  async keptMonths(tx: Tx, nodeId: string, ranges: readonly Range[], measures: readonly string[]) {
+    const cols = measures.map((m, i) => {
+      const col = column(m); // checks the name
+      return Prisma.sql`CASE WHEN count(${col}) = r.months THEN sum(${col})::text END AS ${name(`m${i}`)}`;
+    });
+    const list = await tx.$queryRaw<Row[]>`
+      SELECT r.i, ${Prisma.join(cols, ', ')}
+        FROM (SELECT x.i::int AS i, x.a, x.b,
+                     (SELECT count(*) FROM generate_series(x.a, x.b, interval '1 month')) AS months
+                FROM unnest(${ranges.map((r) => r.from)}::date[], ${ranges.map((r) => r.to)}::date[])
+                     WITH ORDINALITY x(a, b, i)) r
+        JOIN kpi_node_months f ON f.tree_key = ${REPORTING_TREE} AND f.node_id = ${nodeId}::uuid
+             AND f.month BETWEEN r.a AND r.b
+       GROUP BY r.i, r.months`;
+    return new Map(list.map((r) => [rangeKey(ranges[(r.i as number) - 1]!), valuesOf(measures, r)]));
+  }
+
   /** Every measure (daily and period) over every range, for the total and, with `rows`, for each row. */
   async sums(
     tx: Tx,
