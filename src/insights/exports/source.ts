@@ -13,39 +13,99 @@ export type ExportViewer = {
   modules: ReadonlySet<string>;
 };
 export type ExportOrder = 'REQUESTED' | 'DEFAULT';
-/** Whose records are in the file: collected from the batches, stored with the job, given to the access checks. */
-export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[] };
-/** `subjects` is no option: a file whose people nobody noted down could never be checked at the download. */
-export type ExportBatch<C> = { rows: ExportCell[][]; next: C | null; subjects: ExportSubjects };
+/**
+ * Whose records are in the file: collected from the batches, stored with the job, given to the access checks.
+ * `bits`: id → the openings of the source (bit i = opening i, §6.6) it was open to when its batch was written; an id
+ * without an entry was open to the rows only (1). The same id in several batches: what any of them was open to, because
+ * its value is in the file as soon as one of them was.
+ */
+export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[]; bits?: OpeningBits };
+export type OpeningBits = Record<string, number>;
+/** Openings of one file at most: one bit each in an integer */
+export const MAX_OPENINGS = 31;
+/** The openings an id of `s` was open to (1 = the rows only) */
+export const bitsOf = (s: Pick<ExportSubjects, 'bits'>, id: string): number => s.bits?.[id] ?? 1;
+/**
+ * `subjects` is no option: a file whose people nobody noted down could never be checked at the download. `located`:
+ * people whose location data the rows show (other than the person who asked); the frame writes the location log for
+ * them in a step of its own (the batch is read-only) before the rows go into the file.
+ */
+export type ExportBatch<C> = {
+  rows: ExportCell[][];
+  next: C | null;
+  subjects: ExportSubjects;
+  located?: string[];
+};
+export type ExportLine = { label: string; value: string };
+/** What a source says once all rows are read (`ExportSource.finish`). */
+export type ExportFinish = {
+  /** Lines that only the whole file can say (data still being prepared, a corrected structure): file and job list */
+  info?: ExportLine[];
+  /** The totals of the file's records, as label and value: in the file only (XLSX information sheet, end of a PDF) */
+  totals?: ExportLine[];
+  /** People whose location data the totals show (as `ExportBatch.located`) */
+  located?: string[];
+  /** Records behind the totals that no row names (as `ExportBatch.subjects`) */
+  subjects?: ExportSubjects;
+};
 
-/** Collects ids up to `max`; above it, it lets go of them all, so its memory has a limit whatever a source returns. */
+const KINDS = ['userIds', 'customerIds', 'nodeIds'] as const;
+
+/**
+ * Collects ids with their openings up to `max` subjects (however many openings); above it, it lets go of them all, so its
+ * memory has a limit whatever a source returns.
+ */
 export class SubjectSet {
-  private readonly sets = { userIds: new Set<string>(), customerIds: new Set<string>(), nodeIds: new Set<string>() };
+  private readonly sets = {
+    userIds: new Map<string, number>(),
+    customerIds: new Map<string, number>(),
+    nodeIds: new Map<string, number>(),
+  };
   private size = 0;
   private full = false;
   constructor(private readonly max: number) {}
 
   /** false = there are more than `max`, and nothing is collected any more */
   add(s: ExportSubjects): boolean {
-    for (const k of ['userIds', 'customerIds', 'nodeIds'] as const) {
-      const set = this.sets[k];
+    for (const k of KINDS)
       for (const id of s[k]) {
         if (this.full) return false;
-        const before = set.size;
-        set.add(id);
-        this.size += set.size - before;
-        if (this.size > this.max) {
+        const m = this.sets[k];
+        const before = m.get(id);
+        m.set(id, (before ?? 0) | bitsOf(s, id));
+        if (before === undefined && ++this.size > this.max) {
           this.full = true;
           for (const x of Object.values(this.sets)) x.clear();
         }
       }
-    }
     return !this.full;
   }
   view(): ExportSubjects {
+    const bits: OpeningBits = {};
+    const ids = (m: Map<string, number>) =>
+      [...m].map(([id, b]) => {
+        if (b !== 1) bits[id] = b;
+        return id;
+      });
     const { userIds, customerIds, nodeIds } = this.sets;
-    return { userIds: [...userIds], customerIds: [...customerIds], nodeIds: [...nodeIds] };
+    return { userIds: ids(userIds), customerIds: ids(customerIds), nodeIds: ids(nodeIds), bits };
   }
+}
+
+/**
+ * The bits as stored (`export_job_subjects.open_bits`): one per id of the users, customers and nodes in this order, so
+ * that the lists and the bits have the same length (a constraint of the table).
+ */
+export const storedBits = (s: ExportSubjects): number[] => KINDS.flatMap((k) => s[k].map((id) => bitsOf(s, id)));
+/** The subjects of a stored row with their bits; a row without bits (held against the hash) means the rows only */
+export function withBits(s: Omit<ExportSubjects, 'bits'>, stored: readonly number[]): ExportSubjects {
+  const ids = KINDS.flatMap((k) => s[k]);
+  const bits: OpeningBits = {};
+  if (stored.length === ids.length)
+    ids.forEach((id, i) => {
+      if (stored[i] !== 1) bits[id] = stored[i]!;
+    });
+  return { ...s, bits };
 }
 
 export type ExportJobRef<D> = { id: string; attempt: number; definition: D; locale: string };
@@ -109,6 +169,29 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
     /** Readable filters for the file (label and value) */
     info?: { label: string; value: string }[];
   }>;
+  /**
+   * Can a file hold fewer records than the screen shows, because the scope of the export keys is narrower than that of
+   * the view keys (P11-C84)? Decided by scopes, never by rows. Called with the person's scopes in effect, when the file
+   * is asked for and again when it is made; the frame writes the sentence (§6.1). Required, so that no source can
+   * forget it: a source whose keys are those of its screen answers false. `tx` for sources whose screen is data of the
+   * organization (a report's definition).
+   */
+  narrower(tx: Tx, viewer: ExportViewer, definition: D): boolean | Promise<boolean>;
+  /**
+   * A batch that ran out of time is read again (with the database's patience of the frame) instead of failing the
+   * attempt: for sources whose batches can be slow for a moment under load (reports, §6.2).
+   */
+  repeatsOverTime?: boolean;
+  /**
+   * After the last batch, in a read-only step with a fresh grant like a batch: totals and the lines that only the whole
+   * file can say. A CSV has no place for them (§6.1, §6.3).
+   */
+  finish?(tx: Tx, o: { grant: G; job: ExportJobRef<D> }): Promise<ExportFinish>;
+  /**
+   * Writes the location log for people of `located` (`location_access_audit`, §6.8) in a write step of its own, before
+   * the rows that show them go into the file. Needed by every source whose batches can name located people.
+   */
+  logLocation?(tx: Tx, viewer: ExportViewer, job: ExportJobRef<D>, people: readonly string[]): Promise<void>;
   /** A query with one row per row of the file; the frame counts it, or asks the planner when counting takes too long. */
   countQuery(grant: G, definition: D): Prisma.Sql;
   /**

@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import { parseOrThrow, uuidParam } from '../../common/validation/parse.js';
-import { ExportCreateRequest, ExportListQuery } from '../../contracts/insights.js';
+import { ExportCreateRequest, ExportListQuery, ExportReportRequest } from '../../contracts/insights.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../../openapi/api-docs.js';
 import { RequirePermissions } from '../../rbac/decorators.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -32,10 +32,14 @@ export class ExportsController {
   @HttpCode(202)
   @Idempotent()
   @ApiOperation({ summary: 'Ask for a file: made in the background, with a notification when it is ready; audited' })
-  @ApiZodBody('ExportCreateRequest')
+  @ApiZodBody('ExportRequestBody')
   @ApiEnvelope('ExportJob')
   create(@Auth() auth: AuthContext, @Body() body: unknown) {
-    return this.exports.create(auth, parseOrThrow(ExportCreateRequest, body));
+    // told apart by the source first, so that a refusal names the field of the one that was meant
+    const source = (body as { source?: unknown } | null)?.source;
+    return typeof source === 'object' && source !== null && 'report' in source
+      ? this.exports.report(auth, parseOrThrow(ExportReportRequest, body))
+      : this.exports.create(auth, parseOrThrow(ExportCreateRequest, body));
   }
 
   @Get()

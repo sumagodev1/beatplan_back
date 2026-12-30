@@ -40,21 +40,36 @@ export async function scopeHashOf(scope: ScopeService, tx: Tx, v: Visible): Prom
 }
 
 /** May the person still have a file about these customers? */
-export async function customersStillVisible(
+export function customersStillVisible(
   scope: ScopeService,
   tx: Tx,
   v: Visible,
   file: Pick<ExportFileRef<unknown>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt'>,
 ): Promise<boolean> {
-  if (seesAll(v)) return true;
-  if (file.scopeType === 'ORG') return false;
+  return customersStillOpen(scope, tx, [v], file);
+}
+
+/**
+ * The same for a source whose customers are open by one of several openings (a report, §6.6): a customer is in the file's
+ * area while one of them opens it.
+ */
+export async function customersStillOpen(
+  scope: ScopeService,
+  tx: Tx,
+  open: readonly Visible[],
+  file: Pick<ExportFileRef<unknown>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt'>,
+): Promise<boolean> {
+  if (open.some((v) => seesAll(v))) return true;
+  if (file.scopeType === 'ORG' || !open.length) return false;
+  const any = (f: (v: Visible) => Prisma.Sql) => Prisma.sql`(${Prisma.join(open.map(f), ' OR ')})`;
+  const visible = any((v) => scope.customerSql(v, 'c'));
   if (!file.hashed) {
     // an id that does not exist any more is not visible either
     const [r] = await tx.$queryRaw<{ gone: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM unnest(${file.subjects.customerIds}::uuid[]) f(id)
           LEFT JOIN customers c ON c.id = f.id
-         WHERE c.id IS NULL OR (${scope.customerSql(v, 'c')}) IS NOT TRUE) AS gone`;
+         WHERE c.id IS NULL OR ${visible} IS NOT TRUE) AS gone`;
     return r?.gone === false;
   }
   /*
@@ -64,11 +79,11 @@ export async function customersStillVisible(
    * the row is left with no time at all (`valid_to = valid_from`) and the next one begins earlier.
    */
   const since = new Date(file.startedAt.getTime() - CLOCK_MARGIN_MS);
-  const was = scope.ownerSql(v, Prisma.sql`a.user_id`, Prisma.sql`a.territory_node_id`);
+  const was = any((v) => scope.ownerSql(v, Prisma.sql`a.user_id`, Prisma.sql`a.territory_node_id`));
   const [r] = await tx.$queryRaw<{ gone: boolean }[]>`
     SELECT EXISTS (
       SELECT 1 FROM customers c JOIN customer_assignments a ON a.customer_id = c.id AND a.valid_to IS NOT NULL
-       WHERE c.updated_at > ${since} AND (${scope.customerSql(v, 'c')}) IS NOT TRUE AND ${was}
+       WHERE c.updated_at > ${since} AND ${visible} IS NOT TRUE AND ${was}
          AND (a.valid_to > ${since}
               OR EXISTS (SELECT 1 FROM customer_assignments n
                           WHERE n.customer_id = c.id AND n.created_at > ${since}

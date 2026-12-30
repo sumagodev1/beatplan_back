@@ -5,6 +5,7 @@ import { CustomerExportFilters } from '../contracts/insights.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { type ExportSource, ExportSources, type ExportViewer } from '../insights/exports/source.js';
+import { narrowerThan } from '../insights/exports/narrower.js';
 import { customersStillVisible, scopeHashOf } from '../insights/exports/subjects.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -19,7 +20,13 @@ type Definition = { filters: Filters };
 type Lang = 'en' | 'hi' | 'mr';
 type Labels = { [L in Lang]?: string };
 const L = (en: string, hi: string, mr: string): Labels => ({ en, hi, mr });
+/** The direct export (`GET /admin/customers/export`) and its rule stay as they are: view ∩ export (§6.9). */
 const KEYS = [PERM.customerView, PERM.customerExport];
+/**
+ * A file of the export center also needs `report.export.run`, with its scope: a customer is in it only when the scope of
+ * every one of the three keys covers them (P11-C84). The frame only checks that the key is held.
+ */
+const FILE_KEYS = [...KEYS, PERM.reportExport];
 
 const TEXTS = {
   search: L('Search', 'खोज', 'शोध'),
@@ -62,13 +69,21 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
   readonly access: ExportSource<Definition, Visible, CustomerExportCursor>['access'] = {
     requires: () => KEYS,
     modules: () => [SYNC_ENTITY_MODULE.customer],
-    // what the person may both see and export (Security M4), as in the direct export
-    grant: (_tx, viewer) => Promise.resolve(this.scope.visible(viewer.auth, KEYS, 'all')),
+    // what the person may see, export, and export from the export center (Security M4, P11-C84)
+    grant: (_tx, viewer) => Promise.resolve(this.scope.visible(viewer.auth, FILE_KEYS, 'all')),
     scopeType: (v) => storedScope(v),
     scopeHash: (tx, _viewer, _definition, v) => scopeHashOf(this.scope, tx, v),
     stillValid: (tx, _viewer, file, v) => customersStillVisible(this.scope, tx, v, file),
     mayDownload: (tx, _viewer, file, v) => customersStillVisible(this.scope, tx, v, file),
   };
+
+  /** Can the file hold fewer customers than the list on the screen (`customer.record.view`)? By scopes, not by rows. */
+  narrower(_tx: Tx, viewer: ExportViewer): boolean {
+    return narrowerThan(
+      [this.scope.visible(viewer.auth, [PERM.customerView], 'all')],
+      [this.scope.visible(viewer.auth, FILE_KEYS, 'all')],
+    );
+  }
 
   async prepare(tx: Tx, viewer: ExportViewer, input: unknown, locale: string) {
     // a stored request comes back here ("Create it again"), so it is checked like a new one
@@ -86,6 +101,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
         ...(c.decimals === undefined ? {} : { decimals: c.decimals }),
       })),
       filters: filters as Prisma.InputJsonObject,
+      // the sentence about a narrower file is written by the frame, at the request and again when the file is made
       info: await this.info(tx, viewer, filters, text, (key) => label.get(key)!, term),
     };
   }
@@ -155,7 +171,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
       );
     }
     if (f.verificationCategory) add(column('verification_status'), text(CATEGORY[f.verificationCategory]));
-    const v = this.scope.visible(viewer.auth, KEYS, 'all');
+    const v = this.scope.visible(viewer.auth, FILE_KEYS, 'all');
     if (f.territoryNodeId) {
       const seen = await this.scope.isNodeVisible(tx, v, TERRITORY_TREE, f.territoryNodeId);
       const n = seen && (await tx.hierarchyNode.findUnique({ where: { id: f.territoryNodeId } }));

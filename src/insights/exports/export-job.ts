@@ -3,7 +3,7 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import type { EntitlementService } from '../../saas/entitlement.service.js';
 import { LIMIT_KEYS } from '../../saas/entitlements.js';
 import { exportRowsThisMonth } from '../../saas/usage.js';
-import type { ExportFileRef, ExportJobRef, ExportOrder } from './source.js';
+import { type ExportFileRef, type ExportJobRef, type ExportOrder, withBits } from './source.js';
 import type { ExportColumn } from './table.js';
 
 export const EXPORT_PURPOSE = 'EXPORT';
@@ -42,8 +42,14 @@ export const refOf = (j: ExportJob): ExportJobRef<unknown> => ({
 export function fileRefOf(j: ExportJob, s: ExportJobSubject | null): ExportFileRef<unknown> | null {
   if (!s || !j.scopeType || !j.startedAt) return null;
   const { userIds, customerIds, nodeIds } = s;
-  const subjects = { userIds, customerIds, nodeIds };
-  return { ...refOf(j), subjects, hashed: s.scopeHash !== null, scopeType: j.scopeType, startedAt: j.startedAt };
+  const subjects = withBits({ userIds, customerIds, nodeIds }, s.openBits);
+  return {
+    ...refOf(j),
+    subjects,
+    hashed: s.scopeHash !== null,
+    scopeType: j.scopeType,
+    startedAt: j.startedAt,
+  };
 }
 
 /** One at a time per organization: who may start, wait, and what is left of the monthly rows. */

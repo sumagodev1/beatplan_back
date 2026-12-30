@@ -55,6 +55,11 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[],
   const set = [...B3B_COLUMNS, 'org_node_id', 'territory_node_id', 'dyn', 'computed_at']
     .map((k) => `"${k}" = EXCLUDED."${k}"`)
     .join(', ');
+  const items = itemMeasures(c.today);
+  // in the order of B3B_COLUMNS; the last one, new customers, comes from `nc`
+  const counted = B3B_COLUMNS.filter((m) => m !== 'new_customers').map((m) =>
+    Prisma.raw(`COALESCE(${m in items ? 'ia' : 'va'}."${m}", 0)`),
+  );
   // the people and days of these pairs: every source is read for them only, through its (tenant, user, date) index
   // (P11-B112: PostgreSQL reads the list of pairs as a few rows; a source left unbounded was read whole for each slice)
   const people = [...new Set(userIds)];
@@ -65,11 +70,6 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[],
     marked ? Prisma.sql`${col} IN (SELECT user_id FROM p)` : Prisma.sql`${col} = ANY(${people}::uuid[])`;
   const inDates = (col: Prisma.Sql) =>
     marked ? Prisma.sql`${col} IN (SELECT date FROM p)` : Prisma.sql`${col} = ANY(${dates}::date[])`;
-  const items = itemMeasures(c.today);
-  // in the order of B3B_COLUMNS; the last one, new customers, comes from `nc`
-  const counted = B3B_COLUMNS.filter((m) => m !== 'new_customers').map((m) =>
-    Prisma.raw(`COALESCE(${m in items ? 'ia' : 'va'}."${m}", 0)`),
-  );
   return Prisma.sql`
     WITH p AS MATERIALIZED (
       SELECT DISTINCT x.user_id, x.date FROM ${pairs}
@@ -79,11 +79,18 @@ export function writeFactsSql(c: FactContext, userIds: string[], days: IsoDay[],
                           AND m.user_id = x.user_id AND m.date = x.date AND ${marked})`
           : Prisma.empty
       }),
-    -- both bounded to the slice: unbounded, the inner side of a nested loop held every done visit of the organization
+    -- bounded to the slice: unbounded, the inner side of a nested loop held every done visit of the organization
     -- for each pair (84 million rows compared at 1 000 people)
-    ${countedVisitsCte(Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`, Prisma.sql`AND v.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`v.user_id`)} AND ${inDates(Prisma.sql`v.planned_date`)}`)},
+    ${countedVisitsCte(
+      Prisma.sql`p JOIN visits v ON v.user_id = p.user_id AND v.planned_date = p.date`,
+      Prisma.sql`AND v.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`v.user_id`)} AND ${inDates(Prisma.sql`v.planned_date`)}`,
+    )},
     va AS (SELECT user_id, date, ${countEach(visitMeasures)} FROM vv GROUP BY user_id, date),
-    ${countedItemsCte(c.liveKeys, Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`, Prisma.sql`AND i.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`i.user_id`)} AND ${inDates(Prisma.sql`i.date`)}`)},
+    ${countedItemsCte(
+      c.liveKeys,
+      Prisma.sql`p JOIN plan_items i ON i.user_id = p.user_id AND i.date = p.date`,
+      Prisma.sql`AND i.tenant_id = ${c.tenantId}::uuid AND ${inPeople(Prisma.sql`i.user_id`)} AND ${inDates(Prisma.sql`i.date`)}`,
+    )},
     ia AS (SELECT user_id, date, ${countEach(items)} FROM ii GROUP BY user_id, date),
     -- new customers: the day the customer became valid (first VERIFIED history row; the creation day when created
     -- without a verification state or directly in a DONE state), organization day; each customer once

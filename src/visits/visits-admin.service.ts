@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { visitPlannedSql } from './visit-counts.js';
+import { movedVisitIds, sumOf, visitsOfDay } from '../insights/facts/day-visits.js';
+import { visitInCategory, visitStates } from './visit-states.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, todayIn } from '../common/dates.js';
@@ -45,12 +46,15 @@ export class VisitsAdminService {
     private readonly positions: PositionAccess,
   ) {}
 
-  /** Owner or a participant in the caller's scope (own visits always). */
   /** The visit is mine, I am on it, or its owner / a participant is in my scope. */
   visibleSql(v: Visible, alias = 'vi'): Prisma.Sql {
     const a = Prisma.raw(alias);
-    return Prisma.sql`(${this.scope.sql(v, Prisma.sql`${a}.user_id`)}
-      OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = ${a}.id AND vp.left_at IS NULL
+    return this.seesSql(v, Prisma.sql`${a}.user_id`, Prisma.sql`${a}.id`);
+  }
+
+  private seesSql(v: Visible, owner: Prisma.Sql, visitId: Prisma.Sql): Prisma.Sql {
+    return Prisma.sql`(${this.scope.sql(v, owner)}
+      OR EXISTS (SELECT 1 FROM visit_participants vp WHERE vp.visit_id = ${visitId} AND vp.left_at IS NULL
                    AND (vp.user_id = ${v.actorId}::uuid OR ${this.scope.sql(v, Prisma.sql`vp.user_id`)})))`;
   }
 
@@ -99,7 +103,6 @@ export class VisitsAdminService {
       if (to < from) throw invalid('Choose a valid date range', [{ path: 'to', code: 'RANGE' }]);
       if (addDays(from, 31) <= to)
         throw invalid('Choose at most 31 days', [{ path: 'to', code: 'MAX_DAYS', params: { max: 31 } }]);
-      const states = await this.states(tx);
       const v = this.scope.visible(auth, PERM.visitView);
       const conds: Prisma.Sql[] = [
         Prisma.sql`vi.deleted_at IS NULL`,
@@ -112,10 +115,7 @@ export class VisitsAdminService {
       if (q.userId) conds.push(Prisma.sql`vi.user_id = ${q.userId}::uuid`);
       if (q.customerId) conds.push(Prisma.sql`vi.customer_id = ${q.customerId}::uuid`);
       if (q.status) conds.push(Prisma.sql`vi.status = ${q.status}`);
-      if (q.category) {
-        const codes = states.filter((s) => s.category === q.category).map((s) => s.code);
-        conds.push(Prisma.sql`vi.status = ANY(${codes}::text[])`);
-      }
+      if (q.category) conds.push(visitInCategory(Prisma.sql`vi`, q.category));
       if (q.source) conds.push(Prisma.sql`vi.source = ${q.source}`);
       if (q.flag) conds.push(Prisma.sql`${q.flag} = ANY(vi.flags)`);
       if (q.productive !== undefined) conds.push(Prisma.sql`vi.productive = ${q.productive}`);
@@ -142,17 +142,16 @@ export class VisitsAdminService {
       const rows = await this.rows(
         tx,
         ids.map((r) => by.get(r.id)!),
-        states,
         pos,
       );
       return paged(rows, q.page, q.pageSize, cnt?.n ?? 0);
     });
   }
 
-  private async rows(tx: Tx, list: Visit[], states: States, pos: PositionView): Promise<Out<typeof VisitRow>[]> {
+  private async rows(tx: Tx, list: Visit[], pos: PositionView): Promise<Out<typeof VisitRow>[]> {
     if (!list.length) return [];
     const ids = list.map((v) => v.id);
-    const st = new Map(states.map((s) => [s.code, s]));
+    const [states, moved] = [await visitStates(tx), await movedVisitIds(tx, ids)];
     const [users, customers, outcomes, parts, items, exceptions] = await Promise.all([
       tx.user.findMany({
         where: { id: { in: [...new Set(list.map((v) => v.userId))] } },
@@ -193,7 +192,7 @@ export class VisitsAdminService {
     const ex = new Map<string, string>();
     for (const e of exceptions) if (e.visitId && !ex.has(e.visitId)) ex.set(e.visitId, e.id);
     return list.map((v) => {
-      const s = st.get(v.status);
+      const s = states.of(v);
       const root = v.planItemId ? roots.get(v.planItemId) : undefined;
       return {
         id: v.id,
@@ -209,6 +208,7 @@ export class VisitsAdminService {
         statusLabels: s?.labels ?? {},
         statusCategory: s?.category ?? null,
         source: v.source as 'PLANNED' | 'UNPLANNED',
+        moved: moved.has(v.id),
         checkInAt: iso(v.checkInAt),
         checkOutAt: iso(v.checkOutAt),
         completedAt: iso(v.completedAt),
@@ -228,79 +228,86 @@ export class VisitsAdminService {
     });
   }
 
+  /**
+   * The day in counts. Planned, done, missed and productive are those of the KPIs (P11-C78, `visitsOfDay`); the others
+   * describe the visits of the list: a visit moved to another day is in it, but not planned here any more.
+   */
   async summary(auth: AuthContext, q: In<typeof VisitSummaryQuery>): Promise<Out<typeof VisitSummary>> {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const date = q.date ?? todayIn(await this.tz(tx, auth.tenantId), new Date());
-      const states = await this.states(tx);
-      const cat = (c: string) => states.filter((s) => s.category === c).map((s) => s.code);
+      const today = todayIn(await this.tz(tx, auth.tenantId), new Date());
+      const date = q.date ?? today;
       const v = this.scope.visible(auth, PERM.visitView);
+      const of = (owner: Prisma.Sql, visitId: Prisma.Sql) =>
+        Prisma.sql`${this.seesSql(v, owner, visitId)} ${this.teamNodeSql(q, owner)}`;
+      const people = await visitsOfDay(tx, date, today, {
+        visits: of(Prisma.sql`v.user_id`, Prisma.sql`v.id`),
+        items: of(Prisma.sql`i.user_id`, Prisma.sql`i.visit_id`),
+      });
       const rows = await tx.$queryRaw<
         {
-          user_id: string;
-          name: string | null;
+          version: number;
           status: string;
-          source: string;
-          productive: boolean;
-          out_radius: boolean;
-          ev_missing: boolean;
-          missed: boolean;
-          linked: boolean;
           n: number;
+          out_radius: number;
+          ev_missing: number;
         }[]
       >`
-        SELECT vi.user_id::text, u.full_name AS name, vi.status, vi.source, vi.productive,
-               ('OUT_OF_RADIUS' = ANY(vi.flags)) AS out_radius, ('EVIDENCE_MISSING' = ANY(vi.flags)) AS ev_missing,
-               (vi.missed_reason IS NOT NULL OR EXISTS (SELECT 1 FROM plan_items pi WHERE pi.id = vi.plan_item_id AND pi.state = 'MISSED')) AS missed,
-               ${visitPlannedSql(Prisma.sql`vi`)} AS linked,
-               count(*)::int AS n
-          FROM visits vi JOIN users u ON u.id = vi.user_id
-         WHERE vi.deleted_at IS NULL AND vi.planned_date = ${date}::date AND ${this.visibleSql(v)}
-               ${this.teamNodeSql(q, Prisma.sql`vi.user_id`)}
-         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9`;
-      const done = new Set(cat('DONE'));
-      const prog = new Set(cat('IN_PROGRESS'));
-      const open = new Set(cat('OPEN'));
-      const cancelled = new Set(cat('CANCELLED'));
-      const sum = (f: (r: (typeof rows)[number]) => boolean) => rows.filter(f).reduce((a, r) => a + r.n, 0);
-      const byStatus = new Map<string, number>();
-      for (const r of rows) byStatus.set(r.status, (byStatus.get(r.status) ?? 0) + r.n);
-      const users = new Map<string, Out<typeof VisitSummary>['byUser'][number]>();
+        SELECT vi.workflow_version AS version, vi.status, count(*)::int AS n,
+               count(*) FILTER (WHERE 'OUT_OF_RADIUS' = ANY(vi.flags))::int AS out_radius,
+               count(*) FILTER (WHERE 'EVIDENCE_MISSING' = ANY(vi.flags))::int AS ev_missing
+          FROM visits vi
+         WHERE vi.deleted_at IS NULL AND vi.planned_date = ${date}::date
+           AND ${of(Prisma.sql`vi.user_id`, Prisma.sql`vi.id`)}
+         GROUP BY 1, 2 ORDER BY 1 DESC, 2`;
+      const states = await visitStates(tx);
+      // a code of two versions is one line, with the text of the newer one, unless it means something else there
+      const byStatus = new Map<string, Out<typeof VisitSummary>['byStatus'][number]>();
       for (const r of rows) {
-        const u = users.get(r.user_id) ?? {
-          userId: r.user_id,
-          userName: r.name,
-          planned: 0,
-          completed: 0,
-          plannedDone: 0,
-          unplannedDone: 0,
-          missed: 0,
-          productive: 0,
+        const s = states.of({ workflowVersion: r.version, status: r.status });
+        const key = `${r.status}:${s?.category ?? ''}`;
+        const line = byStatus.get(key) ?? {
+          status: r.status,
+          labels: s?.labels ?? {},
+          category: s?.category ?? null,
+          count: 0,
         };
-        if (r.source === 'PLANNED') u.planned += r.n;
-        if (done.has(r.status)) u.completed += r.n;
-        if (done.has(r.status)) u[r.linked ? 'plannedDone' : 'unplannedDone'] += r.n;
-        if (cancelled.has(r.status) && r.missed) u.missed += r.n;
-        if (r.productive) u.productive += r.n;
-        users.set(r.user_id, u);
+        line.count += r.n;
+        byStatus.set(key, line);
       }
+      const names = await tx.user.findMany({
+        where: { id: { in: [...people.keys()] } },
+        select: { id: true, name: true },
+      });
+      const name = new Map(names.map((u) => [u.id, u.name]));
+      const total = sumOf(people.values());
+      const sum = (k: 'out_radius' | 'ev_missing') => rows.reduce((a, r) => a + r[k], 0);
       return {
         date,
-        planned: sum((r) => r.source === 'PLANNED'),
-        completed: sum((r) => done.has(r.status)),
-        plannedDone: sum((r) => done.has(r.status) && r.linked),
-        unplannedDone: sum((r) => done.has(r.status) && !r.linked),
-        inProgress: sum((r) => prog.has(r.status)),
-        missed: sum((r) => cancelled.has(r.status) && r.missed),
-        pending: sum((r) => open.has(r.status)),
-        unplanned: sum((r) => r.source === 'UNPLANNED'),
-        productive: sum((r) => r.productive),
-        outOfRadius: sum((r) => r.out_radius),
-        evidenceMissing: sum((r) => r.ev_missing),
-        byStatus: [...byStatus.entries()].map(([status, count]) => {
-          const s = states.find((x) => x.code === status);
-          return { status, labels: s?.labels ?? {}, category: s?.category ?? null, count };
-        }),
-        byUser: [...users.values()].sort((a, b) => (a.userName ?? '').localeCompare(b.userName ?? '')),
+        planned: total.planned,
+        completed: total.done,
+        plannedDone: total.plannedDone,
+        unplannedDone: total.unplannedDone,
+        inProgress: total.inProgress,
+        missed: total.missed,
+        pending: total.open,
+        unplanned: total.unplanned,
+        rejected: total.rejected,
+        productive: total.productive,
+        outOfRadius: sum('out_radius'),
+        evidenceMissing: sum('ev_missing'),
+        byStatus: [...byStatus.values()],
+        byUser: [...people]
+          .map(([userId, x]) => ({
+            userId,
+            userName: name.get(userId) ?? null,
+            planned: x.planned,
+            completed: x.done,
+            plannedDone: x.plannedDone,
+            unplannedDone: x.unplannedDone,
+            missed: x.missed,
+            productive: x.productive,
+          }))
+          .sort((a, b) => (a.userName ?? '').localeCompare(b.userName ?? '')),
       };
     });
   }
@@ -323,7 +330,6 @@ export class VisitsAdminService {
         SELECT vi.id::text FROM visits vi WHERE vi.id = ${id}::uuid AND vi.deleted_at IS NULL AND ${this.visibleSql(v)}`;
       if (!ok) throw notFound();
       const visit = await tx.visit.findUniqueOrThrow({ where: { id } });
-      const states = await this.states(tx);
       const [customer, events, outcomes, parts, files, followUps, exception] = await Promise.all([
         tx.customer.findUniqueOrThrow({
           where: { id: visit.customerId },
@@ -341,7 +347,7 @@ export class VisitsAdminService {
       ]);
       // §4.2d: the person of the visit, and the people whose photos are on it
       const pos = await this.positions.view(tx, auth, [visit.userId, ...files.map((f) => f.ownerUserId)]);
-      const [row] = await this.rows(tx, [visit], states, pos);
+      const [row] = await this.rows(tx, [visit], pos);
       const limited = !pos.exact(visit.userId);
       const evidence = files.map((f) => fileMetaFor(f, pos));
       const names = new Map(

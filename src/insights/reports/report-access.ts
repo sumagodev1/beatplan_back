@@ -6,6 +6,7 @@ import { AppError } from '../../common/errors/app-error.js';
 import type { FilterKind } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { narrowerThan } from '../exports/narrower.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
 import type { Viewer } from '../kpi/catalogue.js';
@@ -99,9 +100,8 @@ export class ReportAccess {
   narrower(auth: AuthContext, def: ReportDef, v: Viewer): boolean | null {
     const [view, file] = (['VIEW', 'EXPORT'] as const).map((p) => this.visible(auth, reportSets(def, v, p).sets));
     if (!file!.length) return null;
-    const names = (open: Visible[]) =>
-      open.map((o) => JSON.stringify(o.grants.map((g) => JSON.stringify(g)).sort())).sort();
-    return names(view!).join() !== names(file!).join();
+    // one rule for every source of exports (P11-C84)
+    return narrowerThan(view!, file!);
   }
 
   /** "The rows of this person are open to the caller today." */

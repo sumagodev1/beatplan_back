@@ -285,6 +285,11 @@ const Head = {
   generatedAt: z.string(),
   /** Chosen filters this card does not use: "This card does not use the filter …" */
   filterIgnored: z.array(FilterName),
+  /**
+   * Only with figures about targets: the type they are about, the one of the settings or else the first of the
+   * organization. null = the organization has no type of target, so these figures are not in `data` ("not set up")
+   */
+  targetType: z.object({ code: z.string(), label: z.string() }).nullable().optional(),
 };
 const answer = <W extends readonly WidgetKey[], D extends z.ZodType>(widgets: W, data: D) =>
   z.object({ ...Head, widget: z.enum(widgets), data });

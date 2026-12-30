@@ -1,7 +1,7 @@
 import { ALL_EXACT, fileMetaFor, hidePositions, limitGeofence, limitRecord, PositionAccess } from '../rbac/position-access.js';
 import type { StatusKind } from './attendance-rules.js';
 import { randomUUID } from 'node:crypto';
-import { doneSplit, plannedVisitIds } from '../visits/visit-counts.js';
+import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -22,7 +22,6 @@ import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { AttendanceContext, type AttMasters } from './attendance-context.js';
 import { type AttendanceFact, attendanceFact, AttendanceFacts } from '../insights/facts/sources/attendance-facts.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
@@ -418,20 +417,17 @@ export class AttendanceAdminService {
       if (!d || !ok) throw new AppError('NOT_FOUND', 'Attendance day not found');
       const masters = await this.ctx.masters(tx);
       const day = dateToDay(d.date);
-      const [events, corrections, user, visits] = await Promise.all([
+      const [events, corrections, user] = await Promise.all([
         tx.attendanceEvent.findMany({
           where: { userId: d.userId, date: d.date },
           orderBy: [{ at: 'asc' }, { serverAt: 'asc' }],
         }),
         this.corrections.ofDay(tx, d.userId, day),
         tx.user.findUniqueOrThrow({ where: { id: d.userId }, select: { name: true } }),
-        tx.visit.findMany({
-          where: { userId: d.userId, plannedDate: d.date, deletedAt: null },
-          select: { id: true, status: true },
-        }),
       ]);
-      const wf = await loadPublishedWorkflow(tx, 'visit');
-      const done = new Set(wf?.definition.states.filter((s) => s.category === 'DONE').map((s) => s.code) ?? []);
+      // the day as the figures and the monitoring of visits count it (P11-C78)
+      const today = todayIn(await this.ctx.tz(tx, auth.tenantId));
+      const counts = sumOf((await visitsOfPeople(tx, [d.userId], day, today)).values());
       const stored = d.selfieFileId && this.files ? await this.selfie(tx, d.selfieFileId) : null;
       // §4.2d: the positions of the day as this caller may see them (exact for the person and with gps.timeline.view)
       const pos = this.positions ? await this.positions.view(tx, auth, [d.userId]) : ALL_EXACT;
@@ -485,11 +481,12 @@ export class AttendanceAdminService {
         corrections,
         selfie,
         ...(hidden ? { positionsHidden: true as const } : {}),
-        visits: await (async () => {
-          const doneIds = visits.filter((x) => done.has(x.status)).map((x) => x.id);
-          const linked = await plannedVisitIds(tx, doneIds);
-          return { planned: visits.length, completed: doneIds.length, ...doneSplit(doneIds.length, linked.size) };
-        })(),
+        visits: {
+          planned: counts.planned,
+          completed: counts.done,
+          plannedDone: counts.plannedDone,
+          unplannedDone: counts.unplannedDone,
+        },
       };
     });
   }

@@ -3,7 +3,7 @@ import type { AppConfig } from '../../config/config.schema.js';
 import { CsvWriter } from './csv-writer.js';
 import { PdfWriter } from './pdf-writer.js';
 import type { ByteSink } from './spool.js';
-import type { ExportCell, TableMeta } from './table.js';
+import type { EndSummary, ExportCell, TableMeta } from './table.js';
 import { XlsxWriter } from './xlsx-writer.js';
 
 export const EXPORT_FORMATS = ['CSV', 'XLSX', 'PDF'] as const;
@@ -13,7 +13,8 @@ export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 export interface TableWriter {
   begin(): Promise<void>;
   rows(rows: readonly (readonly ExportCell[])[]): Promise<void>;
-  end(summary: { finishedAt: Date; rows: number }): Promise<void>;
+  /** `lines`: what only the whole file can say, and its totals (XLSX information sheet, end of a PDF; not in a CSV) */
+  end(summary: EndSummary): Promise<void>;
 }
 export type ExportWriter = {
   mime: string;

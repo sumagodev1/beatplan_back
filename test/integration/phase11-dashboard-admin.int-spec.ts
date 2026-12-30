@@ -184,6 +184,34 @@ describeDb('Phase 11 B5 — settings of the dashboards', () => {
     expect((await get('MANAGER')).version).toBe(version);
   });
 
+  it('without a type of target no card gets a figure about targets, and a card that has one can still be saved', async () => {
+    const add = [
+      ['my_kpis', { codes: ['planned_visits', 'gap'] }, 'codes.1'],
+      ['ranking', { code: 'target_achievement_pct' }, 'code'],
+      ['node_comparison', { codes: ['target_achievement_pct'] }, 'codes.0'],
+      ['kpi_row', { codes: ['gap'] }, 'codes.0'],
+    ] as const;
+    // with a type every one of them is accepted
+    const t = await get('BUSINESS_HEAD');
+    const cards = add.map(([widget, config]) => ({ widget, config }));
+    const stored = await saved('BUSINESS_HEAD', { version: t.version, reason, widgets: cards });
+    const list = { tenantId: A.tenantId, list: { key: 'target_type' }, active: true };
+    const ids = (await h.owner.masterValue.findMany({ where: list, select: { id: true } })).map((x) => x.id);
+    expect(ids.length).toBeGreaterThan(0);
+    await h.owner.masterValue.updateMany({ where: { id: { in: ids } }, data: { active: false } });
+    try {
+      const { version } = stored;
+      for (const [widget, config, path] of add)
+        expect(await issues('BUSINESS_HEAD', { version, widgets: [{ widget, config }] }), widget).toEqual([
+          `widgets.0.config.${path} NOT_ALLOWED`,
+        ]);
+      const again = await saved('BUSINESS_HEAD', { version, reason, widgets: [...stored.widgets].reverse() });
+      expect(again.widgets.map((w) => w.id)).toEqual(stored.widgets.map((w) => w.id).reverse());
+    } finally {
+      await h.owner.masterValue.updateMany({ where: { id: { in: ids } }, data: { active: true } });
+    }
+  });
+
   it('the dashboard for everybody cannot be switched off, another one can', async () => {
     const { version } = await get('EMPLOYEE');
     expect(await issues('EMPLOYEE', { version, active: false })).toEqual(['active NOT_ALLOWED']);

@@ -12,6 +12,7 @@ import {
   instantOf,
   isNumeric,
   localParts,
+  type EndSummary,
   type TableMeta,
 } from './table.js';
 import type { TableWriter } from './writers.js';
@@ -189,13 +190,14 @@ export class PdfWriter implements TableWriter {
     await this.flush();
   }
 
-  async end(o: { finishedAt: Date; rows: number }): Promise<void> {
+  async end(o: EndSummary): Promise<void> {
     if (!this.widths) this.start([]);
     const at = (d: Date) => this.instant(d);
     const lines = [
       o.rows ? `${this.t.rows}: ${this.number(0).format(o.rows)}` : this.t.none,
       `${this.t.started}: ${at(this.meta.startedAt)} · ${this.t.finished}: ${at(o.finishedAt)}`,
       ...(this.missing ? [this.t.missing] : []),
+      ...(o.lines ?? []).map((x) => `${x.label}: ${x.value}`),
     ];
     this.y += SIZE;
     for (const l of lines) this.paragraph(l, SIZE + 0.5, 'plain');
