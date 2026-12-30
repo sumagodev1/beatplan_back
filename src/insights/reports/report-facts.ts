@@ -11,14 +11,17 @@ const PLAIN = /^[a-z][a-z0-9_]*$/;
 export const factColumn = (measures: readonly string[], m: string): string =>
   isDynMeasure(m) ? `x${measures.indexOf(m)}` : m;
 
-/** Why the facts of this day are not there: still being filled, or older than what was filled (§2.6). */
+/** Why the facts of this day are not there: gone or never filled, else still being filled (`FigureEngine.gap`, §2.6). */
 const gapOf = (run: ReportRun, day: Prisma.Sql): Prisma.Sql => {
   if (!run.ready) return Prisma.sql`'BUILDING'::text`;
   const { created, complete, oldest } = run.c.since;
-  if (!complete) return Prisma.sql`NULL::text`;
-  return Prisma.sql`CASE WHEN ${day} >= ${created}::date AND ${day} < ${complete}::date
-    THEN CASE WHEN ${day} < ${oldest}::date THEN 'RETENTION' ELSE 'BUILDING' END END`;
+  return Prisma.sql`CASE WHEN ${day} < ${created}::date THEN NULL WHEN ${day} < ${oldest}::date THEN 'RETENTION'
+    WHEN ${day} < ${complete}::date THEN 'BUILDING' END`;
 };
+
+/** First day from which on nobody misses a fact; NULL = no day is missing. Either of the two can be without a value. */
+export const factsFrom = (run: ReportRun): Prisma.Sql =>
+  Prisma.sql`GREATEST(${run.c.since.complete}::date, ${run.c.since.oldest}::date)`;
 
 /**
  * Daily facts of a run, one row per person and day, for every report that reads them (`FROM ${dailyFacts(…)} f`). Of
@@ -113,7 +116,7 @@ export const lostSql = (run: ReportRun, user: Prisma.Sql, from: Prisma.Sql, why:
   Prisma.sql`CASE WHEN ${why} IS NOT NULL AND EXISTS (
      SELECT 1 FROM node_user_assignments pa
       WHERE pa.user_id = ${user} AND pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
-        AND pa.effective_from < ${run.c.since.complete}::date
+        AND pa.effective_from < ${factsFrom(run)}
         AND (pa.effective_to IS NULL OR pa.effective_to >= ${from})) THEN ${why} END`;
 
 /**

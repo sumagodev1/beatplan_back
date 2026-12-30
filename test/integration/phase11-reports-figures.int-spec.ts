@@ -558,12 +558,95 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       expect((await run('RPT-02', 'Work', month)).incomplete).toBeUndefined();
       const after = { period: { from: RPT.thu, to: RPT.sun } };
       expect((await run('RPT-05', 'Fill', { filters: after })).incomplete).toBeUndefined();
+
+      // the backfill is finished and ended on Wednesday: the days before it never come (P11-K85)
+      const where = { tenantId: org.tenantId };
+      const before = await h.owner.kpiFactState.findUnique({ where });
+      const done = { backfillFrom: D(RPT.wed), backfillUntil: D(RPT.wed), backfillDoneAt: new Date() };
+      await h.owner.kpiFactState.upsert({ where, create: { ...where, ...done }, update: done });
+      try {
+        const days = await run('RPT-05', 'Fill', { columns: ['day', 'done'], filters: { userId: org.p.Fill1 } });
+        expect([table(days), total(days, ['done']), days.incomplete]).toEqual([
+          ['14 (RETENTION)', '15 (RETENTION)', '16 0', '17 1', '18 0'],
+          '(RETENTION)',
+          'RETENTION',
+        ]);
+        // the few stored days are not shown as the whole month, and who has none of them is not left out in silence
+        expect(await lone()).toEqual([['Fill1@Fill (RETENTION)'], 'RETENTION']);
+        expect((await run('RPT-02', 'Work', month)).incomplete).toBeUndefined();
+      } finally {
+        if (before) {
+          const { backfillFrom, backfillUntil, backfillDoneAt } = before;
+          await h.owner.kpiFactState.update({ where, data: { backfillFrom, backfillUntil, backfillDoneAt } });
+        } else await h.owner.kpiFactState.delete({ where });
+      }
     } finally {
       await h.owner.kpiVersion.update({
         where: { id: v.id },
         data: { createdAt: v.createdAt, definition: v.definition as object },
       });
       await h.owner.tenant.update({ where: { id: org.tenantId }, data: { createdAt: tenant.createdAt } });
+    }
+  });
+
+  it('an organization that was never upgraded: the days it no longer keeps are named as gone (P11-K85)', async () => {
+    const where = { id: org.tenantId };
+    const t = await h.owner.tenant.findUniqueOrThrow({ where, select: { createdAt: true, policySettings: true } });
+    await org.node('Kept', 'Root');
+    const people = ['Long1', 'Long2', 'Late1'];
+    for (const n of people) await org.person(n, 'Kept');
+    const role = await h.owner.role.findFirstOrThrow({
+      where: { tenantId: org.tenantId, deletedAt: null, permissionKeys: { has: 'att.record.mark' } },
+    });
+    for (const n of people)
+      await h.owner.userRole.create({ data: { tenantId: org.tenantId, userId: org.p[n]!, roleId: role.id } });
+    // the structure and two of the people were there all the time, the third came after the first kept day
+    await h.owner.hierarchyClosureHistory.updateMany({
+      where: { tenantId: org.tenantId, descendantId: org.n.Kept },
+      data: { validFrom: D('2025-01-01') },
+    });
+    const from = (n: string, day: string) =>
+      h.owner.nodeUserAssignment.updateMany({ where: { userId: org.p[n] }, data: { effectiveFrom: D(day) } });
+    for (const n of ['Long1', 'Long2']) await from(n, '2025-01-01');
+    await from('Late1', '2025-12-15');
+    for (const n of ['Long1', 'Late1'])
+      await day(n, 'Kept', '2025-12-15', { workingDay: 1, attendedDays: 1, completedVisits: 1 });
+    // today is 11 January 2027 and 13 months are kept: from 11 December 2025 on
+    await h.owner.tenant.update({
+      where,
+      data: {
+        createdAt: new Date('2025-01-01T06:00:00Z'),
+        policySettings: { ...((t.policySettings as object) ?? {}), insights: { factsRetentionMonths: 13 } },
+        configVersion: { increment: 1 },
+      },
+    });
+    try {
+      const of = (a: string, b: string) => ({
+        columns: ['person', 'attended'],
+        filters: { period: { from: `2025-12-${a}`, to: `2025-12-${b}` } },
+      });
+      const december = await run('RPT-02', 'Kept', of('01', '31'));
+      expect([table(december), total(december, ['attended']), december.incomplete]).toEqual([
+        ['Late1@Kept 1.00', 'Long1@Kept (RETENTION)'],
+        '(RETENTION)',
+        'RETENTION',
+      ]);
+      // from the first kept day on nothing is missing
+      const kept = await run('RPT-02', 'Kept', of('11', '31'));
+      expect([table(kept), total(kept, ['attended']), kept.incomplete]).toEqual([
+        ['Late1@Kept 1.00', 'Long1@Kept 1.00'],
+        '2.00',
+        undefined,
+      ]);
+    } finally {
+      await h.owner.tenant.update({
+        where,
+        data: {
+          createdAt: t.createdAt,
+          policySettings: (t.policySettings as object) ?? {},
+          configVersion: { increment: 1 },
+        },
+      });
     }
   });
 
