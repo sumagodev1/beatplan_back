@@ -332,4 +332,18 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
     expect(await data('my_beat_today')).toMatchObject({ next: { visitId: v.oldOpen } });
     expect(await data('my_pending_work')).toMatchObject({ visitsPending: 2 });
   });
+
+  it('the pull says what the state of each visit means in its own version', async () => {
+    const phone = await login(h, o.f.T.code, '9000008800');
+    const r = await get<{ changes: { id: string; record: { status: string; statusCategory?: string } }[] }>(
+      phone,
+      '/mobile/sync/pull',
+      { dataset: 'visits' },
+    );
+    const of = (name: string) => r.changes.find((c) => c.id === v[name])!.record;
+    expect(of('oldOpen')).toMatchObject({ status: 'WAITING', statusCategory: 'OPEN' });
+    expect(of('oldActive')).toMatchObject({ status: 'ON_SITE', statusCategory: 'IN_PROGRESS' });
+    expect(of('oldOff')).toMatchObject({ status: 'COMPLETED', statusCategory: 'CANCELLED' });
+    expect(of('unplanned')).toMatchObject({ status: 'COMPLETED', statusCategory: 'DONE' });
+  });
 });
