@@ -78,6 +78,8 @@ export const TrackingConfig = z
 
 export const TrackingConsentRequest = z
   .object({
+    /** P11-C82: the person this belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     disclosureVersion: z.string().trim().min(1).max(64),
     policyHash: z.string().trim().min(1).max(128),
     /** P11-K37: when the person agreed, by the phone's clock (offline consent). Never refuses the consent */
@@ -103,6 +105,8 @@ export const TrackingSample = z.object({
 export const TRACKING_PROVIDERS = ['expo', 'licensed', 'mock'] as const;
 export const TrackingBatch = z
   .object({
+    /** P11-C82: the person this work belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     batchId: z.uuid(),
     deviceTime: z.iso.datetime({ offset: true }),
     samples: z.array(TrackingSample).min(1).max(500),

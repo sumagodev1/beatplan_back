@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, PlatformRoles, PlatformRoute, RequireChannel } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { MapSettingsUpdate, RoadPathQuery, RouteSharingRequest, TenantMapSettingsUpdate } from '../contracts/maps.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
@@ -129,7 +130,8 @@ export class MobileRouteSharingController {
 
   @Post()
   @HttpCode(200)
-  @Idempotent({ repeatable: true })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['forUserId'] })
   @ApiOperation({
     summary:
       'Agree or decline; declining deletes the stored road lines and is always taken; agreeing: 400 issue STALE_VERSION, 409 NOT_AVAILABLE',

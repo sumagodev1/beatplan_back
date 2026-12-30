@@ -7,6 +7,7 @@ import { DeviceHeartbeatRequest, DeviceRegisterRequest, ProfileConfirmRequest } 
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { AllowArchivedWrite, Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
 import { AppError } from '../common/errors/app-error.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { DevicesService } from './devices.service.js';
@@ -52,7 +53,8 @@ export class DevicesController {
   }
 
   @Patch('profile/confirm')
-  @Idempotent({ repeatable: true })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['forUserId'] })
   @ApiOperation({ summary: 'One-time profile confirmation after first login (MB-05)' })
   @ApiZodBody('ProfileConfirmRequest')
   @ApiEnvelope('ProfileConfirmResponse')

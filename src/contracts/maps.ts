@@ -117,6 +117,8 @@ export const RouteSharingState = z
   .meta({ id: 'RouteSharingState' });
 export const RouteSharingRequest = z
   .object({
+    /** P11-C82: the person this belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     textVersion: z.string().min(1).max(40),
     accepted: z.boolean(),
     /** Phone time of the answer; a "no" given offline counts from then, a "yes" always from its receipt */

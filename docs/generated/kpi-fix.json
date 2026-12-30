@@ -204,7 +204,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -456,7 +456,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "0.00",
@@ -708,7 +708,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -960,7 +960,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -1212,7 +1212,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -1464,7 +1464,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -1712,7 +1712,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -1964,7 +1964,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -2216,7 +2216,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -2468,7 +2468,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -2719,7 +2719,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -5078,7 +5078,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -5828,7 +5828,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -6241,7 +6241,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -6493,7 +6493,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "0.00",
@@ -6745,7 +6745,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -6997,7 +6997,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -7249,7 +7249,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -7501,7 +7501,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -7749,7 +7749,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -8001,7 +8001,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -8253,7 +8253,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -8505,7 +8505,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -8756,7 +8756,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -11115,7 +11115,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -11865,7 +11865,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -12279,7 +12279,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -12532,7 +12532,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "0.00",
@@ -12785,7 +12785,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -13038,7 +13038,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -13291,7 +13291,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -13544,7 +13544,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -13793,7 +13793,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -14046,7 +14046,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -14307,7 +14307,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "0.00",
@@ -14560,7 +14560,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -14821,7 +14821,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "2.00",
@@ -15074,7 +15074,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "1.00",
@@ -15335,7 +15335,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
@@ -15592,7 +15592,7 @@
       },
       {
        "code": "new_customers",
-       "label": "New customers",
+       "label": "New outlets",
        "unit": "COUNT",
        "direction": "UP",
        "value": "3.00",
