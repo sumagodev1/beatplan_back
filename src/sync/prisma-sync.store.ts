@@ -35,7 +35,7 @@ import type {
   VisitPatch,
   VisitRow,
 } from './sync.types.js';
-import { SyncUnitOfWork } from './sync.types.js';
+import { type PositionEntity, SyncUnitOfWork } from './sync.types.js';
 import { SyncHandlerRegistry } from './sync-handlers.js';
 import { limitRecord, PositionAccess } from '../rbac/position-access.js';
 
@@ -190,14 +190,21 @@ export class PrismaSyncStore implements SyncStore {
     if (writer) this.customerRules = this.rules(writer);
   }
 
-  async limitPositions(entity: 'visit' | 'attendance', record: Record<string, unknown>) {
+  async limitPositions(entity: PositionEntity, record: Record<string, unknown>) {
     if (!this.positions || typeof record.id !== 'string') return record;
-    const [row] =
-      entity === 'visit'
-        ? await this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM visits WHERE id = ${record.id}::uuid`
-        : await this.tx.$queryRaw<
-            { user_id: string }[]
-          >`SELECT user_id::text FROM attendance_days WHERE id = ${record.id}::uuid`;
+    const id = record.id;
+    const [row] = await {
+      visit: () => this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM visits WHERE id = ${id}::uuid`,
+      attendance: () =>
+        this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM attendance_days WHERE id = ${id}::uuid`,
+      // P11-B179: the places of a task's or a claim's custom fields are its owner's
+      task: () =>
+        this.tx.$queryRaw<
+          { user_id: string }[]
+        >`SELECT assignee_user_id::text AS user_id FROM tasks WHERE id = ${id}::uuid`,
+      expense_claim: () =>
+        this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM expense_claims WHERE id = ${id}::uuid`,
+    }[entity]();
     const owner = row?.user_id ?? null;
     const pos = await this.positions.viewFor(this.tx, this.tenantId, this.actorUserId, [owner]);
     return limitRecord(record, owner, pos, entity);

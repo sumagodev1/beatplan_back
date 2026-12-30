@@ -1323,4 +1323,176 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     for (const a of answers)
       if (a.serverRecord?.checkInDistanceM !== undefined) expect(a.serverRecord.checkInDistanceM).toBe(700);
   });
+  it("tasks and claims (P11-B179): a place filled in is its owner's; others see that there is one, not which", async () => {
+    const o = h.owner;
+    const { tenantId, f } = org;
+    const place = { lat: LAT, lng: LNG, accuracy: 6 };
+    const state = async (key: string, initial: boolean) => {
+      const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key, isPublished: true } });
+      const st = (w.definition as { states: { code: string; initial?: boolean; category?: string }[] }).states;
+      // a claim others may see is past its draft (drafts are private)
+      const pick = initial ? st.find((x) => x.initial) : st.find((x) => !x.initial && x.category === 'IN_PROGRESS');
+      return { code: (pick ?? st.find((x) => !x.initial) ?? st[0]!).code, version: w.version };
+    };
+    const tw = await state('task', true);
+    const cw = await state('expense_claim', false);
+    const taskId = randomUUID();
+    await o.task.create({
+      data: {
+        id: taskId,
+        tenantId,
+        batchId: randomUUID(),
+        title: 'Shelf check',
+        categoryCode: 'GENERAL',
+        dueAt: new Date(Date.now() + 86_400_000),
+        assigneeUserId: org.p.Pos!,
+        assignedByUserId: ids.mgr!,
+        status: tw.code,
+        workflowVersion: tw.version,
+        customData: { site: place, shelf: 'low' },
+      } as never,
+    });
+    await o.taskHistory.create({
+      data: {
+        tenantId,
+        taskId,
+        kind: 'TRANSITION',
+        action: 'start',
+        actorUserId: org.p.Pos!,
+        source: 'MOBILE',
+        evidence: { fileIds: [], lat: LAT, lng: LNG, accuracyM: 6 },
+      } as never,
+    });
+    const claimId = randomUUID();
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    await o.expenseClaim.create({
+      data: {
+        id: claimId,
+        tenantId,
+        number: `RPS-${Date.now() % 1_000_000}`,
+        userId: org.p.Pos!,
+        periodFrom: new Date(`${today}T00:00:00Z`),
+        periodTo: new Date(`${today}T00:00:00Z`),
+        status: cw.code,
+        workflowVersion: cw.version,
+        currency: 'INR',
+        customData: { from: place },
+      } as never,
+    });
+    await o.expenseItem.create({
+      data: {
+        tenantId,
+        claimId,
+        typeCode: 'TRAVEL',
+        date: new Date(`${today}T00:00:00Z`),
+        amount: 120,
+        distanceKm: 12,
+        customData: { to: place },
+      } as never,
+    });
+    const who: Record<string, WebSession> = {};
+    const keys = ['task.record.view', 'exp.claim.view', 'exp.claim.approve', 'exp.claim.export'];
+    for (const [k, mobile, extra] of [
+      ['lead', '9000008396', []],
+      ['mgr', '9000008397', ['gps.timeline.view']],
+    ] as const) {
+      await addFixViewer(h, f, {
+        name: `Owned ${k}`,
+        mobile,
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...KEYS, ...keys, ...extra] }],
+      });
+      who[k] = await webLogin(h, f.T.code, mobile, DEMO_PASSWORD);
+    }
+    type Task = {
+      customData: { site: unknown; shelf: string };
+      history: { evidence: unknown }[];
+      positionsHidden?: true;
+    };
+    type Claim = {
+      id: string;
+      customData: { from: unknown };
+      items: { customData: { to: unknown }; distanceKm: number | null }[];
+      positionsHidden?: true;
+    };
+    // detail of the task: the place is there, but not which
+    const t = await get(who.lead!, `/admin/tasks/${taskId}`);
+    expect(t.status, JSON.stringify(t.body)).toBe(200);
+    noPlace(t.body);
+    const td = t.body.data as Task;
+    expect(td.positionsHidden).toBe(true);
+    expect(td.customData).toEqual({ site: { lat: null, lng: null, accuracy: null }, shelf: 'low' });
+    expect(td.history[0]!.evidence).toMatchObject({ lat: null, lng: null });
+    const tm = await ok<Task>(who.mgr!, `/admin/tasks/${taskId}`);
+    expect(tm.customData.site).toEqual(place);
+    expect(tm.positionsHidden).toBeUndefined();
+    // the list of tasks carries no custom data
+    noPlace((await get(who.lead!, '/admin/tasks?pageSize=100').expect(200)).body);
+    // claims: list and detail, the distance of the item stays (it is no place)
+    const list = await get(who.lead!, '/admin/expense-claims?pageSize=100');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    noPlace(list.body);
+    const c = await get(who.lead!, `/admin/expense-claims/${claimId}`).expect(200);
+    noPlace(c.body);
+    const cd = c.body.data as Claim;
+    expect(cd.positionsHidden).toBe(true);
+    expect(cd.customData.from).toEqual({ lat: null, lng: null, accuracy: null });
+    expect(cd.items[0]!.customData.to).toEqual({ lat: null, lng: null, accuracy: null });
+    expect(cd.items[0]!.distanceKm).toBe(12);
+    const cm = await ok<Claim>(who.mgr!, `/admin/expense-claims/${claimId}`);
+    expect(cm.customData.from).toEqual(place);
+    // the export of claims never had custom data: still no place in it
+    const ex = await h
+      .http()
+      .post(`${api}/admin/expense-exports`)
+      .set({ ...who.lead!.headers, 'Idempotency-Key': randomUUID() })
+      .send({ from: today, to: today, status: cw.code, profile: 'ACCOUNTING', includeExported: true });
+    expect([200, 403], JSON.stringify(ex.body)).toContain(ex.status);
+    noPlace(ex.body);
+    if (ex.status === 200) {
+      const job = await o.fileMetadata.findFirst({
+        where: { tenantId, parentType: 'export_job' },
+        orderBy: { createdAt: 'desc' },
+      });
+      const body = job ? await h.app.get(FileStorageAdapter).read(job.storageKey) : null;
+      for (const w of WRITTEN) expect(body?.toString('utf8') ?? '').not.toContain(w);
+    }
+    // the owner's phone: exact on the pull and in the answer of its own push
+    const pulled = async (dataset: string) =>
+      (
+        await ok<{ changes: { id: string; record?: Record<string, unknown> }[] }>(
+          phone.Pos!,
+          `/mobile/sync/pull?dataset=${dataset}`,
+        )
+      ).changes;
+    expect((await pulled('tasks')).find((x) => x.id === taskId)?.record).toMatchObject({ customData: { site: place } });
+    expect((await pulled('expenses')).find((x) => x.id === claimId)?.record).toMatchObject({
+      customData: { from: place },
+    });
+    const push = async (who: Session, x: object) => {
+      const r = await h
+        .http()
+        .post(`${api}/mobile/sync/push`)
+        .set(who.headers)
+        .send({ operations: [x] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body as { data: { results: { status: string; serverRecord?: Record<string, unknown> }[] } };
+    };
+    const note = {
+      operationId: randomUUID(),
+      entity: 'task',
+      entityId: taskId,
+      op: 'UPDATE',
+      clientTime: new Date().toISOString(),
+      baseVersion: 1,
+      payload: { progressNote: 'half done' },
+    };
+    const mine = (await push(phone.Pos!, note)).data.results[0]!;
+    expect(mine.status, JSON.stringify(mine)).toBe('ACCEPTED');
+    expect(mine.serverRecord).toMatchObject({ customData: { site: place } });
+    // somebody else's phone gets neither the task nor its place
+    const other = await push(phone.Joint!, { ...note, operationId: randomUUID(), baseVersion: 2 });
+    noPlace(other);
+    expect(other.data.results[0]!.status).not.toBe('ACCEPTED');
+  });
 });

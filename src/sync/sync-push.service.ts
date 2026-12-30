@@ -26,7 +26,7 @@ import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, ProcessedOp, SyncStore, VisitRow } from './sync.types.js';
-import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
+import { POSITION_ENTITIES, type PositionEntity, SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
 import { blocked, OpOutcome, reject } from './sync-outcome.js';
 import { HandedOverOutcome, type VisitHookCtx } from './visit-hooks.js';
 
@@ -451,8 +451,9 @@ export class SyncPushService {
    * joining a visit — so a joint participant never gets the owner's place.
    */
   private async withoutPositions(store: SyncStore, entity: string, res: SyncPushResult): Promise<SyncPushResult> {
-    if (!res.serverRecord || !store.limitPositions || (entity !== 'visit' && entity !== 'attendance')) return res;
-    return { ...res, serverRecord: await store.limitPositions(entity, res.serverRecord) };
+    if (!res.serverRecord || !store.limitPositions) return res;
+    if (!(POSITION_ENTITIES as readonly string[]).includes(entity)) return res;
+    return { ...res, serverRecord: await store.limitPositions(entity as PositionEntity, res.serverRecord) };
   }
 
   /** Security audit 3 V1: the record of a built-in entity, readable by the caller now (scope of its pull dataset)? */

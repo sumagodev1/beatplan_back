@@ -35,6 +35,7 @@ import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { conflictWith, reject, syncDetails } from '../sync/sync-outcome.js';
 import { PullProviders } from '../sync/visit-events.js';
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import type { Candidate } from '../planning/generation-rules.js';
 
@@ -99,6 +100,7 @@ export class TasksService implements OnModuleInit {
     private readonly clientRequests: ClientRequests,
     private readonly policy: PolicyService,
     @Optional() private readonly dispatcher?: OutboxDispatcher,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -594,6 +596,18 @@ export class TasksService implements OnModuleInit {
     );
     const comments = history.filter((h) => h.kind === 'COMMENT').map((h) => h.id);
     const clientIds = await this.clientRequests.idsOf(tx, 'TASK_COMMENT', comments);
+    // §4.2d (P11-B179): a place somebody filled in is that person's; the custom fields have no author per value, so
+    // they are the assignee's (the owner of the task); the evidence of a step is its actor's
+    const pos = this.positions
+      ? await this.positions.view(tx, auth, [t.assigneeUserId, ...history.map((h) => h.actorUserId)])
+      : null;
+    let positionsHidden = false;
+    const shown = <T>(v: T, who: string | null): T => {
+      if (!pos || pos.exact(who ?? t.assigneeUserId)) return v;
+      const r = hidePositions(v);
+      positionsHidden ||= r.hidden;
+      return r.value;
+    };
     const actions = wf.definition.transitions
       .filter((tr) => tr.from === t.status)
       .filter((tr) => this.allowed(auth, authz, t, tr))
@@ -615,7 +629,7 @@ export class TasksService implements OnModuleInit {
         fromState: h.fromState,
         toState: h.toState,
         comment: h.comment,
-        evidence: obj(h.evidence),
+        evidence: shown(obj(h.evidence), h.actorUserId),
         actorUserId: h.actorUserId,
         actorName: h.actorUserId ? (names.get(h.actorUserId) ?? null) : null,
         source: h.source,
@@ -627,7 +641,8 @@ export class TasksService implements OnModuleInit {
       })),
       attachments: [...shared, ...attachments],
       evidenceRule: evidenceRuleOf(cat),
-      customData: obj(t.customData),
+      customData: shown(obj(t.customData), t.assigneeUserId),
+      ...(positionsHidden ? { positionsHidden: true as const } : {}),
     };
   }
 

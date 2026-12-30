@@ -223,7 +223,7 @@ export function limitRecord<R extends Record<string, unknown>>(
   rec: R,
   ownerId: string | null | undefined,
   pos: PositionView,
-  kind: 'visit' | 'attendance',
+  kind: 'visit' | 'attendance' | 'task' | 'expense_claim',
 ): R {
   if (pos.exact(ownerId)) return rec;
   const { value, hidden } = hidePositions(rec);

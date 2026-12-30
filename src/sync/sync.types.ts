@@ -128,10 +128,7 @@ export interface SyncStore {
    * §4.2d (B6d): a visit or attendance record of an answer as this caller may see it: without the positions of another
    * person, the distance limited (optional store; without it the record is sent as it is)
    */
-  limitPositions?(
-    entity: 'visit' | 'attendance',
-    record: Record<string, unknown>,
-  ): Promise<Record<string, unknown>>;
+  limitPositions?(entity: PositionEntity, record: Record<string, unknown>): Promise<Record<string, unknown>>;
   createVisit(
     row: Omit<VisitRow, 'version' | 'deletedAt'>,
     workflowVersion: number,
@@ -177,3 +174,7 @@ export abstract class SyncUnitOfWork {
   /** Runs fn inside one tenant-scoped transaction; everything written commits or rolls back together. */
   abstract run<T>(tenantId: string, actorUserId: string, fn: (store: SyncStore) => Promise<T>): Promise<T>;
 }
+
+/** §4.2d: push answers whose records hold a place of a person (P11-B179: tasks and claims by their owner) */
+export const POSITION_ENTITIES = ['visit', 'attendance', 'task', 'expense_claim'] as const;
+export type PositionEntity = (typeof POSITION_ENTITIES)[number];
