@@ -49,6 +49,8 @@ export const VisitRow = z
     statusLabels: Labels,
     statusCategory: z.string().nullable(),
     source: z.enum(['PLANNED', 'UNPLANNED']),
+    /** Planned work that was moved and counts on its new day: in this list, not in `planned` of the summary */
+    moved: z.boolean(),
     checkInAt: z.string().nullable(),
     checkOutAt: z.string().nullable(),
     completedAt: z.string().nullable(),
@@ -97,6 +99,8 @@ export const VisitSummary = z
     missed: z.number().int(),
     pending: z.number().int(),
     unplanned: z.number().int(),
+    /** Unplanned visits that were rejected; of the other counts only `byStatus` has them */
+    rejected: z.number().int(),
     productive: z.number().int(),
     outOfRadius: z.number().int(),
     evidenceMissing: z.number().int(),

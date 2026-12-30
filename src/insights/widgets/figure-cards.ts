@@ -37,6 +37,8 @@ export type FigureCall = {
   filters: CardFilters;
   /** The KPIs of the card that the person may see */
   codes: string[];
+  /** What figures about targets are about: the setting of the card, else the first type of the organization */
+  targetType: string | null;
   /** Coverage of many people that is not stored is not waited for (the phone's page) */
   storedOnly: boolean;
 };
@@ -67,13 +69,12 @@ export class FigureCards {
     private readonly targets: TargetsService,
   ) {}
 
-  async kpiRow(c: FigureCall, targetType: string | null): Promise<FigureAnswer<Values>> {
+  async kpiRow(c: FigureCall): Promise<FigureAnswer<Values>> {
     const n = daysIn(c.days);
     return this.values(c, {
       codes: c.codes,
       period: c.period,
       compare: 'PREVIOUS',
-      ...(targetType ? { targetType } : {}),
       ...(n > 1 ? { bucket: bucketOf(n, 'DAY', TILE_DAYS) } : {}),
     });
   }
@@ -210,19 +211,31 @@ export class FigureCards {
     const [also] = [...names].sort((a, b) => compareGrants(this.access.scope.grantOf(b), this.access.scope.grantOf(a)));
     const filters = this.figureFilters(c.filters);
     const best = q.direction === 'FIRST';
+    // a figure about targets in an organization without a type of target: an empty list, not everybody without a figure
+    const nothing = !c.codes.length;
     const data = await this.breakdown(
       c,
       {
         codes: c.codes,
         period: c.period,
         by: 'PEOPLE',
-        sort: { by: 'VALUE', code: q.code, dir: best === downIsGood ? 'ASC' : 'DESC' },
+        ...(nothing
+          ? {}
+          : {
+              sort: {
+                by: 'VALUE' as const,
+                code: q.code,
+                dir: best === downIsGood ? ('ASC' as const) : ('DESC' as const),
+              },
+            }),
         ...(Object.keys(filters).length ? { filters } : {}),
         page,
         pageSize: q.length,
       },
       { minBase: q.minBase, also: also ? [also] : [] },
     );
+    if (nothing)
+      return { ...data, rows: [], belowBase: 0, minBase: q.minBase, pagination: { ...data.pagination, total: 0 } };
     return { ...data, minBase: q.minBase };
   }
 
@@ -245,9 +258,10 @@ export class FigureCards {
 
   /** My targets of the week or month: a week when the period is one, else the month its last day lies in. */
   async myTarget(c: FigureCall): Promise<z.output<typeof WidgetMyTarget>> {
+    const { auth, authz, modules } = c;
     const last = c.days.to > c.today && c.days.from <= c.today ? c.today : c.days.to;
     const periodKind = c.days.kind === 'WEEK' ? ('WEEK' as const) : ('MONTH' as const);
-    const r = await this.targets.mine(c, { periodKind, date: last });
+    const r = await this.targets.mine({ auth, authz, modules }, { periodKind, date: last });
     return {
       periodKind,
       from: r.periodStart,
@@ -264,6 +278,10 @@ export class FigureCards {
     return { codes: c.codes, period: c.period };
   }
 
+  private type({ targetType }: FigureCall) {
+    return targetType ? { targetType } : {};
+  }
+
   private figureFilters({ customerId: _, ...f }: CardFilters): Omit<CardFilters, 'customerId'> {
     return f;
   }
@@ -275,7 +293,7 @@ export class FigureCards {
       c.auth,
       c.authz,
       c.modules,
-      { ...input, ...(Object.keys(filters).length ? { filters } : {}) },
+      { ...input, ...this.type(c), ...(Object.keys(filters).length ? { filters } : {}) },
       { card: true, surfaces: c.surfaces, storedOnly: c.storedOnly },
     );
     return { data, ignored: data.subject.kind === 'ME' ? given : [] };
@@ -286,11 +304,17 @@ export class FigureCards {
     input: Parameters<KpiBreakdownService['breakdown']>[3],
     o: Parameters<KpiBreakdownService['breakdown']>[4],
   ) {
-    return this.parts.breakdown(c.auth, c.authz, c.modules, input, {
-      card: true,
-      surfaces: c.surfaces,
-      storedOnly: c.storedOnly,
-      ...o,
-    });
+    return this.parts.breakdown(
+      c.auth,
+      c.authz,
+      c.modules,
+      { ...input, ...this.type(c) },
+      {
+        card: true,
+        surfaces: c.surfaces,
+        storedOnly: c.storedOnly,
+        ...o,
+      },
+    );
   }
 }
