@@ -453,6 +453,53 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(all).not.toContain('Team T');
     });
 
+    it('two dashboards with different scopes: a card counts with the key of its own dashboard only', async () => {
+      const mobile = '9000007810';
+      // names of people in the ranking need the key of employees
+      const figures = ['visit.record.view', 'plan.record.view', 'employee.record.view'];
+      const userId = await addFixViewer(h, o.f, {
+        name: 'Both dashboards',
+        mobile,
+        places: [['ORG_REPORTING', o.n.Region!]],
+        grants: [
+          { scope: 'ORG', keys: [WEB, ORG, ...figures] },
+          { scope: 'REPORTING_SUBTREE', keys: [TEAM] },
+        ],
+      });
+      s.both = await webLogin(h, o.f.T.code, mobile, DEMO_PASSWORD);
+      try {
+        const row = async (key: string) => {
+          const w = await stored(key, 'kpi_row');
+          let out: unknown;
+          await with_(w.id, { config: { codes: ['planned_visits'], period: null, targetType: null } }, async () => {
+            const { data: d } = await data<Figures>('both', w.id, { period: WEEK });
+            out = show(d.items[0]!);
+          });
+          return out;
+        };
+        const people = async (key: string) => {
+          const w = await stored(key, 'ranking');
+          const config = { code: 'visit_adherence_pct', direction: 'FIRST', length: 5, minBase: 1, period: null };
+          let out: string[] = [];
+          await with_(w.id, { config }, async () => {
+            const { data: d } = await data<{ rows: { key: { name: string } }[] }>('both', w.id, { period: WEEK });
+            out = d.rows.map((r) => r.key.name).sort();
+          });
+          return out;
+        };
+        // Tina 10 and Uma 20 in the region; outside of it Omar 3 and the people of KPI-FIX 23
+        expect([await row('MANAGER'), await row('BUSINESS_HEAD')]).toEqual(['30.00', '56.00']);
+        expect(await people('MANAGER')).toEqual(['Tina', 'Uma']);
+        expect(await people('BUSINESS_HEAD')).toContain('Omar');
+        // and a node that only the wider key opens is not there on the card of the other
+        const at = { period: WEEK, nodeId: o.n.Other };
+        const status = async (key: string) => (await ask('both', (await stored(key, 'kpi_row')).id, at)).status;
+        expect([await status('MANAGER'), await status('BUSINESS_HEAD')]).toEqual([404, 200]);
+      } finally {
+        await h.owner.user.update({ where: { id: userId }, data: { status: 'INACTIVE' } });
+      }
+    });
+
     it('every card of every default dashboard answers for everybody who has it', async () => {
       for (const who of ['admin', 'head', 'regional', 'leader', 'manager', 'narrow', 'worker'])
         for (const key of await list(who))
@@ -982,6 +1029,54 @@ describeDb('Phase 11 B5 — dashboards', () => {
       } finally {
         await h.owner.dashboardWidget.delete({ where: { id: card2.id } });
       }
+    });
+
+    it('every card of every period on the phone says what the web says, except coverage that is not stored', async () => {
+      const { tenantId } = o;
+      type Json = null | string | number | boolean | Json[] | { [k: string]: Json };
+      /** Paths where two answers differ, an item of a figure named by its code; times of the answer itself left out */
+      const differs = (a: Json | undefined, b: Json | undefined, at = ''): string[] => {
+        if (a && b && typeof a === 'object' && typeof b === 'object') {
+          const name = (k: string) => {
+            const x = (a as Record<string, Json>)[k] ?? (b as Record<string, Json>)[k];
+            return Array.isArray(a) && x && typeof x === 'object' && 'code' in x ? (x.code as string) : k;
+          };
+          const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== 'asOf');
+          return keys.flatMap((k) =>
+            differs((a as Record<string, Json>)[k], (b as Record<string, Json>)[k], `${at}.${name(k)}`),
+          );
+        }
+        return a === b ? [] : [at.slice(1)];
+      };
+      const all = async () => {
+        const out: Record<string, string[]> = {};
+        for (const period of PRESETS) {
+          const { data: cards } = (await phone('headPhone', { period })).body.data as Phone;
+          for (const c of cards.filter((x) => x.data)) {
+            const web = await data('head', c.id, { period: { preset: period } });
+            const d = differs(c.data!.data as Json, web.data as Json);
+            if (d.length) out[`${period} ${c.data!.widget}`] = d;
+          }
+        }
+        return out;
+      };
+      const job = () =>
+        h.app
+          .get(InsightsFactsJob)
+          .runTenant(tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['period'] });
+      await h.owner.kpiPeriodCalculated.deleteMany({ where: { tenantId } });
+      const before = await all();
+      await job();
+      const after = await all();
+      // otherwise nothing was compared: this week waits for the job, the days before today are never stored
+      expect([before['THIS_WEEK kpi_row'], after['TODAY kpi_row']]).not.toContain(undefined);
+      const fields = (x: Record<string, string[]>) => [...new Set(Object.values(x).flat())].sort();
+      const comparison = ['changePct', 'changePoints', 'previous', 'previousReason'].map(
+        (k) => `items.coverage_pct.${k}`,
+      );
+      const figure = ['denominator', 'level', 'numerator', 'reason', 'value'].map((k) => `items.coverage_pct.${k}`);
+      expect(fields(after).filter((x) => !comparison.includes(x))).toEqual([]);
+      expect(fields(before).filter((x) => ![...comparison, ...figure].includes(x))).toEqual([]);
     });
 
     it('somebody without any dashboard key has the own day, and no other', async () => {
