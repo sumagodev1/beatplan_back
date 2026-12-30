@@ -1,6 +1,7 @@
 import { complianceMany, complianceRuleOf } from './compliance.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { doneSplit, visitPlannedSql } from '../visits/visit-counts.js';
+import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
+import { visitInCategory } from '../visits/visit-states.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -26,7 +27,6 @@ import { Prisma } from '../generated/prisma/client.js';
 import { distanceM } from '../geo/geo.js';
 import { STEP_CHUNK, type StepTx } from '../jobs/tenant-steps.job.js';
 import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../jobs/field-jobs.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService, seesAll, type Visible } from '../rbac/scope.service.js';
@@ -233,12 +233,6 @@ export class TrackingAdminService implements OnModuleInit {
     }));
   }
 
-  private async visitCategories(tx: Tx) {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const by = (cat: string) => (wf?.definition.states ?? []).filter((s) => s.category === cat).map((s) => s.code);
-    return { active: by('IN_PROGRESS'), done: by('DONE') };
-  }
-
   // ───────────────────────────── live ─────────────────────────────
 
   /**
@@ -294,10 +288,7 @@ export class TrackingAdminService implements OnModuleInit {
       const p = await this.orgPolicy(tx, auth.tenantId);
       const { hhmm } = localParts(now, tz);
       const inWindow = !p.workWindowOnly || inHours(hhmm, p.trackingStart, p.trackingEnd);
-      const vc = await this.visitCategories(tx);
       const bbox = q.bbox?.split(',').map(Number) as [number, number, number, number] | undefined;
-      const none = Prisma.sql`ARRAY['']::text[]`;
-      const arr = (a: string[]) => (a.length ? Prisma.sql`ARRAY[${Prisma.join(a)}]::text[]` : none);
       const rows = await tx.$queryRaw<
         {
           id: string;
@@ -320,9 +311,6 @@ export class TrackingAdminService implements OnModuleInit {
           visit_id: string | null;
           customer_id: string | null;
           customer_name: string | null;
-          planned: number;
-          done: number;
-          planned_done: number;
         }[]
       >`
         SELECT u.id::text, u.full_name AS name, u.employee_code AS code,
@@ -334,22 +322,13 @@ export class TrackingAdminService implements OnModuleInit {
                  ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission,
                cv.id::text AS visit_id, cv.customer_id::text AS customer_id, cv.customer_name,
                (d.source = 'LEAVE') IS TRUE AS on_leave,
-               EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = u.id) AS consent,
-               -- planned = today's visits from the published plan (as visit monitoring; plan items of every plan
-               -- version were counted before — web M16)
-               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                  AND vv.planned_date = ${today}::date AND vv.source = 'PLANNED') AS planned,
-               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})) AS done,
-               (SELECT count(*)::int FROM visits vv WHERE vv.user_id = u.id AND vv.deleted_at IS NULL
-                  AND vv.planned_date = ${today}::date AND vv.status = ANY(${arr(vc.done)})
-                  AND ${visitPlannedSql(Prisma.sql`vv`)}) AS planned_done
+               EXISTS (SELECT 1 FROM location_disclosure_acceptances la WHERE la.user_id = u.id) AS consent
           FROM users u
           LEFT JOIN location_latest l ON l.user_id = u.id
           LEFT JOIN attendance_days d ON d.user_id = u.id AND d.date = ${today}::date AND d.deleted_at IS NULL
           LEFT JOIN LATERAL (SELECT vv.id, vv.customer_id, c.name AS customer_name FROM visits vv
                                JOIN customers c ON c.id = vv.customer_id
-                              WHERE vv.user_id = u.id AND vv.deleted_at IS NULL AND vv.status = ANY(${arr(vc.active)})
+                              WHERE vv.user_id = u.id AND vv.deleted_at IS NULL AND ${visitInCategory(Prisma.sql`vv`, 'IN_PROGRESS')}
                               ORDER BY vv.check_in_at DESC NULLS LAST LIMIT 1) cv ON TRUE
          WHERE u.status = 'ACTIVE' AND ${this.scope.sql(v, Prisma.sql`u.id`)}
            AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
@@ -364,8 +343,12 @@ export class TrackingAdminService implements OnModuleInit {
            ${bbox ? Prisma.sql`AND l.lng BETWEEN ${bbox[0]} AND ${bbox[2]} AND l.lat BETWEEN ${bbox[1]} AND ${bbox[3]}` : Prisma.empty}
          ORDER BY u.full_name, u.id
          LIMIT 5000`;
+      // the visits of the day as the figures and the monitoring of visits count them (P11-C78)
+      const ids = rows.map((r) => r.id);
+      const visits = await visitsOfPeople(tx, ids, today, today);
       const out = rows
         .map((r) => {
+          const x = visits.get(r.id) ?? sumOf([]);
           const checkedIn = !!r.check_in && !r.check_out;
           const status = liveStatus(p, checkedIn, inWindow, r.at, r.permission, r.check_in, now);
           return {
@@ -398,7 +381,7 @@ export class TrackingAdminService implements OnModuleInit {
               r.visit_id && r.customer_id
                 ? { visitId: r.visit_id, customerId: r.customer_id, customerName: r.customer_name ?? '' }
                 : null,
-            visits: { done: r.done, planned: r.planned, ...doneSplit(r.done, r.planned_done) },
+            visits: { done: x.done, planned: x.planned, plannedDone: x.plannedDone, unplannedDone: x.unplannedDone },
             speedKmh: r.speed === null ? null : Math.round(r.speed * 3.6 * 10) / 10,
           };
         })

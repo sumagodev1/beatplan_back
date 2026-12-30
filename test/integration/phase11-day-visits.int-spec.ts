@@ -292,4 +292,14 @@ describeDb('Phase 11 — the visits of today are counted once', () => {
     const joinable = visits.filter((x) => x.joinable).map((x) => x.visitId);
     expect(joinable.sort()).toEqual([v.open!, v.oldOpen!, v.oldActive!].sort());
   });
+
+  it('the live map counts as the page', async () => {
+    const people = await get<{ userId: string; visits: Counts; currentVisit: { visitId: string } | null }[]>(
+      manager,
+      '/admin/tracking/live',
+    );
+    const x = people.find((p) => p.userId === o.p.Tina!)!;
+    expect(x.visits).toEqual({ planned: 5, done: 2, plannedDone: 1, unplannedDone: 1 });
+    expect(x.currentVisit?.visitId).toBe(v.oldActive);
+  });
 });
