@@ -10,7 +10,7 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { AuthzService, type EffectiveAuthz } from '../../src/rbac/authz.service.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { subjectOf as subjectIn } from '../fixtures/kpi-fix-expected.js';
-import { addFixViewer, addKpiFixB3c, buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
+import { addFixTargets, addFixViewer, addKpiFixB3c, buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
 import { createHarness, DEMO_PASSWORD, describeDb, type Harness, webLogin } from '../support/harness.js';
 
 type Value = { code: string; value: string | null; reason?: string; hiddenPeople?: true };
@@ -31,6 +31,7 @@ const KEYS = [
   'customer.record.view',
   'att.record.view',
   'gps.timeline.view',
+  'target.record.view',
 ];
 const EXPORT = { alsoKeys: ['report.export.run'] } satisfies FigureOptions;
 
@@ -43,6 +44,8 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
   let team = '';
   /** Sees the organization and holds no export key */
   let none = '';
+  /** Sees and exports the organization */
+  let orgx = '';
 
   beforeAll(async () => {
     h = await createHarness();
@@ -58,6 +61,7 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
           .send(body),
     );
     await addKpiFixB3c(h, f);
+    await addFixTargets(h, f);
     await h.app
       .get(InsightsFactsJob)
       .runTenant(f.tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['marks', 'period'] });
@@ -78,6 +82,12 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
       mobile: '9000020002',
       places: north,
       grants: [{ scope: 'REPORTING_SUBTREE', keys: [...KEYS, 'report.export.run'] }],
+    });
+    orgx = await addFixViewer(h, f, {
+      name: 'Org exporter',
+      mobile: '9000020004',
+      places: north,
+      grants: [{ scope: 'ORG', keys: [...KEYS, 'report.export.run'] }],
     });
     none = await addFixViewer(h, f, {
       name: 'None',
@@ -152,6 +162,20 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
     expect(all.totals[0]!.value).not.toBe(file.totals[0]!.value);
   });
 
+  it('report.export.run on ORG: the file equals the organization’s screen (rows, totals, a node’s own figures)', async () => {
+    const file = await parts(orgx, { ...people, subject: north() }, EXPORT);
+    const screen = await parts(orgx, { ...people, subject: north() });
+    expect(shown(file.rows)).toEqual(shown(screen.rows));
+    expect(names(file.rows)).toContain('Person C');
+    expect(file.totals).toEqual(screen.totals);
+    const codes = ['visit_adherence_pct', 'distance_travelled'];
+    const fileValues = await values(orgx, { codes, subject: north() }, EXPORT);
+    const screenValues = await values(orgx, { codes, subject: north() });
+    expect(fileValues.items).toEqual(screenValues.items);
+    // everybody's distance counts, as on the organization's screen
+    expect(fileValues.items[1]!.value).not.toBe('66.50');
+  });
+
   it('a node’s own figures (totals.cells.node of a report) follow the export scope as well', async () => {
     const codes = ['visit_adherence_pct', 'distance_travelled'];
     const file = await values(wide, { codes, subject: north() }, EXPORT);
@@ -178,6 +202,45 @@ describeDb('Phase 11 B7b — export keys as keys of every figure (alsoKeys)', ()
     expect(screen.hiddenPeople).toBe(true);
     expect(file.hiddenPeople).toBe(true);
     expect((await parts(wide, { ...people, subject: north() })).hiddenPeople).toBeUndefined();
+  });
+
+  it('a TARGET figure follows the export keys: the file is the team’s screen, an ORG exporter’s the organization’s', async () => {
+    const visits = await h.owner.masterValue.findMany({
+      where: { tenantId: f.tenantId, list: { key: 'target_type' } },
+    });
+    const targetType = visits.find((x) => (x.metadata as { kpiKey?: string }).kpiKey === 'completed_visits')!.code;
+    const ask = { codes: ['target_achievement_pct'], targetType, period: { periodId: f.periods.week } };
+    const file = await values(wide, { ...ask, subject: north() }, EXPORT);
+    const screen = await values(team, { ...ask, subject: north() });
+    expect(file.items).toEqual(screen.items);
+    expect(file.items).toHaveLength(1);
+    await expect(values(wide, { ...ask, subject: { kind: 'ORG' } }, EXPORT)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect((await values(orgx, { ...ask, subject: { kind: 'ORG' } }, EXPORT)).items).toEqual(
+      (await values(orgx, { ...ask, subject: { kind: 'ORG' } })).items,
+    );
+    // without the export key the target is not a figure of the file
+    const own = await values(none, { ...ask, subject: { kind: 'ME' } }, EXPORT);
+    expect(own.omitted).toEqual([{ code: 'target_achievement_pct', reason: 'PERMISSION' }]);
+  });
+
+  it('by CHILD_NODES: the nodes of the export scope only; the organization’s top nodes are no file of a team', async () => {
+    const ask = { by: 'CHILD_NODES', codes: ['planned_visits', 'completed_visits'] };
+    const root = { kind: 'NODE', id: f.nodes.root };
+    const top = await parts(wide, { ...ask, subject: root });
+    expect(names(top.rows)).toEqual(expect.arrayContaining(['North', 'South']));
+    await expect(parts(wide, { ...ask, subject: root }, EXPORT)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(parts(wide, { ...ask, subject: { kind: 'ORG' } }, EXPORT)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    const file = await parts(wide, { ...ask, subject: north() }, EXPORT);
+    const screen = await parts(team, { ...ask, subject: north() });
+    expect(shown(file.rows)).toEqual(shown(screen.rows));
+    expect(file.totals).toEqual(screen.totals);
+    const orgFile = await parts(orgx, { ...ask, subject: root }, EXPORT);
+    expect(shown(orgFile.rows)).toEqual(shown((await parts(orgx, { ...ask, subject: root })).rows));
+    expect(names(orgFile.rows)).toEqual(expect.arrayContaining(['North', 'South']));
   });
 
   it('an export key that is not held opens nothing (it never counts as the own scope)', async () => {

@@ -484,13 +484,12 @@ export class FiguresService {
    * data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
   whoCounts(
-    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys?: readonly string[] },
+    // required: a caller that reads for a file must not forget its export keys silently ([] for a screen)
+    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys: readonly string[] },
     visible: Visible,
     own = false,
   ): WhoCounts {
-    const wide = [PERM.gpsTimelineView, ...(c.alsoKeys ?? [])].every(
-      (k) => this.access.scope.grantOf(k).scope === 'ORG',
-    );
+    const wide = [PERM.gpsTimelineView, ...c.alsoKeys].every((k) => this.access.scope.grantOf(k).scope === 'ORG');
     if (own || wide) return null;
     return (user) =>
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
