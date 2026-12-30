@@ -191,6 +191,38 @@ describeDb('Phase 11 — P11-C50: submitting a plan after a hand-over', () => {
       },
     });
   };
+  /** The week was closed by the job: the item `toItemId` continues work that somebody placed the week before. */
+  const closedByJob = async (f: HandoverFixture, toItemId: string, date: string, before: 'record' | 'item') => {
+    await record(f, toItemId, date, null);
+    const r = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { toItemId } });
+    const root = r.fromItemId!;
+    await h.owner.planItem.update({
+      where: { id: root },
+      data: { createdBy: before === 'item' ? managerOf(f) : f.taker },
+    });
+    await h.owner.planItem.update({ where: { id: toItemId }, data: { originItemId: root } });
+    await h.owner.carryForwardRecord.update({ where: { id: r.id }, data: { originItemId: root, chainCount: 3 } });
+    if (before === 'item') return;
+    // handed over by the manager, then carried forward once by the job already
+    for (const [chainCount, decision, actorUserId] of [
+      [1, 'REASSIGN', managerOf(f)],
+      [2, 'CARRY_FORWARD', null],
+    ] as const)
+      await h.owner.carryForwardRecord.create({
+        data: {
+          tenantId: f.tenantId,
+          originItemId: root,
+          fromItemId: root,
+          originalUserId: f.first,
+          originalDate: r.originalDate,
+          newUserId: f.taker,
+          newDate: r.originalDate,
+          chainCount,
+          decision,
+          actorUserId,
+        },
+      });
+  };
   const managerOf = (f: HandoverFixture) => f.A.managerId;
 
   it('who placed the work decides, not its source: added, carried forward and rescheduled by a manager', async () => {
@@ -208,8 +240,23 @@ describeDb('Phase 11 — P11-C50: submitting a plan after a hand-over', () => {
   });
 
   it.each([
+    ['handed over the week before', 'HOSD', 'record'],
+    ['added by a manager the week before', 'HOSE', 'item'],
+  ] as const)('the job closed the week: work that was %s stays the work of others', async (_n, code, before) => {
+    const f = await fixture(code);
+    const date = shift(f.mon, 1);
+    const week = await f.plan(f.taker, 'WEEK', f.mon, f.planDraft);
+    await placed(f, week, date, 0, 18, { createdBy: f.taker });
+    for (const id of await placed(f, week, date, 20, 3, { source: 'CARRY_FORWARD', createdBy: f.taker }))
+      await closedByJob(f, id, date, before);
+    expect((await submit(f, week)).status).toBe(200);
+    const [w] = ((await submitRow(week)).snapshot as { warnings: Warning[] }).warnings;
+    expect(w).toMatchObject({ code: 'CAPACITY_EXCEEDED', date, planned: 21, max: 20 });
+  });
+
+  it.each([
     ["the person's own carry-forward", 'HOS8', 'own'],
-    ['a carry-forward of the system (nobody decided it)', 'HOS9', 'system'],
+    ["a carry-forward of the system, of the person's own work", 'HOS9', 'system'],
     ['what the one who submits put in', 'HOSA', 'submitter'],
   ])('%s is refused as before', async (_n, code, who) => {
     const f = await fixture(code);

@@ -1037,18 +1037,27 @@ export class PlansService implements OnModuleInit {
    * Work somebody else put into the plan (P11-C50), for item `i` of plan `p`: decided by who placed it. Work that was
    * moved there (handed over, carried forward, rescheduled) says so in its latest carry-forward record: not the owner's
    * own move. Everything else by who added the item: neither the owner nor one of `people` (who submits a plan they made
-   * for somebody can change it themselves). A daily copy is what its weekly item is. Unknown = nobody else's: the
-   * system's own carry-forward or generation (no actor) stays the owner's work.
+   * for somebody can change it themselves). A daily copy is what its weekly item is. A carry-forward of the system (the
+   * job that closes a week) decides nothing: whoever placed the work before it counts, by the previous records of its
+   * chain, else by who added the first item. Unknown = nobody else's.
    */
   private othersWorkSql(people: readonly (string | null)[]): Prisma.Sql {
     const own = people.filter((x): x is string => !!x);
     return Prisma.sql`COALESCE((
-      SELECT CASE WHEN r.decision = 'REASSIGN' THEN r.actor_user_id IS DISTINCT FROM p.owner_user_id
+      SELECT CASE WHEN r.decision <> 'REASSIGN' AND r.actor_user_id IS NULL THEN COALESCE(
+                       (SELECT b.actor_user_id IS DISTINCT FROM p.owner_user_id FROM carry_forward_records b
+                         WHERE b.origin_item_id = r.origin_item_id AND b.chain_count < r.chain_count
+                           AND (b.actor_user_id IS NOT NULL OR b.decision = 'REASSIGN')
+                         ORDER BY b.chain_count DESC, b.created_at DESC LIMIT 1),
+                       (SELECT o.created_by <> p.owner_user_id AND o.created_by <> ALL(${own}::uuid[])
+                          FROM plan_items o WHERE o.id = COALESCE(r.origin_item_id, r.from_item_id)))
+                  WHEN r.decision = 'REASSIGN' THEN r.actor_user_id IS DISTINCT FROM p.owner_user_id
                   WHEN r.decision IS NOT NULL THEN r.actor_user_id <> p.owner_user_id
                   WHEN root.source = 'REASSIGNED' THEN root.created_by IS DISTINCT FROM p.owner_user_id
                   ELSE root.created_by <> p.owner_user_id AND root.created_by <> ALL(${own}::uuid[]) END
         FROM plan_items root
-        LEFT JOIN LATERAL (SELECT x.decision, x.actor_user_id FROM carry_forward_records x
+        LEFT JOIN LATERAL (SELECT x.decision, x.actor_user_id, x.origin_item_id, x.from_item_id, x.chain_count
+                             FROM carry_forward_records x
                             WHERE x.new_user_id = p.owner_user_id AND x.to_item_id = root.id
                             ORDER BY x.created_at DESC, x.chain_count DESC LIMIT 1) r ON TRUE
        WHERE root.id = COALESCE(i.source_item_id, i.id)), FALSE)`;
