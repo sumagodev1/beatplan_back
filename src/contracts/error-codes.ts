@@ -55,6 +55,8 @@ export const ERROR_CODES = [
   'EXPORT_NOT_READY',
   'EXPORT_EXPIRED',
   'EXPORT_SCOPE_CHANGED',
+  /** P11-C82 (409): `forUserId` names somebody other than the signed-in person; nothing was stored. Send it as them */
+  'PERSON_MISMATCH',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -100,4 +102,5 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   EXPORT_NOT_READY: { status: 409, retryable: false },
   EXPORT_EXPIRED: { status: 410, retryable: false },
   EXPORT_SCOPE_CHANGED: { status: 403, retryable: false },
+  PERSON_MISMATCH: { status: 409, retryable: false },
 };

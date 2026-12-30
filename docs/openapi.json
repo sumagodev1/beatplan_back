@@ -31041,7 +31041,7 @@
             "bearer": []
           }
         ],
-        "summary": "Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS",
+        "summary": "Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS; 409 PERSON_MISMATCH",
         "tags": [
           "files"
         ]
@@ -35826,7 +35826,7 @@
             "bearer": []
           }
         ],
-        "summary": "Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED",
+        "summary": "Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED; 409 PERSON_MISMATCH",
         "tags": [
           "mobile"
         ]
@@ -43132,7 +43132,7 @@
             "bearer": []
           }
         ],
-        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }].",
+        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }]. P11-C82: forUserId of somebody else → 409 PERSON_MISMATCH, no operation was looked at.",
         "tags": [
           "mobile"
         ]
@@ -44438,7 +44438,8 @@
               "INSUFFICIENT_BALANCE",
               "EXPORT_NOT_READY",
               "EXPORT_EXPIRED",
-              "EXPORT_SCOPE_CHANGED"
+              "EXPORT_SCOPE_CHANGED",
+              "PERSON_MISMATCH"
             ]
           },
           "message": {
@@ -51354,6 +51355,11 @@
       "TrackingBatch": {
         "type": "object",
         "properties": {
+          "forUserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "batchId": {
             "type": "string",
             "format": "uuid",
@@ -70156,6 +70162,11 @@
             "type": "number",
             "minimum": -180,
             "maximum": 180
+          },
+          "forUserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -80955,6 +80966,11 @@
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "forUserId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "unsent": {
             "allOf": [

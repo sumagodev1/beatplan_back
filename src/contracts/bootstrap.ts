@@ -157,8 +157,9 @@ export const BootstrapVisitRules = z
  * CLIENT_IDS: `clientId` on task comments and the profile confirmation, `operationId` of issue comments kept for good.
  * DEVICE_CONSENT_TIME: `deviceAcceptedAt` on both consent routes, `deviceConfirmedAt` on the profile confirmation.
  * UNSENT_COUNTS: `unsent` in the device heartbeat and the sync push (P11-C51).
+ * FOR_USER_ID: `forUserId` on position batches, the sync push and the start of an upload (P11-C82).
  */
-export const SERVER_CAPABILITIES = ['CLIENT_IDS', 'DEVICE_CONSENT_TIME', 'UNSENT_COUNTS'] as const;
+export const SERVER_CAPABILITIES = ['CLIENT_IDS', 'DEVICE_CONSENT_TIME', 'UNSENT_COUNTS', 'FOR_USER_ID'] as const;
 
 export const BootstrapForm = z
   .object({

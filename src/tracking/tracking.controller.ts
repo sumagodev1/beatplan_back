@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import {
   GeofenceEventsQuery,
@@ -91,10 +92,11 @@ export class MobileTrackingController {
 
   @Post('batches')
   @HttpCode(200)
-  @Idempotent({ repeatable: true, volatile: ['deviceTime'] })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['deviceTime', 'forUserId'] })
   @ApiOperation({
     summary:
-      'Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED',
+      'Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED; 409 PERSON_MISMATCH',
   })
   @ApiZodBody('TrackingBatch')
   @ApiEnvelope('TrackingBatchResult')
