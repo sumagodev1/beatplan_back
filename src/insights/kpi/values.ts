@@ -32,16 +32,21 @@ export class KpiValuesService {
     private readonly definitions: KpiDefinitionsService,
   ) {}
 
-  /** `surfaces`: a card of a dashboard, with the keys of that dashboard; left out: every surface key held. */
+  /**
+   * `surfaces`: a card of a dashboard, with the keys of that dashboard; left out: every surface key held. `storedOnly`: an
+   * answer that may not wait for coverage of many people (the phone's page).
+   */
   values(
     auth: AuthContext,
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     input: Input,
     surfaces?: readonly string[],
+    storedOnly = false,
   ): Promise<Answer> {
     const ask = (_tx: Tx, c: FigureContext) => {
       if (surfaces) c.surfaces = [...surfaces];
+      c.storedOnly = storedOnly;
       return Promise.resolve(input);
     };
     return this.answer(auth, authz, modules, ask, surfaces ? { card: 'VALUES' } : {});
@@ -104,7 +109,7 @@ export class KpiValuesService {
     const steps = plan.items.map((i) => ({ ...i, trend: [] }));
     const maxDays = calculatedDays(bucket, await this.figures.toCalculate(tx, { ...plan, items: steps }));
     throw invalid('Too many steps of coverage that is not stored', [
-      { path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG', params: { maxDays } },
+      { path: 'bucket', code: 'CALCULATED_RANGE_TOO_LONG', ...(maxDays ? { params: { maxDays } } : {}) },
     ]);
   }
 

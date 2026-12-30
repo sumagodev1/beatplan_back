@@ -65,8 +65,8 @@ export class FilterOptionsService {
       if (!(await surface.kinds(context, q.key)).includes(q.kind)) return none;
       const tree = TREE_OF[q.kind];
       const opens = (v: Visible) => !tree || this.opensTree(v, tree);
-      const able = cards.filter(opens);
-      for (const v of figures) if (opens(v) && (await this.access.takesFilters(tx, auth, v, today))) able.push(v);
+      const open = figures.filter(opens);
+      const able = [...cards.filter(opens), ...(await this.access.takesFilters(tx, auth, open, today))];
       if (!able.length) return none;
       const rows = await this.rows(tx, q, able, today);
       // the ids of a choice are answered completely: at most 50, never a page

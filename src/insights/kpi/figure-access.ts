@@ -107,16 +107,23 @@ export class FigureAccess {
   }
 
   /**
-   * Can figures opened by `v` be filtered at all, with the subject of a screen that names none? Not when only the
+   * The scopes of figures that can be filtered at all, with the subject of a screen that names none: not when only the
    * caller's own figures are open, or when no node is open for all keys: a filter would always be refused.
    */
-  async takesFilters(tx: Tx, auth: AuthContext, v: Visible, today: IsoDay): Promise<boolean> {
-    if (seesAll(v)) return true;
-    for (const tree of TREES) {
-      const id = await this.myNode(tx, auth, tree, today);
-      if (id && (await this.covers(tx, v, { kind: 'NODE', id, treeKey: tree }, {}, today))) return true;
+  async takesFilters(tx: Tx, auth: AuthContext, list: readonly Visible[], today: IsoDay): Promise<Visible[]> {
+    if (list.every(seesAll)) return [...list];
+    const mine: { kind: 'NODE'; id: string; treeKey: string }[] = [];
+    for (const treeKey of TREES) {
+      const id = await this.myNode(tx, auth, treeKey, today);
+      if (id) mine.push({ kind: 'NODE', id, treeKey });
     }
-    return false;
+    const out: Visible[] = [];
+    for (const v of list) {
+      let ok = seesAll(v);
+      for (const n of mine) ok ||= await this.covers(tx, v, n, {}, today);
+      if (ok) out.push(v);
+    }
+    return out;
   }
 
   private async myNode(tx: Tx, auth: AuthContext, tree: string, today: IsoDay): Promise<string | null> {

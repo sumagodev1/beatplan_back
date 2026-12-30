@@ -764,6 +764,31 @@ describeDb('Phase 11 B5 — dashboards', () => {
       expect(d.data.filter((x) => x.data).map((x) => x.data!.widget)).toContain('approvals_waiting');
     });
 
+    it('coverage of many people that is not stored yet holds up no other card: it says BUILDING, the web calculates it', async () => {
+      s.headPhone = await login(h, o.f.T.code, '9000007804');
+      const w = await stored('BUSINESS_HEAD', 'kpi_row');
+      const items = (d: Data) => (d.data as Figures).items.map((i) => [i.code, i.value, i.reason]);
+      const page = async (who: string, q: Record<string, string>) => (await phone(who, q)).body.data as Phone;
+      const row = async () =>
+        items((await page('headPhone', { period: 'THIS_MONTH' })).data.find((x) => x.id === w.id)!.data!);
+      const web = async () => items(await data('head', w.id, { period: { preset: 'THIS_MONTH' } }));
+      const whole = await web();
+      expect(whole.find(([code]) => code === 'coverage_pct')![1]).toMatch(/^\d/);
+      const where = { tenantId: o.tenantId };
+      const calculated = await h.owner.kpiPeriodCalculated.findMany({ where });
+      expect(calculated.length).toBeGreaterThan(0);
+      expect(await row()).toEqual(whole);
+      await h.owner.kpiPeriodCalculated.deleteMany({ where });
+      expect(await web()).toEqual(whole);
+      expect(await row()).toEqual(whole.map((x) => (x[0] === 'coverage_pct' ? ['coverage_pct', null, 'BUILDING'] : x)));
+      // one person's coverage is read from their few customers, so it is there on the first day
+      const mine = (await page('workerPhone', { period: 'THIS_MONTH' })).data.find(
+        (x) => x.data?.widget === 'my_kpis',
+      )!;
+      expect(items(mine.data!).map((x) => x[2])).not.toContain('BUILDING');
+      await h.owner.kpiPeriodCalculated.createMany({ data: calculated });
+    });
+
     it('somebody without any dashboard key has the own day, and no other', async () => {
       const d = (await phone('workerPhone')).body.data as Phone;
       expect(d.layout.key).toBe('EMPLOYEE');

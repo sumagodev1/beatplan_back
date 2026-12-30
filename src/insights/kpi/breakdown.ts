@@ -60,6 +60,8 @@ export type BreakdownOptions = {
   topTree?: 'ORG_REPORTING' | 'TERRITORY';
   /** Rows with a smaller base (denominator of the sorted percentage) are left out; their number is `belowBase` */
   minBase?: number;
+  /** As for the values: coverage of many people is not calculated */
+  storedOnly?: boolean;
 };
 
 /** POST /kpis/breakdown (PHASE11_CONTRACT §2.8a, §8.2a): the figures of the parts of one subject. */
@@ -81,6 +83,7 @@ export class KpiBreakdownService {
     this.combination(input);
     const make = async (tx: Tx, c: FigureContext) => {
       if (o.surfaces) c.surfaces = [...o.surfaces];
+      c.storedOnly = o.storedOnly;
       const p = await f.plan(tx, c, input, {
         ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
         ...(o.surfaces ? { card: 'PARTS' as const, also: o.also } : {}),

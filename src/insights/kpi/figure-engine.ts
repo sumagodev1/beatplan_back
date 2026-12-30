@@ -13,6 +13,7 @@ import {
   locatedKey,
   type MeasureSum,
   type People,
+  personOf,
   type Range,
   rangeKey,
   type RowsOf,
@@ -61,6 +62,8 @@ export type Loaded = {
   gaps: Map<string, Missing>;
   /** Coverage of these ranges comes from the stored week or month, not from the gap rule */
   stored: Set<string>;
+  /** Coverage of these ranges was not calculated (`storedOnly`) */
+  waiting: Set<string>;
   /** Reason of a gap for one row by its own days (§2.8a); without it the days of the range count */
   rowGap: (key: string, r: Range) => Missing | null;
 };
@@ -127,6 +130,7 @@ export class FigureEngine {
       sums: new Map(),
       gaps: new Map(),
       stored: new Set(),
+      waiting: new Set(),
       rowGap: (key, r) => {
         if (!ready) return 'BUILDING';
         if (r.edition === 'CLOSED') return null;
@@ -164,7 +168,8 @@ export class FigureEngine {
         const has = ready && (await this.reader.storedPeriod(tx, r, r.edition));
         if (has) out.stored.add(k);
         // an old week or month is read when it is stored; calculating it from its visits is the work of the backfill
-        if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
+        if (!has && !gap && c.storedOnly && !personOf(scoped)) out.waiting.add(k);
+        else if (has || !gap) merge(out.sums, await this.reader.sums(tx, c, scoped, [r], period, rows));
       }
     }
     if (daily.length)
@@ -271,10 +276,13 @@ export class FigureEngine {
     return worst(
       ownMeasures(p.f).map((m) => {
         // coverage looks at the visits before the period, so its gap is that of the range
-        if (measureOf(m)?.grain === 'PERIOD') return loaded.stored.has(rangeKey(r)) ? null : gap;
-        if (mine) return mine;
+        if (measureOf(m)?.grain === 'PERIOD') {
+          if (loaded.stored.has(rangeKey(r))) return null;
+          return loaded.waiting.has(rangeKey(r)) ? 'BUILDING' : gap;
+        }
+        // a period can have both: days that are still calculated and days that are gone for good (§2.2 v2.3)
         const x = this.sum(loaded, r, p.located ? locatedKey(p.located, m) : m, key);
-        return x.missing ? 'BUILDING' : x.v === null ? 'RETENTION' : null;
+        return x.v === null ? 'RETENTION' : (mine ?? (x.missing ? 'BUILDING' : null));
       }),
     );
   }

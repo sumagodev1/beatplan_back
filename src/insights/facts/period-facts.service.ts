@@ -359,11 +359,19 @@ export class PeriodFactsService {
 
   /**
    * Coverage of ANY range of days (§2.1 "calculated on request"), with the rules of the stored periods: a relation with
-   * the columns of kpi_period_facts. `last` = its last day, or today while it runs. Reads only.
+   * the columns of kpi_period_facts. `last` = its last day, or today while it runs. Reads only. With `person` only that
+   * person's rows, from their customers alone: the phone asks for it, and all customers of a large organization take
+   * more than a second.
    */
-  async rangeSql(tx: Tx, tenantId: string, d: { from: IsoDay; to: IsoDay }, last: IsoDay): Promise<Prisma.Sql> {
+  async rangeSql(
+    tx: Tx,
+    tenantId: string,
+    d: { from: IsoDay; to: IsoDay },
+    last: IsoDay,
+    person: string | null = null,
+  ): Promise<Prisma.Sql> {
     const p = { id: '', kind: 'RANGE', start: d.from, end: d.to };
-    const cte = await this.blockCte(tx, tenantId, p, last, 'ALL', last < d.to ? false : 'HISTORY');
+    const cte = await this.blockCte(tx, tenantId, p, last, person ? [person] : 'ALL', last < d.to ? false : 'HISTORY');
     return Prisma.sql`(${cte}
       SELECT d.user_id, d.territory_node_id AS customer_territory_node_id, po.node_id AS org_node_id,
              ${COVERAGE_COUNTS}

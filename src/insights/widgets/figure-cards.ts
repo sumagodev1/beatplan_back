@@ -37,6 +37,8 @@ export type FigureCall = {
   filters: CardFilters;
   /** The KPIs of the card that the person may see */
   codes: string[];
+  /** Coverage of many people that is not stored is not waited for (the phone's page) */
+  storedOnly: boolean;
 };
 /** `ignored`: filters that this answer did not use although the card can */
 export type FigureAnswer<T> = { data: T; ignored: DashboardFilter[] };
@@ -270,6 +272,7 @@ export class FigureCards {
       c.modules,
       { ...input, ...(Object.keys(filters).length ? { filters } : {}) },
       c.surfaces,
+      c.storedOnly,
     );
     return { data, ignored: data.subject.kind === 'ME' ? given : [] };
   }
@@ -279,6 +282,10 @@ export class FigureCards {
     input: Parameters<KpiBreakdownService['breakdown']>[3],
     o: Parameters<KpiBreakdownService['breakdown']>[4],
   ) {
-    return this.parts.breakdown(c.auth, c.authz, c.modules, input, { surfaces: c.surfaces, ...o });
+    return this.parts.breakdown(c.auth, c.authz, c.modules, input, {
+      surfaces: c.surfaces,
+      storedOnly: c.storedOnly,
+      ...o,
+    });
   }
 }

@@ -62,6 +62,8 @@ type Desk = Caller & {
   weekStart: number;
   language: string;
   kpis: LoadedKpi[];
+  /** One answer with all cards: none of them may hold up the others by calculating coverage of many people */
+  page?: true;
 };
 
 /** Cards of the phone that are calculated at the same time: one person must not take every connection. */
@@ -252,7 +254,7 @@ export class DashboardsService {
       const templates = await templatesFor(tx, c.authz, c.channel);
       const t = q.key ? this.mine(templates, q.key) : templates[0];
       if (!t) throw notFound();
-      const desk = await this.desk(tx, c);
+      const desk: Desk = { ...(await this.desk(tx, c)), page: true };
       return { desk, templates, t, cards: await this.visible(tx, desk, t), mine: await this.choice(tx, c.auth, t.key) };
     });
     const layout = this.layoutOf(desk, t, cards, mine);
@@ -344,6 +346,7 @@ export class DashboardsService {
       days: await this.days(d, period),
       filters,
       codes: codesFor(w, c),
+      storedOnly: !!d.page,
     });
 
     switch (w.widget) {
