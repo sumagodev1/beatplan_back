@@ -191,7 +191,6 @@ export class DevicesService {
     });
   }
 
-  /** Heartbeat on launch / resume: refreshes device facts and tells the app the current configurationVersion. */
   /** P11-C51: the number that came with a push. Never a reason to fail the push, which is saved already. */
   async reportUnsent(auth: AuthContext, unsent: UnsentWork): Promise<void> {
     if (!auth.devicePk) return;
@@ -205,6 +204,7 @@ export class DevicesService {
     }
   }
 
+  /** Heartbeat on launch / resume: refreshes device facts and tells the app the current configurationVersion. */
   async heartbeat(auth: AuthContext, input: DeviceHeartbeatRequest) {
     if (!auth.devicePk) throw new AppError('DEVICE_NOT_ALLOWED', 'Device is not registered');
     const devicePk = auth.devicePk;

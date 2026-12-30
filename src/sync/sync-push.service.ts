@@ -333,8 +333,11 @@ export class SyncPushService {
     // The operation's writes roll back to here when it ends in a business outcome (REJECTED / CONFLICT / …).
     await store.savepoint?.();
     const first = await this.attempt(store, actor, op, now, skewMs);
-    // P11-C49: the visit was handed over while this operation waited for it: decided again as work of the first person
-    if (first.status === 'CONFLICT' && op.entity === 'visit' && store.visitRules?.()?.rules.handedOver) {
+    // P11-C49: the visit changed hands while this operation was decided (handed over, or taken back by the first
+    // person's check-in): decided once more on what is saved now. Without this the loser of two check-ins at the same
+    // moment heard "outside your scope", and nobody else heard anything.
+    const mayHaveMoved = first.status === 'CONFLICT' || first.error?.code === 'SCOPE_VIOLATION';
+    if (mayHaveMoved && op.entity === 'visit' && store.visitRules?.()?.rules.handedOver) {
       const v = await store.getVisit(op.entityId);
       if (v && !v.deletedAt && v.userId !== actor.userId && !first.error?.details?.reason)
         return this.attempt(store, actor, op, now, skewMs);

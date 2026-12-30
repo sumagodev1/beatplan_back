@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { vi } from 'vitest';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService, type Tx } from '../../src/prisma/prisma.service.js';
+import { PrismaSyncStore } from '../../src/sync/prisma-sync.store.js';
 import { VisitHandoverService } from '../../src/visits/visit-handover.service.js';
 import { plainJpeg, sha256 } from '../support/files.js';
 import { placeOn } from '../support/hierarchy.js';
@@ -460,6 +462,35 @@ describeDb('Phase 11 — P11-C49: offline work after a hand-over', () => {
       wins.add(winner);
     }
     expect(wins.size).toBe(2);
+  });
+
+  it("the first person's check-in is saved between two looks of the new person's check-in: kept, not out of scope", async () => {
+    const w = await planned();
+    await handOver(F.first, F.taker);
+    const v = await version(w.visitId);
+    // the new person's check-in has read the visit as its own; before it reads again, the first one is saved
+    let earlier: Res[] = [];
+    const read = PrismaSyncStore.prototype.loadWorkflow;
+    const spy = vi.spyOn(PrismaSyncStore.prototype, 'loadWorkflow').mockImplementationOnce(async function (
+      this: PrismaSyncStore,
+      ...args
+    ) {
+      earlier = await push(first, [act(w.visitId, 'check_in', w.v, 40, POS)]);
+      return read.apply(this, args);
+    });
+    let late: Res[];
+    try {
+      late = await push(taker, [act(w.visitId, 'check_in', v, 0, POS)]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(earlier[0]!.status).toBe('ACCEPTED');
+    expect(late[0]).toMatchObject({
+      status: 'CONFLICT',
+      error: { details: { reason: 'HANDED_OVER', toUserId: F.first } },
+    });
+    expect((await conflicts(w.visitId)).map((k) => [k.submittedBy, k.cause])).toEqual([[F.taker, 'STARTED']]);
+    expect((await visit(w.visitId)).userId).toBe(F.first);
   });
 
   it('the hand-over waits for the check-in, or the check-in for the hand-over: decided on what was saved first', async () => {
