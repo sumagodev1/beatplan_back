@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseCsv } from '../../src/common/export/csv-parse.js';
 import { readJpegExif } from '../../src/files/content.js';
 import { ExportRunner } from '../../src/insights/exports/export-runner.js';
+import { STANDARD_REPORTS } from '../../prisma/seed-reports.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { RPT, rptFix } from '../fixtures/rpt-fix.js';
 import { jpegWithExif, sha256 } from '../support/files.js';
@@ -432,6 +433,62 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
       await h.owner.tenant.update({ where: { id: org.f.tenantId }, data: { authzVersion: { increment: 1 } } });
       s.mgr = await webLogin(h, org.f.T.code, '9000008302', DEMO_PASSWORD);
     }
+  });
+
+  it('upgrade: RPT-12 of phase 10 becomes METERS, twice the same; settings and saved views with it still open', async () => {
+    const MIGRATION = 'prisma/migrations/20270302100000_phase11_b6d_positions/migration.sql';
+    const sql = readFileSync(MIGRATION, 'utf8');
+    const update = sql.slice(sql.indexOf('UPDATE "report_definitions"')).split(';')[0]!;
+    const columns = async () =>
+      (await h.owner.reportDefinition.findUniqueOrThrow({ where: { code: 'RPT-12' } })).columns as {
+        key: string;
+        type: string;
+      }[];
+    const now = await columns();
+    // as the seed has it: the same columns, distance_m METERS
+    const seed = STANDARD_REPORTS.find((r) => r.code === 'RPT-12')!;
+    expect(now.map((c) => `${c.key}:${c.type}`)).toEqual(seed.columns.map((c) => `${c.key}:${c.type}`));
+    // the default of phase 10, then the migration twice
+    await h.owner.$executeRaw`UPDATE report_definitions d
+      SET columns = (SELECT jsonb_agg(CASE WHEN e->>'key' = 'distance_m' THEN jsonb_set(e, '{type}', '"NUMBER"') ELSE e END
+                                      ORDER BY i) FROM jsonb_array_elements(d.columns) WITH ORDINALITY x(e, i))
+      WHERE d.code = 'RPT-12'`;
+    expect((await columns()).find((c) => c.key === 'distance_m')!.type).toBe('NUMBER');
+    await h.owner.$executeRawUnsafe(update);
+    await h.owner.$executeRawUnsafe(update);
+    expect(await columns()).toEqual(now);
+
+    // the organization's setting of the report and a saved view that sorts by the distance
+    await h.owner.reportSetting.upsert({
+      where: { tenantId_code: { tenantId: org.f.tenantId, code: 'RPT-12' } },
+      create: { tenantId: org.f.tenantId, code: 'RPT-12', defaultColumns: ['customer', 'distance_m'] },
+      update: { defaultColumns: ['customer', 'distance_m'] },
+    });
+    const view = await h.owner.savedReportView.create({
+      data: {
+        tenantId: org.f.tenantId,
+        ownerUserId: ids.lead!,
+        name: 'Far away first',
+        source: 'STANDARD',
+        reportCode: 'RPT-12',
+        query: {
+          filters: { period: { from: RPT.from, to: RPT.to }, userId: org.p.Pos },
+          sort: { key: 'distance_m', dir: 'DESC' },
+        },
+      },
+    });
+    const r = await h
+      .http()
+      .post(`${api}/reports/RPT-12/run`)
+      .set(s.lead!.headers)
+      .send({ ...(view.query as object), pageSize: 100 });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const shown = r.body.data as Screen & { totals: { cells: Record<string, unknown> } };
+    expect(shown.columns.map((c) => c.key)).toEqual(['customer', 'distance_m']);
+    expect(shown.rows.map((x) => metres(x.cells.distance_m))[0]).toMatch(/^1000\.00\+?$/);
+    // never added up, for nobody
+    expect(shown.totals.cells.distance_m ?? null).toBeNull();
+    await h.owner.reportSetting.delete({ where: { tenantId_code: { tenantId: org.f.tenantId, code: 'RPT-12' } } });
   });
 
   // ───────────────────────────── photos ─────────────────────────────

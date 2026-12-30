@@ -69,6 +69,23 @@ export type ChartDef = {
   /** Columns that are added up per point; `count` = number of rows */
   series: string[];
 };
+/**
+ * §4.2d: a METERS column is the distance as the viewer may see it. With "over" the value sent is the limit, so a sum, an
+ * average or a KPI over it would give back what is left out (or mix limited and exact values): it is never added up,
+ * neither as a total nor as a series of the chart, and it is no KPI. What breaks this, as column keys; a definition with
+ * any is left out (`ReportDatasets.complete`), and the report builder refuses to save one.
+ */
+export function metersMisuse(def: Pick<ReportDef, 'columns' | 'chart' | 'detail'>): string[] {
+  const all = [...def.columns, ...(def.detail?.columns ?? [])];
+  const meters = new Set(all.filter((c) => c.type === 'METERS').map((c) => c.key));
+  return [
+    ...new Set([
+      ...all.filter((c) => c.type === 'METERS' && (c.total !== undefined || c.kpi !== undefined)).map((c) => c.key),
+      ...(def.chart?.series ?? []).filter((k) => meters.has(k)),
+    ]),
+  ];
+}
+
 /** The rows behind a row (`groupKey`): the same report with another dataset and other columns. */
 export type DetailDef = Pick<ReportDef, 'dataset' | 'columns' | 'defaultColumns' | 'defaultSort'>;
 /** A row of `report_definitions`. */

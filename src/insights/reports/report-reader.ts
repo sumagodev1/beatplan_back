@@ -530,7 +530,8 @@ export class ReportReader {
 
   /** The columns with a total that are added up from the rows. */
   private summed(run: ReportRun, ds: ReportDataset): ColumnDef[] {
-    return run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
+    // never a METERS column (§4.2d, `metersMisuse`): a definition with one is not loaded; this holds all the same
+    return run.columns.filter((c) => c.total && !c.kpi && c.type !== 'METERS' && ds.columns.includes(c.key));
   }
 
   private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql, more: Prisma.Sql[] = []): Prisma.Sql {
@@ -755,6 +756,8 @@ export class ReportReader {
         : Prisma.sql`COALESCE(${col(chart.by)}::text, CASE WHEN r."__row" THEN ${none}::text END)`;
     const sums = chart.series.map((k) => {
       if (k === 'count') return Prisma.sql`(count(*) FILTER (WHERE r."__row"))::text`;
+      // §4.2d: never added up (`metersMisuse`)
+      if (run.def.columns.find((c) => c.key === k)?.type === 'METERS') return Prisma.sql`NULL::text`;
       const x = Prisma.sql`sum(${col(k)})::text`;
       // with one value missing the sum is unknown, never smaller (§2.6)
       return ds.reasons?.includes(k)
