@@ -60,7 +60,11 @@ export class FilterOptionsService {
       const tree = TREE_OF[q.kind];
       const able: Visible[] = [];
       for (const v of visible)
-        if ((!tree || this.opensTree(v, tree)) && (await this.access.takesFilters(tx, auth, v, today))) able.push(v);
+        if (
+          (!tree || this.opensTree(v, tree)) &&
+          (surface.subject || (await this.access.takesFilters(tx, auth, v, today)))
+        )
+          able.push(v);
       if (!able.length) return none;
       const rows = await this.rows(tx, q, able, today);
       // the ids of a choice are answered completely: at most 50, never a page

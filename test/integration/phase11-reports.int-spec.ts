@@ -744,14 +744,16 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
       /**
        * Nested loops whose inner side is no lookup in an index: they read all of it once per row of the outer side. The
-       * elements of a list that the outer row itself holds (a function in FROM) are no such result.
+       * elements of a list that the outer row itself holds (a function in FROM) and a list written in the statement
+       * (VALUES) are no such result. Side plans come first in the list, so the inner side is found by its name.
        */
+      const inner = (p: Plan) => p.Plans!.find((s) => s['Parent Relationship'] === 'Inner')!;
       const loops = (p: Plan) =>
         nodes(p).filter(
           (x) =>
             x['Node Type'] === 'Nested Loop' &&
-            x.Plans![1]!['Node Type'] !== 'Function Scan' &&
-            !nodes(x.Plans![1]!).some((y) => y['Index Cond']),
+            !['Function Scan', 'Values Scan'].includes(inner(x)['Node Type']) &&
+            !nodes(inner(x)).some((y) => y['Index Cond']),
         );
       const tables = [
         'visits',

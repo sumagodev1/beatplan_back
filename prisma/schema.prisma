@@ -1393,6 +1393,8 @@ model Visit {
   @@unique([tenantId, id])
   @@index([tenantId, userId, updatedAt, id])
   @@index([tenantId, userId, plannedDate])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, plannedDate])
   @@map("visits")
 }
 
@@ -3262,6 +3264,8 @@ model PlanItem {
   @@index([tenantId, originItemId])
   @@index([tenantId, sourceItemId])
   @@index([tenantId, originIssueId])
+  /// B9: a day of the whole organization (map, calendar)
+  @@index([tenantId, date])
   @@map("plan_items")
 }
 
@@ -3925,6 +3929,27 @@ model PushToken {
   @@map("push_tokens")
 }
 
+/// Phase 11 B3e (§2.6): how far an organization's days are closed; written by the job, `refresh_*` also by triggers
+model AttendanceCloseState {
+  tenantId         String    @id @map("tenant_id") @db.Uuid
+  /// every day up to here is closed; null = 4 days before the first run
+  closedThrough    DateTime? @map("closed_through") @db.Date
+  /// rows written so far for the day after closed_through (the number in its audit row)
+  dayRows          Int       @default(0) @map("day_rows")
+  lastRunAt        DateTime? @map("last_run_at") @db.Timestamptz(3)
+  /// days that wait for the phones after a stop of the server, until wait_until
+  waitFrom         DateTime? @map("wait_from") @db.Date
+  waitTo           DateTime? @map("wait_to") @db.Date
+  waitUntil        DateTime? @map("wait_until") @db.Timestamptz(3)
+  moduleOffThrough DateTime? @map("module_off_through") @db.Date
+  /// first day whose calendar changed after it may have been closed
+  refreshFrom      DateTime? @map("refresh_from") @db.Date
+  refreshRev       Int       @default(0) @map("refresh_rev")
+  updatedAt        DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("attendance_close_state")
+}
+
 /// Phase 9 (§3.1): append-only attendance event log (server time = authority, client time = evidence)
 model AttendanceEvent {
   id          String    @id @default(uuid()) @db.Uuid
@@ -4402,6 +4427,8 @@ model Task {
   @@index([tenantId, assignedByUserId, createdAt])
   @@index([tenantId, batchId])
   @@index([tenantId, customerId])
+  /// B9: tasks of a due day, done ones too (tasks_tenant_id_due_at_idx is partial, raw SQL)
+  @@index([tenantId, dueAt], map: "tasks_tenant_id_due_at_any_idx")
   @@map("tasks")
 }
 

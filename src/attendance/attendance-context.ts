@@ -8,6 +8,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { leaveHalves } from '../leave/leave-rules.js';
 import { computeStatus, isStatusKind, shiftWindow, type StatusKind } from './attendance-rules.js';
+import { defaultCalendarSql } from '../org-setup/default-calendar-sql.js';
 
 type Labels = Record<string, string>;
 const obj = (v: unknown): Record<string, unknown> =>
@@ -24,6 +25,26 @@ export const ATTENDANCE_MODULE = 'attendance';
 export const attendanceEmployeeSql = (userId: Prisma.Sql) => Prisma.sql`EXISTS (
   SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
    WHERE ur.user_id = ${userId} AND r.deleted_at IS NULL AND ${PERM.attendanceMark} = ANY(r.permission_keys))`;
+
+/**
+ * SQL condition "user row `u` was ACTIVE on `day` and had begun by then" (PHASE11_CONTRACT §2.4) — one rule for the
+ * register (day close) and the KPI facts. Status on the day: the latest history row on or before it, an exit counts
+ * from the day after (it is dated on the last working day); before the first row its from_status; without rows the
+ * status of now. First day: the later of joining date and creation day, in the organization's time zone.
+ */
+export const activeOnSql = (u: Prisma.Sql, day: Prisma.Sql, tz: string): Prisma.Sql => Prisma.sql`(
+  COALESCE((SELECT pr.joining_date FROM employee_profiles pr WHERE pr.user_id = ${u}.id), ${day}) <= ${day}
+  AND (${u}.created_at AT TIME ZONE ${tz})::date <= ${day}
+  AND COALESCE(
+        (SELECT h.to_status FROM employee_status_history h
+          WHERE h.user_id = ${u}.id
+            AND (h.effective_on < ${day} OR (h.effective_on = ${day} AND h.to_status <> 'EXITED'))
+          ORDER BY h.effective_on DESC, h.created_at DESC LIMIT 1),
+        (SELECT h.from_status FROM employee_status_history h
+          WHERE h.user_id = ${u}.id
+            AND (h.effective_on > ${day} OR (h.effective_on = ${day} AND h.to_status = 'EXITED'))
+          ORDER BY h.effective_on, h.created_at LIMIT 1),
+        ${u}.status::text) = 'ACTIVE')`;
 
 /** Effective attendance / GPS policy of one employee (policy data; Organization → Role → Employee). */
 export type AttPolicy = {
@@ -175,13 +196,10 @@ export class AttendanceContext {
     const out = new Map<string, DayClass>();
     if (!userIds.length) return out;
     const d = dayToDate(day);
-    const [def] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT c.id::text FROM default_calendar_periods p JOIN calendars c ON c.id = p.calendar_id
-       WHERE p.effective_from <= ${d}::date AND c.deleted_at IS NULL ORDER BY p.effective_from DESC LIMIT 1`;
-    const fallback =
-      def?.id ??
-      (await tx.calendar.findFirst({ where: { isDefault: true, deletedAt: null }, select: { id: true } }))?.id ??
-      null;
+    const [def] = await tx.$queryRaw<
+      { id: string | null }[]
+    >`SELECT ${defaultCalendarSql(Prisma.sql`${d}::date`)}::text AS id`;
+    const fallback = def?.id ?? null;
     const people = await tx.$queryRaw<{ user_id: string; calendar_id: string | null; node_id: string | null }[]>`
       SELECT u.id::text AS user_id,
              (SELECT ec.calendar_id::text FROM employee_calendars ec JOIN calendars c ON c.id = ec.calendar_id AND c.deleted_at IS NULL

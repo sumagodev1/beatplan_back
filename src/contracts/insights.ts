@@ -755,3 +755,257 @@ export const ExportOptions = z
     monthlyRows: z.object({ used: z.number().int(), limit: z.number().int().nullable() }),
   })
   .meta({ id: 'ExportOptions' });
+
+// ───────────────────────────── calendar and map (§7, B9) ─────────────────────────────
+
+export const CALENDAR_LAYERS = [
+  'planned_visits',
+  'completed_visits',
+  'pending_visits',
+  'tasks',
+  'leave',
+  'attendance',
+] as const;
+export const CalendarLayer = z.enum(CALENDAR_LAYERS);
+/** A comma list of layers; empty or left out = all of them */
+const LayerList = <T extends readonly [string, ...string[]]>(all: T) =>
+  z
+    .string()
+    .max(500)
+    .optional()
+    .transform((s, ctx) => {
+      const list = [
+        ...new Set(
+          (s ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean),
+        ),
+      ];
+      const bad = list.filter((x) => !(all as readonly string[]).includes(x));
+      if (bad.length) {
+        ctx.addIssue({ code: 'custom', message: 'Unknown layer', params: { code: 'NOT_IN_LIST', values: bad } });
+        return z.NEVER;
+      }
+      const out: T[number][] = list.length ? all.filter((x: T[number]) => list.includes(x)) : [...all];
+      return out;
+    });
+const Flag = z.enum(['1', 'true']).optional();
+
+export const CalendarQuery = z
+  .object({
+    from: IsoDate,
+    to: IsoDate,
+    userId: z.uuid().optional(),
+    nodeId: z.uuid().optional(),
+    /** One's own calendar (also when nothing is named) */
+    mine: Flag,
+    layers: LayerList(CALENDAR_LAYERS),
+  })
+  .strict();
+export const CalendarDayQuery = z
+  .object({
+    date: IsoDate,
+    nodeId: z.uuid(),
+    layer: CalendarLayer,
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
+const LayerOmitted = <T extends z.ZodTypeAny>(layer: T) =>
+  z.array(z.object({ layer, reason: z.enum(['PERMISSION', 'MODULE', 'SCOPE']) }));
+/** A count of the day: a §2.4 measure through the KPI figures, as a decimal without trailing zeros ("3", "0.5") */
+const Count = z.string().regex(/^-?\d+(\.\d+)?$/);
+const NoCount = z.enum(['NO_BASE', 'BUILDING', 'RETENTION']);
+const CalendarLink = z.object({
+  kind: z.enum(['VISIT', 'PLAN_ITEM', 'TASK', 'LEAVE', 'ATTENDANCE']),
+  id: z.string(),
+  date: z.string(),
+});
+export const CalendarItem = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    /** ISO time when the item has one (check-in, completion, due time) */
+    time: z.string().nullable(),
+    /** Code of the state (plan item state, workflow state, attendance status, leave status) */
+    state: z.string(),
+    /** The state in the person's language, when the organization names it */
+    stateLabel: z.string().optional(),
+    link: CalendarLink,
+  })
+  .meta({ id: 'CalendarItem' });
+const CountParts = {
+  count: Count.nullable(),
+  /** Exactly when count is null */
+  reason: NoCount.optional(),
+  /** planned_visits: of these, moved on (carried forward) */
+  movedOn: Count.optional(),
+  /** pending_visits: of these, missed */
+  missed: Count.optional(),
+};
+export const CalendarCell = z
+  .object({
+    layer: CalendarLayer,
+    ...CountParts,
+    /** One person only: at most 50 per day and layer */
+    items: z.array(CalendarItem).optional(),
+    /** Items of this day and layer beyond those 50 */
+    more: z.number().int().optional(),
+  })
+  .meta({ id: 'CalendarCell' });
+export const CalendarDayOff = z.object({
+  kind: z.enum(['WEEKLY_OFF', 'HOLIDAY']),
+  name: z.string().nullable(),
+  half: z.boolean(),
+  optional: z.boolean(),
+});
+export const CalendarAnswer = z
+  .object({
+    subject: z.object({
+      kind: z.enum(['ME', 'USER', 'NODE']),
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+    }),
+    from: z.string(),
+    to: z.string(),
+    today: z.string(),
+    /** 1 = Monday … 7 = Sunday: the organization's first day of the week */
+    weekStart: z.number().int(),
+    /**
+     * Whose holidays and weekly offs `off` shows: the person's own calendar, or for a node the organization's default
+     * calendar with the holidays that are not tied to a territory. `mixed`: somebody in the node has another calendar
+     * or a territory holiday in these days, so `off` is not true for everybody.
+     */
+    calendarBasis: z.enum(['PERSON', 'ORG_DEFAULT']),
+    mixed: z.boolean(),
+    layers: z.array(CalendarLayer),
+    omitted: LayerOmitted(CalendarLayer),
+    asOf: z.string(),
+    /** A node: work of people who are not in the caller's scope today is in the counts (§2.8) */
+    hiddenPeople: z.literal(true).optional(),
+    days: z.array(z.object({ date: z.string(), off: z.array(CalendarDayOff), cells: z.array(CalendarCell) })),
+  })
+  .meta({ id: 'CalendarAnswer' });
+export const CalendarDayPeople = z
+  .object({
+    date: z.string(),
+    layer: CalendarLayer,
+    node: z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
+    rows: z.array(
+      z.object({
+        user: z.object({
+          id: z.string(),
+          code: z.string().nullable(),
+          name: z.string(),
+          inactive: z.literal(true).optional(),
+        }),
+        ...CountParts,
+      }),
+    ),
+    /** Of all rows, not only this page; can be less than the node's cell (§2.8a) */
+    total: z.object(CountParts),
+    pagination: z.object({ page: z.number().int(), pageSize: z.number().int(), total: z.number().int() }),
+    hiddenPeople: z.literal(true).optional(),
+  })
+  .meta({ id: 'CalendarDayPeople' });
+
+export const MAP_LAYERS = [
+  'customers',
+  'visits_planned',
+  'visits_completed',
+  'visits_pending',
+  'territories',
+  'beats',
+  'geofences',
+] as const;
+export const MapLayer = z.enum(MAP_LAYERS);
+export const MapQuery = z
+  .object({
+    layers: LayerList(MAP_LAYERS),
+    /** minLng,minLat,maxLng,maxLat */
+    bbox: z
+      .string()
+      .regex(/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/)
+      .optional(),
+    /** The visit layers; today when left out */
+    date: IsoDate.optional(),
+    nodeId: z.uuid().optional(),
+    userId: z.uuid().optional(),
+  })
+  .strict();
+const MapLink = z.object({
+  kind: z.enum(['CUSTOMER', 'VISIT', 'PLAN_ITEM', 'TERRITORY', 'BEAT', 'GEOFENCE']),
+  id: z.string(),
+});
+export const MapPoint = z
+  .object({
+    id: z.string(),
+    lat: z.number(),
+    lng: z.number(),
+    title: z.string(),
+    state: z.string().optional(),
+    stateLabel: z.string().optional(),
+    /** Completed visits: CHECK_IN where the check-in position may be shown, else CUSTOMER (also without any check-in position) */
+    at: z.enum(['CHECK_IN', 'CUSTOMER']).optional(),
+    link: MapLink,
+  })
+  .meta({ id: 'MapPoint' });
+export const MapShape = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    link: MapLink,
+    kind: z.enum(['POLYGON', 'CIRCLE']),
+    /** GeoJSON Polygon or MultiPolygon, [lng, lat] */
+    geometry: z.unknown().optional(),
+    center: z.object({ lat: z.number(), lng: z.number() }).optional(),
+    radiusM: z.number().optional(),
+  })
+  .meta({ id: 'MapShape' });
+export const MapAnswer = z
+  .object({
+    date: z.string(),
+    bbox: z.object({ minLat: z.number(), minLng: z.number(), maxLat: z.number(), maxLng: z.number() }).nullable(),
+    omitted: LayerOmitted(MapLayer),
+    layers: z.array(
+      z.object({
+        layer: MapLayer,
+        /** Objects of the layer in scope and in the box */
+        total: z.number().int(),
+        /** At most 2 000; above that `clusters` instead */
+        points: z.array(MapPoint).optional(),
+        clusters: z.array(z.object({ lat: z.number(), lng: z.number(), count: z.number().int() })).optional(),
+        shapes: z.array(MapShape).optional(),
+        /** Beats: their customers in the beat's order */
+        paths: z
+          .array(
+            z.object({
+              id: z.string(),
+              title: z.string(),
+              link: MapLink,
+              stops: z.array(z.object({ id: z.string(), lat: z.number(), lng: z.number(), title: z.string() })),
+            }),
+          )
+          .optional(),
+        /**
+         * Territories, geofences, beats: more than 2 000 in the box, only the first 2 000 (by name) are sent and `total`
+         * is the true number — "zoom in to see everything"
+         */
+        truncated: z.literal(true).optional(),
+        /**
+         * Beats: the caller may not see customers (key or module), so no beat has stops; they are listed without a
+         * position for that reason, not because their customers have none
+         */
+        stopsHidden: z.literal(true).optional(),
+        /** For the list beside the map: objects of the layer without a position (at most 200 named) */
+        withoutPosition: z.object({
+          count: z.number().int(),
+          items: z.array(z.object({ id: z.string(), title: z.string(), state: z.string().optional(), link: MapLink })),
+        }),
+      }),
+    ),
+  })
+  .meta({ id: 'MapAnswer' });
