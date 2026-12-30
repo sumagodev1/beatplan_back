@@ -15,6 +15,7 @@ import { ScopeService, type Visible } from '../../rbac/scope.service.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import { FiguresService } from '../kpi/figures.service.js';
+import { inSubtree } from '../kpi/figure-reader.js';
 import { MAP_LAYER_ACCESS, type MapLayerKey } from './map-layers.js';
 
 type Query = z.output<typeof MapQuery>;
@@ -68,37 +69,37 @@ export class MapService {
       const t = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { timezone: true } });
       const today = todayIn(t.timezone);
       const date = q.date ?? today;
+      const omitted: { layer: MapLayerKey; reason: Reason }[] = [];
+      // review S1: module and key first, the id only then — a caller without any layer's key learns nothing about it
+      const held: MapLayerKey[] = [];
+      for (const layer of q.layers) {
+        const { key, module } = MAP_LAYER_ACCESS[layer];
+        if (module && !modules.has(module)) omitted.push({ layer, reason: 'MODULE' });
+        else if (!authz.permissions.has(key)) omitted.push({ layer, reason: 'PERMISSION' });
+        else held.push(layer);
+      }
       let of: Of = { kind: 'ALL' };
-      if (q.nodeId) {
+      if (held.length && q.nodeId) {
         const n = await this.access.node(tx, q.nodeId);
         if (!n) throw new AppError('NOT_FOUND', 'Not found');
         of = { kind: 'NODE', id: q.nodeId, treeKey: n.treeKey };
-      } else if (q.userId) {
+      } else if (held.length && q.userId) {
         const u = await tx.user.findUnique({ where: { id: q.userId }, select: { id: true } });
         if (!u) throw new AppError('NOT_FOUND', 'Not found');
         of = { kind: 'USER', id: q.userId };
       }
-      const omitted: { layer: MapLayerKey; reason: Reason }[] = [];
       const layers: LayerOut[] = [];
       const shownCheckIns = new Set<string>();
-      for (const layer of q.layers) {
-        const { key, module } = MAP_LAYER_ACCESS[layer];
-        if (module && !modules.has(module)) {
-          omitted.push({ layer, reason: 'MODULE' });
-          continue;
-        }
-        if (!authz.permissions.has(key)) {
-          omitted.push({ layer, reason: 'PERMISSION' });
-          continue;
-        }
-        const v = this.scope.visible(auth, key);
-        if (!(await this.opens(tx, v, of))) {
+      for (const layer of held) {
+        const v = this.scope.visible(auth, MAP_LAYER_ACCESS[layer].key);
+        if (!(await this.opens(tx, v, of, today))) {
           omitted.push({ layer, reason: 'SCOPE' });
           continue;
         }
-        const ctx = { tx, auth, authz, v, of, box, date, today, shownCheckIns };
+        const ctx = { tx, auth, authz, modules, v, of, box, date, today, shownCheckIns };
         layers.push(await this.layer(layer, ctx));
       }
+      omitted.sort((a, b) => q.layers.indexOf(a.layer) - q.layers.indexOf(b.layer));
       if (q.layers.length && !layers.length && omitted.some((o) => o.reason === 'SCOPE'))
         throw new AppError('NOT_FOUND', 'Not found');
       // §2.8b: every look at other people's positions is logged, one row per answer
@@ -125,11 +126,18 @@ export class MapService {
     return { minLat, minLng, maxLat, maxLng };
   }
 
-  /** Is the node or person of the map open with this layer's key? */
-  private async opens(tx: Tx, v: Visible, of: Of): Promise<boolean> {
-    if (of.kind === 'NODE') return this.scope.isNodeVisible(tx, v, of.treeKey, of.id);
-    if (of.kind === 'USER') return this.scope.isVisible(tx, v, of.id);
-    return true;
+  /**
+   * Is the node or person of the map open with this layer's key? The rules of the figures and of the filter options
+   * (§8.2b "exactly when", review S2): a node only of the tree of a subtree scope, a person by figureUserSql.
+   */
+  private async opens(tx: Tx, v: Visible, of: Of, today: IsoDay): Promise<boolean> {
+    if (of.kind === 'ALL') return true;
+    const ok =
+      of.kind === 'NODE'
+        ? this.scope.figureNodeSql(v, of.treeKey, Prisma.sql`${of.id}::uuid`, today)
+        : this.scope.figureUserSql(v, Prisma.sql`${of.id}::uuid`, today);
+    const [r] = await tx.$queryRaw<{ ok: boolean }[]>`SELECT ${ok} AS ok`;
+    return r?.ok === true;
   }
 
   // ───────────────────────────── narrowing to a node or person ─────────────────────────────
@@ -138,11 +146,11 @@ export class MapService {
   private personSql(of: Of, user: Prisma.Sql, day: IsoDay): Prisma.Sql {
     if (of.kind === 'ALL') return Prisma.sql`TRUE`;
     if (of.kind === 'USER') return Prisma.sql`${user} = ${of.id}::uuid`;
+    // review B9 #1 (§2.8): the structure of the map's day, as the calendar and every figure
     return Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments pa
-        JOIN hierarchy_closure ph ON ph.descendant_id = pa.node_id AND ph.ancestor_id = ${of.id}::uuid
-         AND ph.tree_key = ${of.treeKey}
        WHERE pa.user_id = ${user} AND pa.tree_key = ${of.treeKey} AND pa.is_primary AND pa.effective_from <= ${day}::date
-         AND (pa.effective_to IS NULL OR pa.effective_to >= ${day}::date))`;
+         AND (pa.effective_to IS NULL OR pa.effective_to >= ${day}::date)
+         AND ${inSubtree(of.treeKey, of.id, Prisma.sql`pa.node_id`, Prisma.sql`${day}::date`)})`;
   }
 
   /**
@@ -152,8 +160,7 @@ export class MapService {
   private territorySql(of: Of, node: Prisma.Sql, day: IsoDay): Prisma.Sql {
     if (of.kind === 'ALL') return Prisma.sql`TRUE`;
     if (of.kind === 'NODE' && of.treeKey === TERRITORY_TREE)
-      return Prisma.sql`${node} IN (SELECT descendant_id FROM hierarchy_closure
-        WHERE ancestor_id = ${of.id}::uuid AND tree_key = ${TERRITORY_TREE})`;
+      return inSubtree(TERRITORY_TREE, of.id, node, Prisma.sql`${day}::date`);
     return Prisma.sql`${node} IN (SELECT ta.node_id FROM node_user_assignments ta
         WHERE ta.tree_key = ${TERRITORY_TREE} AND ta.is_primary AND ta.effective_from <= ${day}::date
           AND (ta.effective_to IS NULL OR ta.effective_to >= ${day}::date)
@@ -281,23 +288,24 @@ export class MapService {
         })),
       },
     };
-    // check-in positions used by this answer, in points or in clusters
-    const checkIns = await tx.$queryRaw<{ user_id: string }[]>`
-      SELECT DISTINCT r.user_id FROM (${rows}) r WHERE ${inBox} AND r.at = 'CHECK_IN' AND r.user_id IS NOT NULL`;
-    for (const r of checkIns) x.shownCheckIns.add(r.user_id);
     if (out.total > MAP_MAX_POINTS) {
       const ext = box ?? (await this.extent(tx, rows));
       const stepLat = Math.max((ext.maxLat - ext.minLat) / GRID, 1e-9);
       const stepLng = Math.max((ext.maxLng - ext.minLng) / GRID, 1e-9);
-      out.clusters = await tx.$queryRaw<{ lat: number; lng: number; count: number }[]>`
-        SELECT avg(r.lat)::float8 AS lat, avg(r.lng)::float8 AS lng, count(*)::int AS count
+      const cells = await tx.$queryRaw<{ lat: number; lng: number; count: number; people: string[] | null }[]>`
+        SELECT avg(r.lat)::float8 AS lat, avg(r.lng)::float8 AS lng, count(*)::int AS count,
+               array_agg(DISTINCT r.user_id) FILTER (WHERE r.at = 'CHECK_IN' AND r.user_id IS NOT NULL) AS people
           FROM (${rows}) r WHERE ${inBox}
          GROUP BY floor((r.lat - ${ext.minLat}) / ${stepLat}), floor((r.lng - ${ext.minLng}) / ${stepLng})
          ORDER BY count DESC`;
+      // review L2: the people of the access log are those whose check-ins went into what is sent
+      for (const c of cells) for (const u of c.people ?? []) x.shownCheckIns.add(u);
+      out.clusters = cells.map(({ lat, lng, count }) => ({ lat, lng, count }));
       return out;
     }
     const list = await tx.$queryRaw<PointRow[]>`
       SELECT * FROM (${rows}) r WHERE ${inBox} ORDER BY r.title, r.id LIMIT ${MAP_MAX_POINTS}`;
+    for (const r of list) if (r.at === 'CHECK_IN' && r.user_id) x.shownCheckIns.add(r.user_id);
     out.points = list.map((r) => ({
       id: r.id,
       lat: r.lat!,
@@ -319,15 +327,16 @@ export class MapService {
   }
 
   private async territories(x: LayerCtx): Promise<LayerOut> {
-    const rows = await x.tx.$queryRaw<{ id: string; title: string; geometry: unknown }[]>`
-      SELECT n.id::text, n.name AS title, b.geometry
+    const rows = await x.tx.$queryRaw<{ id: string; title: string; geometry: unknown; all: number }[]>`
+      SELECT n.id::text, n.name AS title, b.geometry, count(*) OVER ()::int AS all
         FROM territory_boundaries b JOIN hierarchy_nodes n ON n.id = b.node_id AND n.deleted_at IS NULL
        WHERE b.deleted_at IS NULL AND ${this.overlapSql('b', x.box)}
          AND ${this.scope.nodeSql(x.v, TERRITORY_TREE, Prisma.sql`b.node_id`)}
          AND ${this.territorySql(x.of, Prisma.sql`b.node_id`, x.date)}
-       ORDER BY n.name, n.id LIMIT ${MAP_MAX_POINTS + 1}`;
+       ORDER BY n.name, n.id LIMIT ${MAP_MAX_POINTS}`;
     return this.shapes(
       'territories',
+      rows[0]?.all ?? 0,
       rows.map((r) => ({
         id: r.id,
         title: r.title,
@@ -348,9 +357,11 @@ export class MapService {
         lng: number | null;
         radius: number | null;
         geometry: unknown;
+        all: number;
       }[]
     >`
-      SELECT g.id::text, g.name AS title, g.shape, g.center_lat AS lat, g.center_lng AS lng, g.radius_m AS radius, g.geometry
+      SELECT g.id::text, g.name AS title, g.shape, g.center_lat AS lat, g.center_lng AS lng, g.radius_m AS radius, g.geometry,
+             count(*) OVER ()::int AS all
         FROM geofences g
        WHERE g.deleted_at IS NULL AND g.active AND ${this.overlapSql('g', x.box)}
          AND (g.territory_node_id IS NULL OR ${this.scope.nodeSql(x.v, TERRITORY_TREE, Prisma.sql`g.territory_node_id`)})
@@ -361,9 +372,10 @@ export class MapService {
                  OR EXISTS (SELECT 1 FROM customers gc WHERE gc.id = g.customer_id AND gc.deleted_at IS NULL
                              AND ${this.customerOfSql(x.of, 'gc', x.date)}))`
          }
-       ORDER BY g.name, g.id LIMIT ${MAP_MAX_POINTS + 1}`;
+       ORDER BY g.name, g.id LIMIT ${MAP_MAX_POINTS}`;
     return this.shapes(
       'geofences',
+      rows[0]?.all ?? 0,
       rows.map((r) =>
         r.shape === 'CIRCLE' && r.lat !== null && r.lng !== null
           ? {
@@ -385,12 +397,13 @@ export class MapService {
     );
   }
 
-  private shapes(layer: MapLayerKey, list: NonNullable<LayerOut['shapes']>): LayerOut {
-    const total = list.length;
+  /** At most 2 000 shapes; `total` is the true number, `truncated` says that some were left out (zoom in). */
+  private shapes(layer: MapLayerKey, total: number, list: NonNullable<LayerOut['shapes']>): LayerOut {
     return {
       layer,
-      total: Math.min(total, MAP_MAX_POINTS),
-      shapes: list.slice(0, MAP_MAX_POINTS),
+      total,
+      shapes: list,
+      ...(total > list.length ? { truncated: true as const } : {}),
       withoutPosition: { count: 0, items: [] },
     };
   }
@@ -404,6 +417,7 @@ export class MapService {
               AND ba.effective_from <= ${x.date}::date AND (ba.effective_to IS NULL OR ba.effective_to >= ${x.date}::date)
               AND (${this.personSql(x.of, Prisma.sql`ba.user_id`, x.date)}
                    OR EXISTS (SELECT 1 FROM team_memberships tm WHERE tm.team_id = ba.team_id
+                               AND tm.effective_from <= ${x.date}::date
                                AND (tm.effective_to IS NULL OR tm.effective_to >= ${x.date}::date)
                                AND ${this.personSql(x.of, Prisma.sql`tm.user_id`, x.date)})))
             ${
@@ -412,6 +426,8 @@ export class MapService {
                 : Prisma.empty
             })`;
     const visible = this.beats.beatSql({ actorId: x.auth.userId, today: x.today, visible: x.v }, 'b');
+    // review L1: without the customers' key or module the stops are not shown, and the answer says why
+    const stopsOpen = x.authz.permissions.has(PERM.customerView) && x.modules.has(MAP_LAYER_ACCESS.customers.module!);
     const customers = this.scope.visible(x.auth, PERM.customerView);
     const rows = await x.tx.$queryRaw<
       { id: string; title: string; stop: string | null; lat: number | null; lng: number | null; name: string | null }[]
@@ -419,7 +435,8 @@ export class MapService {
       SELECT b.id::text, b.name AS title, c.id::text AS stop, c.lat, c.lng, c.name
         FROM beats b
         LEFT JOIN beat_customers bc ON bc.beat_id = b.id
-        LEFT JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${this.scope.customerSql(customers, 'c')}
+        LEFT JOIN customers c ON c.id = bc.customer_id AND c.deleted_at IS NULL AND ${stopsOpen ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
+             AND ${this.scope.customerSql(customers, 'c')}
        WHERE b.deleted_at IS NULL AND b.active AND ${visible} AND ${people}
        ORDER BY b.name, b.id, bc.sequence`;
     const byBeat = new Map<
@@ -441,6 +458,8 @@ export class MapService {
       layer: 'beats',
       total: drawn.length,
       paths: drawn.slice(0, MAP_MAX_POINTS).map((p) => ({ ...p, link: { kind: 'BEAT' as const, id: p.id } })),
+      ...(drawn.length > MAP_MAX_POINTS ? { truncated: true as const } : {}),
+      ...(stopsOpen ? {} : { stopsHidden: true as const }),
       withoutPosition: {
         count: without.length,
         items: without
@@ -455,6 +474,7 @@ type LayerCtx = {
   tx: Tx;
   auth: AuthContext;
   authz: EffectiveAuthz;
+  modules: ReadonlySet<string>;
   v: Visible;
   of: Of;
   box: Box | null;

@@ -770,6 +770,16 @@ export const MapAnswer = z
             }),
           )
           .optional(),
+        /**
+         * Territories, geofences, beats: more than 2 000 in the box, only the first 2 000 (by name) are sent and `total`
+         * is the true number — "zoom in to see everything"
+         */
+        truncated: z.literal(true).optional(),
+        /**
+         * Beats: the caller may not see customers (key or module), so no beat has stops; they are listed without a
+         * position for that reason, not because their customers have none
+         */
+        stopsHidden: z.literal(true).optional(),
         /** For the list beside the map: objects of the layer without a position (at most 200 named) */
         withoutPosition: z.object({
           count: z.number().int(),
