@@ -7,7 +7,10 @@ import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
-import { TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
+import { nearSql, TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { gapsSql } from '../../src/tracking/gaps.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
 import { reportFile } from '../support/report-file.js';
@@ -198,6 +201,39 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       service.sliceSize = was;
     }
     expect(await gaps()).toEqual(before);
+  });
+
+  /** What the statement asks of the indexes of a table, read as the application reads, under row level security */
+  const indexConditions = async (sql: Prisma.Sql, table: string): Promise<string[]> => {
+    type Plan = { [k: string]: unknown; Plans?: Plan[] };
+    const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
+    return h.app.get(PrismaService).withTenant(org.tenantId, async (tx) => {
+      // a full scan of the few rows here would say nothing
+      await tx.$executeRaw`SET LOCAL enable_seqscan = off`;
+      await tx.$executeRaw`SET LOCAL enable_bitmapscan = off`;
+      const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
+      const reads = nodes(x!['QUERY PLAN'][0]!.Plan).filter((n) => String(n['Relation Name']).startsWith(table));
+      expect(reads.length).toBeGreaterThan(0);
+      return reads.map((n) => String(n['Index Cond']));
+    });
+  };
+
+  it('of a person only the positions of the asked day are read, not those of the whole month', async () => {
+    const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, 60 AS sec FROM kpi_daily_facts t
+      WHERE t.edition = 'LIVE' AND t.date = ${RPT.before}::date`;
+    const c = { timezone: 'Asia/Kolkata', now: new Date(FIX.now) };
+    for (const x of await indexConditions(gapsSql(c, pairs), 'location_samples')) {
+      expect(x).toMatch(/recorded_at >= /);
+      expect(x).toMatch(/recorded_at <= /);
+    }
+  });
+
+  it('RPT-06 looks for customers around a position, not through all of them', async () => {
+    const at = [{ lat: 19.99, lng: 73.78 }];
+    for (const x of await indexConditions(nearSql(at, 150, Prisma.sql`TRUE`), 'customers')) {
+      expect(x).toMatch(/lat >= /);
+      expect(x).toMatch(/lat <= /);
+    }
   });
 
   it('today is calculated when it is asked for, up to now', async () => {
