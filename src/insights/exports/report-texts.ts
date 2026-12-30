@@ -61,6 +61,17 @@ export const FILE_TEXTS = {
     'आपकी टीम छोड़ चुके लोगों का काम टीम के आँकड़े में है, पर इस सूची में नहीं',
     'तुमची टीम सोडलेल्यांचे काम टीमच्या आकड्यात आहे, पण या यादीत नाही',
   ),
+  // §13.B6a "Who opens the rows": the screen's insights.reports.hiddenWhy.* (English word for word; LEFT first)
+  hiddenLeft: t(
+    'Work of people who left is in the figures but not in this list.',
+    'छोड़कर जा चुके लोगों का काम आँकड़ों में है, पर इस सूची में नहीं।',
+    'सोडून गेलेल्या लोकांचे काम आकड्यांत आहे, पण या यादीत नाही.',
+  ),
+  hiddenNotVisible: t(
+    'Work of people you can’t see here is in the figures but not in this list.',
+    'जिन लोगों को आप यहाँ नहीं देख सकते, उनका काम आँकड़ों में है, पर इस सूची में नहीं।',
+    'तुम्ही इथे पाहू शकत नसलेल्या लोकांचे काम आकड्यांत आहे, पण या यादीत नाही.',
+  ),
   structureChangedAfterClosure: t(
     'The team structure was corrected after this week was closed. The totals here can differ from the closed figures.',
     'यह सप्ताह बंद होने के बाद टीम की संरचना सुधारी गई। यहाँ के कुल आँकड़े बंद किए गए आँकड़ों से अलग हो सकते हैं।',

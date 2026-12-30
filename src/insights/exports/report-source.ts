@@ -195,6 +195,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       people?: string[];
       incomplete?: 'BUILDING' | 'RETENTION' | null;
       structureChanged?: boolean;
+      hiddenWhy?: readonly ('LEFT' | 'NOT_VISIBLE')[];
     };
     const reasons = (t as { reasons?: Record<string, string> }).reasons ?? {};
     const totals: ExportLine[] = run.columns
@@ -212,7 +213,10 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       totals,
       info: [
         ...(extra.incomplete ? [note(extra.incomplete === 'BUILDING' ? 'building' : 'retention')] : []),
-        ...(t.hidden ? [note('hiddenPeople')] : []),
+        // who opens the rows (§13.B6a): one sentence per reason, people who left first
+        ...(['LEFT', 'NOT_VISIBLE'] as const)
+          .filter((w) => (extra.hiddenWhy ?? (t.hidden ? ['NOT_VISIBLE'] : [])).includes(w))
+          .map((w) => note(w === 'LEFT' ? 'hiddenLeft' : 'hiddenNotVisible')),
         ...(extra.structureChanged ? [note('structureChangedAfterClosure')] : []),
       ],
       located: t.behind.filter((u) => u !== me),
