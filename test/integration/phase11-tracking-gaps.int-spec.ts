@@ -208,6 +208,37 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(FIX.today, ['OFFLINE'])).toEqual([]);
   });
 
+  it('an alert that ends before it begins, or begins after now, is no time without location and breaks nothing', async () => {
+    const day = '2026-12-10';
+    await attend('P3', day, ist(day, '09:00'), ist(day, '12:00'));
+    const alert = (startedAt: Date, endedAt: Date | null) =>
+      h.owner.trackingAlert.create({
+        data: { tenantId: org.tenantId, userId: org.p.P3!, kind: 'GPS_OFF', startedAt, endedAt },
+      });
+    const made = [await alert(ist(day, '10:40'), ist(day, '10:20')), await alert(ist(day, '10:50'), ist(day, '10:50'))];
+    const period = { from: day, to: day };
+    const columns = ['day', 'person', 'gaps', 'gps_off'];
+    const off = async (d = period) => {
+      const r = await run({ period: d, userId: org.p.P3 }, columns);
+      return r.rows.map((x) => x.cells.gps_off);
+    };
+    await night(['marks']);
+    expect(await off()).toEqual(['0']);
+    // a proper one beside them still counts
+    made.push(await alert(ist(day, '11:00'), ist(day, '11:30')));
+    expect(await off()).toEqual(['30']);
+    // the clock of a phone runs ahead: checked out and without location later than now
+    const { id } = await h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: org.tenantId, userId: org.p.P3!, date: D(FIX.today) },
+    });
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: ist(FIX.today, '20:00') } });
+    made.push(await alert(ist(FIX.today, '19:00'), null));
+    expect(await off({ from: FIX.today, to: FIX.today })).toEqual(['0']);
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: null } });
+    await h.owner.trackingAlert.deleteMany({ where: { id: { in: made.map((x) => x.id) } } });
+    await night(['marks']);
+  });
+
   it('a closed week shows the gaps of the living row: the closed one has none', async () => {
     const { p, tenantId } = org;
     const week = { from: RPT.from, to: RPT.to };
