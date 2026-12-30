@@ -195,8 +195,10 @@ describeDb('Phase 11 — the reason of a hand-over, and who may still receive wo
     ]);
     const kept = await o.carryForwardRecord.findMany({ where: { tenantId: f.tenantId, remark: SECRET } });
     expect(kept.map((x) => x.id)).toEqual([ordinary]);
-    const actions = await o.exceptionAction.findMany({ where: { exceptionId: ex.id }, orderBy: { createdAt: 'asc' } });
-    expect(actions.map((x) => x.remark)).toEqual([null, 'typed by a person']);
+    // both may have been written in the same millisecond, so their order says nothing
+    const actions = await o.exceptionAction.findMany({ where: { exceptionId: ex.id } });
+    expect(actions).toHaveLength(2);
+    expect(new Set(actions.map((x) => x.remark))).toEqual(new Set([null, 'typed by a person']));
     expect(await o.employeeTransferHistory.count({ where: left })).toBe(1);
   });
 
