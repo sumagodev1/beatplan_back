@@ -79,18 +79,20 @@ export class ExportAccessService {
   }
 
   /**
-   * Finished files of a person whose roles changed: those whose keys, module or scope they have lost are deleted. A scope
+   * Finished files of people whose roles changed: those whose keys, module or scope they have lost are deleted. A scope
    * that only became smaller is found at the download, which compares it with the content of the file.
    */
-  async dropRefused(tx: Tx, tenantId: string, userId: string): Promise<void> {
+  async dropRefused(tx: Tx, tenantId: string, userIds: string[]): Promise<void> {
     // as in dropFilesOf: a file that is just being finished is not missed
     await lockExports(tx, tenantId);
-    const jobs = await tx.exportJob.findMany({
-      where: { createdBy: userId, status: 'READY', source: { not: Prisma.DbNull } },
-    });
+    const ready = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM export_jobs
+       WHERE created_by = ANY(${userIds}::uuid[]) AND status = 'READY' AND source IS NOT NULL`;
+    if (!ready.length) return;
+    const jobs = await tx.exportJob.findMany({ where: { id: { in: ready.map((j) => j.id) } } });
     for (const j of jobs) {
       const s = this.sources.get(j.kind);
-      const c = s && (await this.check(tx, userId, tenantId, s, storedOf(j).definition));
+      const c = s && (await this.check(tx, j.createdBy, tenantId, s, storedOf(j).definition));
       if (!c?.allowed) await dropFile(tx, j, 'ACCESS_LOST');
     }
   }

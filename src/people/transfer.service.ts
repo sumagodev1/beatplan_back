@@ -571,7 +571,7 @@ export class TransferService {
           const reassignments = await this.reassign(ctx, userId, plan, move, warnings);
           // Approvals: a reporting / territory move already re-routed through the hierarchy hook; make sure (idempotent).
           if (!input.reporting && !input.territories)
-            await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'TRANSFERRED' });
+            await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userIds: [userId], change: 'TRANSFERRED' });
           const after = await this.snapshot(tx, userId, from);
           const stepsAfter = await this.pendingSteps(tx, userId);
           const hist = await tx.employeeTransferHistory.create({
@@ -787,7 +787,7 @@ export class TransferService {
             },
           });
           await this.authz.bump(tx, auth.tenantId);
-          await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'DEACTIVATED' });
+          await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userIds: [userId], change: 'DEACTIVATED' });
           const now = new Date();
           const sessions = await tx.session.findMany({ where: { userId, revokedAt: null }, select: { id: true } });
           const ids = sessions.map((s) => s.id);

@@ -39,8 +39,9 @@ export class ExportsModule implements OnModuleInit {
     this.sources.onClosed((tx, job) => this.events.closed(tx, job));
     // a deactivated person loses the files at once, somebody with other roles those the new roles do not allow (§6.6)
     this.people.on(async (tx, e) => {
-      if (e.change === 'DEACTIVATED') await dropFilesOf(tx, e.tenantId, 'ACCESS_LOST', e.userId);
-      if (e.change === 'ROLES_CHANGED') await this.access.dropRefused(tx, e.tenantId, e.userId);
+      if (e.change === 'DEACTIVATED')
+        for (const userId of e.userIds) await dropFilesOf(tx, e.tenantId, 'ACCESS_LOST', userId);
+      if (e.change === 'ROLES_CHANGED') await this.access.dropRefused(tx, e.tenantId, e.userIds);
     });
   }
 }

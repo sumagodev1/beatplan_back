@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 import { parseCsv } from '../../src/common/export/csv-parse.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { AppConfig } from '../../src/config/config.schema.js';
@@ -260,6 +261,50 @@ describeDb('Phase 11 B7b — security review of the customer export', () => {
       await send('post', `/admin/roles/${own.id}/deactivate`, change).expect(200);
       expect(await job(id)).toMatchObject({ status: 'EXPIRED', reason: 'ACCESS_LOST' });
     } finally {
+      await back();
+    }
+  });
+
+  it('role of several people deactivated: one look at the files of all, only the refused ones go', async () => {
+    const { tenantId } = A;
+    await h.owner.userRole.deleteMany({ where: { userId: mgrId } });
+    const own = await newRole('EXPORTER_ALL', roleKeys, 'REPORTING_SUBTREE');
+    const looks = vi.spyOn(h.app.get(ExportAccessService), 'dropRefused');
+    try {
+      const mine = await ask('X-0000');
+      await runner.drain();
+      const { kind, format, locale, source, definition, expiresAt } = await job(mine);
+      const copy = (createdBy: string) =>
+        h.owner.exportJob.create({
+          data: {
+            tenantId,
+            kind,
+            format,
+            locale,
+            status: 'READY',
+            source: source!,
+            definition: definition!,
+            expiresAt,
+            createdBy,
+          },
+        });
+      const lost = await person('E3', '9876511103');
+      const keeps = await person('E4', '9876511104');
+      const without = await person('E5', '9876511105');
+      const roles = [lost, keeps, without].map((userId) => ({ tenantId, userId, roleId: own.id }));
+      await h.owner.userRole.createMany({ data: [...roles, { tenantId, userId: keeps, roleId }] });
+      await bump();
+      const [ofLost, ofKeeps] = [await copy(lost), await copy(keeps)];
+      const target = await h.owner.role.findFirstOrThrow({ where: { tenantId, key: 'FIELD_EMPLOYEE' } });
+      const change = { reason: 'test', version: own.version, reassignToRoleId: target.id };
+      await send('post', `/admin/roles/${own.id}/deactivate`, change).expect(200);
+      for (const id of [mine, ofLost.id])
+        expect(await job(id)).toMatchObject({ status: 'EXPIRED', reason: 'ACCESS_LOST' });
+      expect((await job(ofKeeps.id)).status).toBe('READY');
+      expect(looks).toHaveBeenCalledTimes(1);
+      expect([...looks.mock.calls[0]![2]].sort()).toEqual([mgrId, lost, keeps, without].sort());
+    } finally {
+      looks.mockRestore();
       await back();
     }
   });

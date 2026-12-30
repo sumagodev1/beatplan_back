@@ -292,7 +292,7 @@ export class AdminUsersService {
       let revokedSessions = 0;
       if (statusChanged && input.status === 'INACTIVE') {
         // Phase 6: pending approvals of this person are re-routed in the same transaction.
-        await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId: user.id, change: 'DEACTIVATED' });
+        await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userIds: [user.id], change: 'DEACTIVATED' });
         const now = new Date();
         const sessions = await tx.session.findMany({
           where: { userId: user.id, revokedAt: null },
@@ -414,7 +414,7 @@ export class AdminUsersService {
       });
       const ref = await this.authz.bump(tx, auth.tenantId);
       const revokedSessions = await this.authz.revokeLostChannelSessions(tx, ref, { userIds: [user.id] }, new Date());
-      await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId: user.id, change: 'ROLES_CHANGED' });
+      await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userIds: [user.id], change: 'ROLES_CHANGED' });
       const after = await this.detailOf(tx, ref, updated, auth);
       await this.audit.record(tx, {
         tenantId: auth.tenantId,

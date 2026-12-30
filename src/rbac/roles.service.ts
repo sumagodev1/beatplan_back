@@ -644,8 +644,7 @@ export class RolesService {
         reassignedUsers: holders,
       });
       // after the new version of the permissions, as when a person gets other roles
-      for (const userId of moved)
-        await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'ROLES_CHANGED' });
+      await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userIds: moved, change: 'ROLES_CHANGED' });
       return out;
     });
   }
