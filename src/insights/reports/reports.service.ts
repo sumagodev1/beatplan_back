@@ -249,6 +249,7 @@ export class ReportsService {
         columnOpen: new Map(gates.map((x) => [x.key, this.access.figures.scope.visible(c.auth, x.requires!, 'all')])),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
+        areas: await this.reader.areas(tx, { filters: ids, days: { from: days.from, to: days.to } }, c.today),
         ready: await this.reader.structureReady(tx, { filters: ids }),
       },
       ds,

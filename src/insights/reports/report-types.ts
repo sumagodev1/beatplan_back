@@ -4,7 +4,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
-import type { Filters } from '../kpi/figure-reader.js';
+import type { Areas, Filters } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 export type Labels = { en: string; hi?: string; mr?: string };
@@ -108,6 +108,8 @@ export type ReportRun = {
    * fast and decides nothing: who may see a row is checked by the reader all the same.
    */
   only?: readonly string[] | null;
+  /** The nodes below the asked places (`FigureReader.withAreas`) */
+  areas?: Areas;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */
   ready: boolean;
   /**

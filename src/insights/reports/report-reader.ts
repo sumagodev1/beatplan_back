@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { HIDDEN_WHY } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
+import type { IsoDay } from '../../common/dates.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { isSubtree, type ScopeGrant } from '../../rbac/scope.js';
@@ -259,7 +260,22 @@ export class ReportReader {
   }
 
   private placed(run: ReportRun, limit: Scoped['limit'], f: FactPlace): Prisma.Sql {
-    return this.figures.within({ subject: { kind: 'ORG' }, filters: run.filters, limit }, run.c.today, f);
+    return this.figures.within(
+      { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas },
+      run.c.today,
+      f,
+    );
+  }
+
+  /** The nodes of the places that the run asks for, and of a limit in depth, read once for all its statements. */
+  async areas(
+    tx: Tx,
+    run: Pick<ReportRun, 'filters' | 'days' | 'areas'>,
+    today: IsoDay,
+    limit: Scoped['limit'] = null,
+  ) {
+    const s: Scoped = { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas };
+    return (await this.figures.withAreas(tx, s, run.days.from, run.days.to, today)).areas;
   }
 
   /** Is the structure of the past complete for the filters of this run? */
@@ -564,6 +580,7 @@ export class ReportReader {
       if (v.grants.some((g) => g.scope !== 'ORG' && !isSubtree(g.scope))) continue;
       const limits = v.grants.flatMap((g) => (g.scope === 'ORG' ? [] : [this.limit(run, g)]));
       const each = v.grants.map((g) => (g.scope === 'ORG' ? null : this.limit(run, g)));
+      for (const l of limits) run = { ...run, areas: await this.areas(tx, run, run.c.today, l) };
       const parts = each.map((l) => this.within(run, ds, l));
       const after = ds.after?.(run);
       if (after) {

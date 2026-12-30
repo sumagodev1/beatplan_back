@@ -1,0 +1,258 @@
+import { addDays, type IsoDay } from '../../src/common/dates.js';
+import { randomUUID } from 'node:crypto';
+import { FigureReader, type Scoped } from '../../src/insights/kpi/figure-reader.js';
+import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import {
+  createHarness,
+  DEMO_PASSWORD,
+  describeDb,
+  type Harness,
+  seedTestTenant,
+  webLogin,
+  type WebSession,
+} from '../support/harness.js';
+
+const PEOPLE = 300;
+const DAYS = 30;
+/** Nodes below the area; its people stand on the lowest of them */
+const TEAMS = 10;
+const PLACES = 20;
+const TABLES = [
+  ...['visits', 'attendance_days', 'location_daily_summaries', 'users', 'tasks', 'leave_requests'],
+  ...['hierarchy_nodes', 'hierarchy_closure', 'hierarchy_closure_history', 'node_user_assignments', 'user_roles'],
+];
+const OWN = `(relname = ANY('{${TABLES.join(',')}}'::text[]) OR relname LIKE 'kpi_daily_facts%')`;
+
+/**
+ * One area without statistics, as right after a large import (window 3 of the speed runs: every report of a manager
+ * ended in a timeout, with statistics it took 45 to 290 ms). What counts is not the time but what is read: whether a
+ * fact, or a person, lies in the area must not read the list of the area again for each of them.
+ */
+describeDb('Phase 11 — one area without statistics', () => {
+  let h: Harness;
+  let admin: WebSession;
+  let manager: WebSession;
+  let area = '';
+  let period: { from: IsoDay; to: IsoDay };
+  /** All nodes that carry people, one of them moved to the other area within the period */
+  let places: string[] = [];
+  let tenantId = '';
+  let managerId = '';
+  const sql = (q: string) => h.owner.$executeRawUnsafe(q);
+
+  beforeAll(async () => {
+    h = await createHarness();
+    const T = await seedTestTenant(h, 'P11AR');
+    const id = `'${T.tenantId}'::uuid`;
+    [tenantId, managerId] = [T.tenantId, T.managerId];
+    period = { from: addDays(T.today, -DAYS), to: addDays(T.today, -1) };
+    await h.owner.tenant.update({ where: { id: T.tenantId }, data: { maxHierarchyLevels: 10 } });
+    let above = `n.id = '${T.nodeIds.ORG_REPORTING!.root!}'::uuid`;
+    let order = 100;
+    for (const [key, per] of [
+      ['ARAREA', 2],
+      ['ARTEAM', TEAMS],
+      ['ARPLACE', PLACES],
+    ] as const) {
+      const l = await h.owner.hierarchyLevel.create({
+        data: { tenantId: T.tenantId, treeKey: 'ORG_REPORTING', levelOrder: (order += 10), key, labels: { en: key } },
+      });
+      await sql(`INSERT INTO hierarchy_nodes (id, tenant_id, tree_key, level_id, parent_id, code, name, created_at, updated_at)
+        SELECT gen_random_uuid(), ${id}, 'ORG_REPORTING', '${l.id}'::uuid, n.id, '${key}-' || row_number() OVER (ORDER BY n.code, g),
+               '${key}', now() - interval '500 days', now()
+          FROM hierarchy_nodes n CROSS JOIN generate_series(1, ${per}) g WHERE n.tenant_id = ${id} AND ${above}`);
+      above = `n.level_id = '${l.id}'::uuid`;
+    }
+    await h.app
+      .get(PrismaService)
+      .withTenant(T.tenantId, (tx) => closureRebuildTree(tx, T.tenantId, 'ORG_REPORTING'), { timeoutMs: 60_000 });
+    const tree = `tenant_id = ${id} AND tree_key = 'ORG_REPORTING'`;
+    await sql(`DELETE FROM hierarchy_closure_history WHERE ${tree}`);
+    await sql(`INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
+      SELECT tenant_id, tree_key, ancestor_id, descendant_id, depth, current_date - 500 FROM hierarchy_closure WHERE ${tree}`);
+    await sql(`INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, updated_at)
+      SELECT gen_random_uuid(), ${id}, 'AR-' || g, 'Person ' || g, '7' || lpad(g::text, 9, '0'), now()
+        FROM generate_series(1, ${PEOPLE}) g`);
+    await sql(`WITH b AS (SELECT n.id, row_number() OVER (ORDER BY n.code) AS rn FROM hierarchy_nodes n WHERE ${above}),
+           u AS (SELECT id, row_number() OVER (ORDER BY employee_code) AS rn FROM users WHERE tenant_id = ${id} AND employee_code LIKE 'AR-%')
+      INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+      SELECT gen_random_uuid(), ${id}, 'ORG_REPORTING', b.id, u.id, true, current_date - 500 FROM b JOIN u USING (rn)`);
+    const days = `(SELECT a.user_id, a.node_id, d::date AS date, (d::date + time '09:00') AT TIME ZONE 'Asia/Kolkata' AS start
+        FROM node_user_assignments a JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'AR-%'
+       CROSS JOIN generate_series('${period.from}'::date, '${period.to}'::date, interval '1 day') d WHERE a.tenant_id = ${id}) x`;
+    await sql(`INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, working_day, attended_days, planned_visits,
+        planned_to_date, completed_visits, completed_planned_visits, distance_km, half_days, absent_days, leave_days, late_days,
+        worked_minutes, expected_minutes, tracked_minutes, dyn)
+      SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, 2, 2, 5, 0, 0, 0, 1, 480, 540, 500, '{}'::jsonb FROM ${days}
+      ON CONFLICT DO NOTHING`);
+    await sql(`INSERT INTO attendance_days (id, tenant_id, user_id, date, check_in_at, check_out_at, status_code, status_codes,
+        late_minutes, early_exit_minutes, worked_minutes)
+      SELECT gen_random_uuid(), ${id}, user_id, date, start, start + interval '9 hours', 'LATE', ARRAY['LATE'], 10, 0, 480 FROM ${days}`);
+    await sql(`INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
+        moving_minutes, idle_minutes, mock_count)
+      SELECT gen_random_uuid(), ${id}, user_id, date, start, start + interval '9 hours', 108, 5, '[]'::jsonb, 200, 340, 0 FROM ${days}`);
+    await sql(`INSERT INTO leave_requests (id, tenant_id, user_id, type_code, from_date, to_date, days, status, reason, updated_at)
+      SELECT gen_random_uuid(), ${id}, user_id, 'CL', date, date, 1, 'APPROVED', 'x', now() FROM ${days} WHERE date = '${period.to}'::date`);
+    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
+      await sql(`DELETE FROM ${x} WHERE tenant_id = ${id}`);
+    // the first people by code stand on the first places by code: all of them below one of the two areas
+    area = (
+      await h.owner.$queryRawUnsafe<{ id: string }[]>(`SELECT c.ancestor_id::text AS id FROM hierarchy_closure c
+         JOIN hierarchy_nodes n ON n.id = c.ancestor_id AND n.code LIKE 'ARAREA-%'
+         JOIN node_user_assignments a ON a.node_id = c.descendant_id GROUP BY 1 ORDER BY count(*) DESC LIMIT 1`)
+    )[0]!.id;
+    places = (
+      await h.owner.$queryRawUnsafe<
+        { id: string }[]
+      >(`SELECT DISTINCT a.node_id::text AS id FROM node_user_assignments a
+         JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'AR-%' JOIN hierarchy_closure c ON c.descendant_id = a.node_id
+        WHERE c.ancestor_id = '${area}'::uuid ORDER BY 1`)
+    ).map((x) => x.id);
+    // ten days after the beginning this place moved from its area directly below the other one
+    const [moved, day] = [places[0]!, addDays(period.from, 10)];
+    await sql(`UPDATE hierarchy_closure_history h SET valid_to = '${day}'::date FROM hierarchy_nodes n
+      WHERE h.descendant_id = '${moved}'::uuid AND n.id = h.ancestor_id AND (n.code LIKE 'ARAREA-%' OR n.code LIKE 'ARTEAM-%')`);
+    await sql(`INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from)
+      SELECT ${id}, 'ORG_REPORTING', n.id, '${moved}'::uuid, 1, '${day}'::date FROM hierarchy_nodes n
+       WHERE n.tenant_id = ${id} AND n.code LIKE 'ARAREA-%' AND n.id <> '${area}'::uuid`);
+    await h.owner.nodeUserAssignment.updateMany({
+      where: { tenantId: T.tenantId, userId: T.managerId },
+      data: { isPrimary: false },
+    });
+    await h.owner.nodeUserAssignment.create({
+      data: {
+        ...{ tenantId: T.tenantId, treeKey: 'ORG_REPORTING', nodeId: area, userId: T.managerId, isPrimary: true },
+        effectiveFrom: new Date('2025-01-01'),
+      },
+    });
+    const { mobile } = await h.owner.user.findUniqueOrThrow({ where: { id: T.managerId } });
+    admin = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+    manager = await webLogin(h, T.code, mobile, DEMO_PASSWORD);
+    // statistics of everything the reports read are gone, and nobody makes new ones meanwhile
+    for (const t of TABLES) await sql(`ALTER TABLE ${t} SET (autovacuum_enabled = off)`);
+    await sql(`DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class WHERE ${OWN})`);
+    await sql(`UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE relkind = 'r' AND ${OWN}`);
+  }, 300_000);
+  afterAll(async () => {
+    for (const t of TABLES) await h?.owner.$executeRawUnsafe(`ALTER TABLE ${t} RESET (autovacuum_enabled)`);
+    await h?.owner.$executeRawUnsafe('ANALYZE');
+    await h?.close();
+  }, 120_000);
+
+  /** Rows of the tree's history that were read so far, every repetition counted. */
+  const read = async (): Promise<number> => {
+    // a connection hands in its counts with the first transaction that ends a second after the last time
+    await new Promise((done) => setTimeout(done, 1_100));
+    const prisma = h.app.get(PrismaService);
+    const { tenantId } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: area } });
+    await Promise.all(
+      Array.from({ length: 20 }, () => prisma.withTenant(tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
+    );
+    const [r] = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT (t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
+        FROM pg_stat_user_tables t WHERE t.relname = 'hierarchy_closure_history'`;
+    return r!.n;
+  };
+  it('the list gives the rows of the history itself: a large tree, a place that moved, a limit in depth, and nobody', async () => {
+    const reader = h.app.get(FigureReader);
+    const today = addDays(period.to, 1);
+    const node = (id: string): Scoped => ({
+      subject: { kind: 'NODE', treeKey: 'ORG_REPORTING', id },
+      filters: {},
+      limit: null,
+    });
+    const top = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { tenantId, treeKey: 'ORG_REPORTING', parentId: null, deletedAt: null },
+    });
+    const other = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { tenantId, code: { startsWith: 'ARAREA-' }, id: { not: area } },
+    });
+    const limited = (actorId: string, maxDepth: number): Scoped => ({
+      subject: { kind: 'ORG' },
+      filters: {},
+      limit: { treeKey: 'ORG_REPORTING', actorId, maxDepth },
+    });
+    const nobody = randomUUID();
+    const scopes: [string, Scoped][] = [
+      ['the whole tree', node(top.id)],
+      ['the area it left', node(area)],
+      ['the area it came to', node(other.id)],
+      ['the place that moved', node(places[0]!)],
+      ['its own depth', limited(managerId, 1)],
+      ['everything below', limited(managerId, 1000)],
+      ['a node without any row', node(nobody)],
+      ['a viewer without a place', limited(nobody, 1000)],
+    ];
+    const seen: Record<string, number> = {};
+    await h.app.get(PrismaService).withTenant(tenantId, async (tx) => {
+      await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+      // the days that are read: all of them, a part, and none of those that are asked for
+      for (const [from, to] of [
+        [period.from, period.to],
+        [addDays(period.from, 12), addDays(period.from, 15)],
+        [addDays(period.to, 5), addDays(period.to, 9)],
+      ] as const)
+        for (const [name, s] of scopes) {
+          const rows = async (x: Scoped) =>
+            (
+              await tx.$queryRaw<{ n: number; sum: string | null }[]>`
+                SELECT count(*)::int AS n, md5(string_agg(f.user_id::text || f.date, ',' ORDER BY f.user_id, f.date)) AS sum
+                  FROM kpi_daily_facts f WHERE f.edition = 'LIVE'
+                   AND f.date BETWEEN ${period.from}::date AND ${period.to}::date AND ${reader.dailyWithin(x, today, 'LIVE')}`
+            )[0]!;
+          const listed = await reader.withAreas(tx, s, from, to, today);
+          expect(listed.areas?.size, name).toBe(1);
+          const want = await rows(s);
+          expect(await rows(listed), `${name}, read for ${from}..${to}`).toEqual(want);
+          seen[name] = want.n;
+        }
+    });
+    expect(seen['the whole tree']).toBeGreaterThanOrEqual(PEOPLE * DAYS);
+    expect(seen['the area it came to']).toBeGreaterThan(0);
+    expect(seen['the area it left']! + seen['the area it came to']!).toBe(PEOPLE * DAYS);
+    expect(seen['everything below']).toBe(seen['the area it left']);
+    expect([seen['a node without any row'], seen['a viewer without a place']]).toEqual([0, 0]);
+  }, 120_000);
+
+  /** One request may read the whole tree for each of its statements, but not the area for each fact or person. */
+  const LIMIT = 100_000;
+  const costs = async (ask: () => Promise<{ status: number; body: { data?: unknown } }>, name: string) => {
+    const before = await read();
+    const r = await ask();
+    expect(r.status, `${name}: ${JSON.stringify(r.body).slice(0, 300)}`).toBe(200);
+    const n = (await read()) - before;
+    expect(n, `${name} reads ${n} rows of the tree`).toBeLessThan(LIMIT);
+    return r.body.data;
+  };
+
+  const run = (s: WebSession, code: string, filters: object) => async () =>
+    h
+      .http()
+      .post(`/api/v1/reports/${code}/run`)
+      .set(s.headers)
+      .send({ filters: { period, ...filters } });
+
+  it.each(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])(
+    '%s: a manager with one area, and the organization narrowed to it',
+    async (code) => {
+      type Answer = { rows: unknown[]; pagination: { total: number } };
+      const mine = (await costs(run(manager, code, {}), `${code} manager`)) as Answer;
+      const asked = (await costs(run(admin, code, { nodeId: area }), `${code} area`)) as Answer;
+      expect(mine.rows.length).toBeGreaterThan(0);
+      expect(asked.pagination.total).toBeGreaterThanOrEqual(PEOPLE / 2);
+    },
+    120_000,
+  );
+
+  it('the calendar and the map of the area', async () => {
+    const get = (path: string, query: object) => async () =>
+      h
+        .http()
+        .get(`/api/v1/insights/${path}`)
+        .query({ nodeId: area, ...query })
+        .set(admin.headers);
+    await costs(get('calendar', { from: addDays(period.to, -6), to: addDays(period.to, 6) }), 'calendar');
+    await costs(get('map', { date: period.to }), 'map');
+  }, 120_000);
+});

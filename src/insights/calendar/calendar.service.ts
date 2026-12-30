@@ -381,7 +381,7 @@ export class CalendarService {
       );
       const item = p.items[0];
       if (!item) return;
-      const scoped = f.scopedOf(p, item);
+      const scoped = await this.reader.withAreas(tx, f.scopedOf(p, item), c.today, c.today, c.today);
       const open = (user: Prisma.Sql) =>
         p.subject.own
           ? Prisma.sql`TRUE`

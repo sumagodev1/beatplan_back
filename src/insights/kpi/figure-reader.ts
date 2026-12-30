@@ -23,7 +23,21 @@ export type Range = { from: IsoDay; to: IsoDay; edition: Edition };
 export const rangeKey = (r: Range): string => `${r.edition}|${r.from}|${r.to}`;
 /** A subtree scope with a depth counts only placements within it, from the caller's own nodes (§2.8). */
 export type DepthLimit = { treeKey: string; actorId: string; maxDepth: number };
-export type Scoped = { subject: Subject; filters: Filters; limit: DepthLimit | null };
+export type Scoped = {
+  subject: Subject;
+  filters: Filters;
+  limit: DepthLimit | null;
+  /** The nodes of its conditions on a place, once they were read (`FigureReader.withAreas`) */
+  areas?: Areas;
+};
+/**
+ * The nodes of one condition on a place. `ever` = nodes that fulfil it on some day at all; `moved` = those of them that do
+ * not on every day of `from` to `to`.
+ */
+type Area = { from: IsoDay; to: IsoDay; ever: string[]; moved: string[] };
+export type Areas = ReadonlyMap<string, Area>;
+const areaKey = (treeKey: string, id: string): string => `${treeKey}|${id}`;
+const limitKey = (l: DepthLimit): string => `${l.treeKey}|${l.actorId}|${l.maxDepth}`;
 /** The one person whose figures these are; null = more than one. */
 export const personOf = (s: Scoped): string | null =>
   s.subject.kind === 'USER' ? s.subject.id : (s.filters.userId ?? null);
@@ -108,10 +122,44 @@ const column = (m: string): Prisma.Sql => {
 const name = (s: string) => Prisma.raw(`"${s}"`);
 
 /** "`node` lies in the subtree of `ancestor` on `day`" by the structure of that day. */
-export const inSubtree = (treeKey: string, ancestor: string, node: Prisma.Sql, day: Prisma.Sql): Prisma.Sql =>
+const inSubtree = (treeKey: string, ancestor: string, node: Prisma.Sql, day: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`EXISTS (SELECT 1 FROM hierarchy_closure_history h
      WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${ancestor}::uuid AND h.descendant_id = ${node}
        AND h.valid_from <= ${day} AND (h.valid_to IS NULL OR h.valid_to > ${day}))`;
+
+/** The node itself and all nodes below it on `day`, read once for all statements of a request. */
+export async function nodesBelow(tx: Tx, treeKey: string, ancestor: string, day: IsoDay): Promise<string[]> {
+  const list = await tx.$queryRaw<{ id: string }[]>`
+    SELECT DISTINCT h.descendant_id::text AS id FROM hierarchy_closure_history h
+     WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${ancestor}::uuid
+       AND h.valid_from <= ${day}::date AND (h.valid_to IS NULL OR h.valid_to > ${day}::date)`;
+  return list.map((x) => x.id);
+}
+
+/**
+ * The same condition as `dated`, a look-up in the history of the structure, but with the nodes read beforehand and given
+ * as parameters. A look-up joined to the facts hangs on the estimate: without statistics PostgreSQL expects one fact and
+ * reads the whole list of the area again for each of them (window 3 of the speed runs: every report of one area ended in
+ * a timeout), and with statistics it still reads the facts of the whole organization. With a list it knows, it goes
+ * through the index of the facts for a small area and hashes the list for a large one. Right for every day: a node that
+ * moved, and a day outside the days that were read, still ask `dated`.
+ */
+const inArea = (
+  area: Area | undefined,
+  node: Prisma.Sql,
+  day: Prisma.Sql,
+  dated: (node: Prisma.Sql) => Prisma.Sql,
+): Prisma.Sql => {
+  if (!area) return dated(node);
+  const inside = (n: Prisma.Sql) => Prisma.sql`(${n} IS NOT NULL AND ${n} = ANY(${area.ever}::uuid[])
+    AND ((${day} BETWEEN ${area.from}::date AND ${area.to}::date
+          ${area.moved.length ? Prisma.sql`AND ${n} <> ALL(${area.moved}::uuid[])` : Prisma.empty}) OR ${dated(n)}))`;
+  // a place that is itself looked up is looked up once, not for each part of the condition
+  return COLUMN_OF.test(node.sql)
+    ? inside(node)
+    : Prisma.sql`(SELECT ${inside(Prisma.sql`pl.n`)} FROM (SELECT ${node} AS n OFFSET 0) pl)`;
+};
+const COLUMN_OF = /^[a-z_]+\.[a-z_]+$/;
 
 /** The structure a CLOSED row keeps (§2.7): the path from the top node down to the placement, top first. */
 export type Paths = { org: Prisma.Sql; territory: Prisma.Sql };
@@ -236,6 +284,52 @@ export class FigureReader {
   }
 
   /**
+   * The same scope with the nodes of its places, read once for all statements about `from` to `to`; without this the
+   * answers are the same, only slower (see `inArea`).
+   */
+  async withAreas(tx: Tx, s: Scoped, from: IsoDay, to: IsoDay, today: IsoDay): Promise<Scoped> {
+    const wanted = new Map<string, Prisma.Sql>();
+    const below = (treeKey: string, id: string) =>
+      wanted.set(
+        areaKey(treeKey, id),
+        Prisma.sql`SELECT h.descendant_id AS id, h.valid_from, h.valid_to FROM hierarchy_closure_history h
+          WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${id}::uuid`,
+      );
+    if (s.subject.kind === 'NODE') below(s.subject.treeKey, s.subject.id);
+    if (s.filters.nodeId) below(REPORTING_TREE, s.filters.nodeId);
+    if (s.filters.territoryNodeId) below(TERRITORY_TREE, s.filters.territoryNodeId);
+    if (s.limit && s.subject.kind !== 'USER') {
+      const l = s.limit;
+      wanted.set(
+        limitKey(l),
+        Prisma.sql`SELECT h.descendant_id AS id, h.valid_from, h.valid_to FROM hierarchy_closure_history h
+          WHERE h.tree_key = ${l.treeKey} AND h.depth <= ${l.maxDepth} AND h.ancestor_id = ANY(ARRAY(
+            SELECT la.node_id FROM node_user_assignments la
+             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}))`,
+      );
+    }
+    const areas = new Map<string, Area>(s.areas);
+    for (const [key, rows] of wanted) {
+      const old = areas.get(key);
+      if (old && old.from <= from && to <= old.to) continue;
+      const [r] = await tx.$queryRaw<{ ever: string[] | null; moved: string[] | null }[]>`
+        SELECT array_agg(n.id) AS ever, array_agg(n.id) FILTER (WHERE NOT n.whole) AS moved
+          FROM (SELECT x.id::text AS id,
+                       bool_or(x.valid_from <= ${from}::date AND (x.valid_to IS NULL OR x.valid_to > ${to}::date)) AS whole
+                  FROM (${rows}) x GROUP BY 1) n`;
+      areas.set(key, { from, to, ever: r?.ever ?? [], moved: r?.moved ?? [] });
+    }
+    return areas.size ? { ...s, areas } : s;
+  }
+
+  /** The same for all days of these ranges. */
+  private withAreasOf(tx: Tx, c: FigureClock, s: Scoped, ranges: readonly Range[]): Promise<Scoped> {
+    const from = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
+    const to = ranges.map((r) => r.to).reduce((a, b) => (a > b ? a : b));
+    return this.withAreas(tx, s, from, to, c.today);
+  }
+
+  /**
    * "This row belongs to the subject and its filters", for a row with a person, the two places and a day. The same rule
    * for daily facts (the day itself) and for coverage (its last day).
    */
@@ -247,10 +341,11 @@ export class FigureReader {
     const place = (tree: string) => (tree === TERRITORY_TREE ? f.territory : f.org);
     const path = (tree: string) => (tree === TERRITORY_TREE ? f.paths!.territory : f.paths!.org);
     // a closed week goes by the structure it was closed with, never by one corrected backwards later (§2.7)
-    const under = (tree: string, id: string) =>
-      f.paths
-        ? byPath(path(tree), onPath(id, path(tree)), inSubtree(tree, id, place(tree), f.day))
-        : inSubtree(tree, id, place(tree), f.day);
+    const under = (tree: string, id: string) => {
+      const area = s.areas?.get(areaKey(tree, id));
+      const history = inArea(area, place(tree), f.day, (n) => inSubtree(tree, id, n, f.day));
+      return f.paths ? byPath(path(tree), onPath(id, path(tree)), history) : history;
+    };
     const parts: Prisma.Sql[] = [];
     if (s.subject.kind === 'NODE') {
       const { treeKey, id } = s.subject;
@@ -262,11 +357,7 @@ export class FigureReader {
     if (s.filters.userId) parts.push(Prisma.sql`${f.user} = ${s.filters.userId}::uuid`);
     if (s.limit && s.subject.kind !== 'USER') {
       const l = s.limit;
-      const history = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
-           ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
-         WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
-           AND lh.descendant_id = ${place(l.treeKey)} AND lh.depth <= ${l.maxDepth}
-           AND lh.valid_from <= ${f.day} AND (lh.valid_to IS NULL OR lh.valid_to > ${f.day}))`;
+      const history = this.inLimit(s, l, today, place(l.treeKey), f.day);
       if (f.paths) {
         // the caller's places of today, the depth counted along the stored path (§2.7, §2.8 v2.5)
         const p = path(l.treeKey);
@@ -294,15 +385,16 @@ export class FigureReader {
     const among = (people: Prisma.Sql) => Prisma.sql`(${user} IN (${people})) IS TRUE`;
     const placedIn = (tree: string, inside: (node: Prisma.Sql) => Prisma.Sql) =>
       among(Prisma.sql`SELECT p.user_id FROM (${placedOn(tree, day)}) p WHERE ${inside(Prisma.sql`p.node_id`)}`);
+    const below = (tree: string, id: string) => (n: Prisma.Sql) =>
+      inArea(s.areas?.get(areaKey(tree, id)), n, day, (x) => inSubtree(tree, id, x, day));
     const parts: Prisma.Sql[] = [];
     if (s.subject.kind === 'NODE') {
       const { treeKey, id } = s.subject;
-      parts.push(placedIn(treeKey, (n) => inSubtree(treeKey, id, n, day)));
+      parts.push(placedIn(treeKey, below(treeKey, id)));
     } else if (s.subject.kind === 'USER') parts.push(Prisma.sql`${user} = ${s.subject.id}::uuid`);
     const { nodeId, territoryNodeId, teamId, userId } = s.filters;
-    if (nodeId) parts.push(placedIn(REPORTING_TREE, (n) => inSubtree(REPORTING_TREE, nodeId, n, day)));
-    if (territoryNodeId)
-      parts.push(placedIn(TERRITORY_TREE, (n) => inSubtree(TERRITORY_TREE, territoryNodeId, n, day)));
+    if (nodeId) parts.push(placedIn(REPORTING_TREE, below(REPORTING_TREE, nodeId)));
+    if (territoryNodeId) parts.push(placedIn(TERRITORY_TREE, below(TERRITORY_TREE, territoryNodeId)));
     if (teamId)
       parts.push(
         among(Prisma.sql`SELECT tm.user_id FROM team_memberships tm
@@ -312,18 +404,23 @@ export class FigureReader {
     if (userId) parts.push(Prisma.sql`${user} = ${userId}::uuid`);
     if (s.limit && s.subject.kind !== 'USER') {
       const l = s.limit;
-      parts.push(
-        placedIn(
-          l.treeKey,
-          (n) => Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
-               ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
-             WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
-               AND lh.descendant_id = ${n} AND lh.depth <= ${l.maxDepth}
-               AND lh.valid_from <= ${day} AND (lh.valid_to IS NULL OR lh.valid_to > ${day}))`,
-        ),
-      );
+      parts.push(placedIn(l.treeKey, (n) => this.inLimit(s, l, today, n, day)));
     }
     return andAll(parts);
+  }
+
+  /** `node` lies on `day` within the depth of the caller, counted from the places the caller has today. */
+  private inLimit(s: Scoped, l: DepthLimit, today: IsoDay, node: Prisma.Sql, day: Prisma.Sql): Prisma.Sql {
+    return inArea(
+      s.areas?.get(limitKey(l)),
+      node,
+      day,
+      (n) => Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la JOIN hierarchy_closure_history lh
+           ON lh.ancestor_id = la.node_id AND lh.tree_key = la.tree_key
+         WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
+           AND lh.descendant_id = ${n} AND lh.depth <= ${l.maxDepth}
+           AND lh.valid_from <= ${day} AND (lh.valid_to IS NULL OR lh.valid_to > ${day}))`,
+    );
   }
 
   /** Alias `f` of kpi_daily_facts of `edition`. */
@@ -369,6 +466,7 @@ export class FigureReader {
       rows.treeKey === s.subject.treeKey
     )
       s = { ...s, subject: { kind: 'ORG' } };
+    if (ranges.length) s = await this.withAreasOf(tx, c, s, ranges);
     const day = measures.filter((m) => measureOf(m)?.grain === 'DAY');
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
     if ((day.length || located.length) && ranges.length) await this.daily(tx, c, s, ranges, day, rows, located, out);
@@ -657,6 +755,7 @@ export class FigureReader {
     limit?: number,
   ): Promise<string[]> {
     const last = r.to < c.today ? r.to : c.today;
+    s = await this.withAreasOf(tx, c, s, [r]);
     const day = measures.filter((m) => measureOf(m)?.grain === 'DAY');
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
     const parts: Prisma.Sql[] = [];
@@ -665,7 +764,6 @@ export class FigureReader {
       const some = day.map((m) => this.worked(m, past));
       parts.push(Prisma.sql`SELECT f.user_id FROM kpi_daily_facts f
         WHERE f.edition = ${r.edition} AND f.date BETWEEN ${r.from}::date AND ${r.to}::date
-          AND ${r.edition === 'LIVE' ? await this.nodesFirst(tx, s) : Prisma.sql`TRUE`}
           AND ${this.dailyWithin(s, c.today, r.edition)} AND ${who} AND (${Prisma.join(some, ' OR ')})`);
     }
     const rel = period.length && r.from <= c.today ? await this.periodRows(tx, c, s, r, last) : null;
@@ -679,23 +777,6 @@ export class FigureReader {
       SELECT DISTINCT w.user_id::text AS id FROM (${Prisma.join(parts, ' UNION ALL ')}) w
        ${limit ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`;
     return rows.map((x) => x.id);
-  }
-
-  /**
-   * For an area (a node below the top): the facts whose place was ever below it, as one set read once, in front of the
-   * dated check of the subtree, which stays. Without it the dated check runs for every fact of the organization (an area
-   * manager's hidden people: 711 000 of 722 000 pages, 727 → 104 ms, B9 speed review). Not for the top node: there it
-   * gains nothing and cost more in a24b0e4d's measurement (489 → 934 ms). IS TRUE keeps it a hashed subplan.
-   */
-  private async nodesFirst(tx: Tx, s: Scoped): Promise<Prisma.Sql> {
-    if (s.subject.kind !== 'NODE') return Prisma.sql`TRUE`;
-    const { treeKey, id } = s.subject;
-    const [n] = await tx.$queryRaw<{ top: boolean }[]>`
-      SELECT parent_id IS NULL AS top FROM hierarchy_nodes WHERE id = ${id}::uuid`;
-    if (!n || n.top) return Prisma.sql`TRUE`;
-    const place = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_node_id` : Prisma.sql`f.org_node_id`;
-    return Prisma.sql`(${place} IN (SELECT x.descendant_id FROM hierarchy_closure_history x
-      WHERE x.tree_key = ${treeKey} AND x.ancestor_id = ${id}::uuid)) IS TRUE`;
   }
 
   /**
