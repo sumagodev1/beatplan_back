@@ -65847,6 +65847,12 @@
           "reason": {
             "nullable": true,
             "type": "string"
+          },
+          "systemReason": {
+            "type": "string",
+            "enum": [
+              "HANDED_OVER"
+            ]
           }
         },
         "required": [
@@ -66060,6 +66066,12 @@
           "reason": {
             "nullable": true,
             "type": "string"
+          },
+          "systemReason": {
+            "type": "string",
+            "enum": [
+              "HANDED_OVER"
+            ]
           },
           "actorUserId": {
             "nullable": true,
@@ -72112,6 +72124,12 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "systemReason": {
+                  "type": "string",
+                  "enum": [
+                    "HANDED_OVER"
+                  ]
+                },
                 "at": {
                   "type": "string"
                 }
@@ -76088,6 +76106,12 @@
           "remark": {
             "nullable": true,
             "type": "string"
+          },
+          "systemReason": {
+            "type": "string",
+            "enum": [
+              "HANDED_OVER"
+            ]
           },
           "chainCount": {
             "type": "integer",
@@ -84560,6 +84584,12 @@
             "nullable": true,
             "type": "string"
           },
+          "systemReason": {
+            "type": "string",
+            "enum": [
+              "HANDED_OVER"
+            ]
+          },
           "source": {
             "type": "string"
           },
@@ -84630,6 +84660,12 @@
           "reason": {
             "nullable": true,
             "type": "string"
+          },
+          "systemReason": {
+            "type": "string",
+            "enum": [
+              "HANDED_OVER"
+            ]
           }
         },
         "required": [
@@ -84814,6 +84850,12 @@
                 "detail": {
                   "nullable": true,
                   "type": "string"
+                },
+                "systemReason": {
+                  "type": "string",
+                  "enum": [
+                    "HANDED_OVER"
+                  ]
                 }
               },
               "required": [

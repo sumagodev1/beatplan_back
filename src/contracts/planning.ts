@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SystemReason } from './system-reason.js';
 import { inYearRangeRule, LanguageLabels } from './common.js';
 
 /**
@@ -114,6 +115,7 @@ export const PlanItemOrigin = z
         toUserId: z.uuid().nullable(),
         reasonCode: z.string().nullable(),
         remark: z.string().nullable(),
+        systemReason: SystemReason,
         at: z.string(),
       }),
     ),
@@ -1147,6 +1149,7 @@ export const CarryForwardRecordRow = z
     newWeek: z.string().nullable(),
     reasonCode: z.string().nullable(),
     remark: z.string().nullable(),
+    systemReason: SystemReason,
     chainCount: z.number().int(),
     actorUserId: z.string().nullable(),
     /** approval request waiting on this record (reassign routed to the inbox); null = nothing pending (Phase 9 §11.11) */

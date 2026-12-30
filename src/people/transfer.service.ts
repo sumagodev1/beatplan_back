@@ -4,6 +4,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, startOfDayIn, type IsoDay } from '../common/dates.js';
+import { HANDED_OVER } from '../contracts/system-reason.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { DEVICE_REVOKED_REASON, USER_DEACTIVATED_REASON } from '../common/guards/session-state.js';
 import { UserLifecycleHooks } from '../common/lifecycle/user-lifecycle.js';
@@ -57,12 +58,12 @@ export interface DependentGroupDef {
   sample(tx: Tx, userId: string, from: IsoDay): Promise<{ id: string; label: string }[]>;
   /**
    * Hands over the items (mode REASSIGN → toUserId; UNASSIGN → nobody). `at` = when the change takes effect (local
-   * midnight of a past effective day, else now). Returns the number of items moved; what the new person should know
+   * midnight of a past effective day, else now). `reason` = what to write in a history of the work. Returns the number of items moved; what the new person should know
    * (never a refusal) goes to `warnings` of the answer.
    */
   apply(
     tx: Tx,
-    ctx: { tenantId: string; actorUserId: string; reason: string; at: Date; warnings?: MoveWarning[] },
+    ctx: { tenantId: string; actorUserId: string; reason: typeof HANDED_OVER; at: Date; warnings?: MoveWarning[] },
     userId: string,
     mode: Exclude<Mode, 'KEEP'>,
     toUserId: string | null,
@@ -414,7 +415,6 @@ export class TransferService {
     userId: string,
     plan: Awaited<ReturnType<TransferService['plan']>>['groups'],
     move: Move,
-    reason: string,
     warnings: MoveWarning[],
   ) {
     const done = [];
@@ -426,7 +426,8 @@ export class TransferService {
           ? 0
           : await p.def.apply(
               ctx.tx,
-              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason, at, warnings },
+              // the typed reason is a personnel matter: the histories of the work get a neutral code (P11-C65)
+              { tenantId: ctx.auth.tenantId, actorUserId: ctx.auth.userId, reason: HANDED_OVER, at, warnings },
               userId,
               p.mode,
               p.toUserId,
@@ -435,6 +436,22 @@ export class TransferService {
       done.push({ group: p.def.key, mode: p.mode, toUserId: p.toUserId, count: p.mode === 'KEEP' ? p.count : count });
     }
     return done;
+  }
+
+  /** Moves that wait for approval and would bring work to this person: once they have left, nobody can approve them. */
+  private async waitingMoves(tx: Tx, userId: string): Promise<MoveWarning[]> {
+    const rows = await tx.$queryRaw<{ requestId: string; date: string | null; fromUserId: string }[]>`
+      SELECT approval_request_id::text AS "requestId", pending_action ->> 'date' AS date, user_id::text AS "fromUserId"
+        FROM exception_events WHERE status = 'OPEN' AND approval_request_id IS NOT NULL
+         AND pending_action ->> 'userId' = ${userId} AND user_id <> ${userId}::uuid
+      UNION ALL
+      SELECT pending_request_id::text, pending_action ->> 'date', new_user_id::text
+        FROM carry_forward_records WHERE closed_at IS NULL AND pending_request_id IS NOT NULL
+         AND pending_action ->> 'userId' = ${userId}
+       ORDER BY 2, 1`;
+    return rows.length
+      ? [{ code: 'MOVES_WAITING_FOR_PERSON', params: { count: rows.length, moves: rows.slice(0, 20) } }]
+      : [];
   }
 
   private async pendingSteps(tx: Tx, userId: string): Promise<number> {
@@ -548,7 +565,7 @@ export class TransferService {
               input.reason,
               ctx.today,
             );
-          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason, warnings);
+          const reassignments = await this.reassign(ctx, userId, plan, move, warnings);
           // Approvals: a reporting / territory move already re-routed through the hierarchy hook; make sure (idempotent).
           if (!input.reporting && !input.territories)
             await this.lifecycle?.emit(tx, { tenantId: auth.tenantId, userId, change: 'TRANSFERRED' });
@@ -713,7 +730,8 @@ export class TransferService {
           for (const p of plan)
             if (p.mode === 'KEEP' && p.count > 0)
               warnings.push({ code: 'WORK_LEFT_WITH_PERSON', params: { group: p.def.key, count: p.count } });
-          const reassignments = await this.reassign(ctx, userId, plan, move, input.reason, warnings);
+          warnings.push(...(await this.waitingMoves(tx, userId)));
+          const reassignments = await this.reassign(ctx, userId, plan, move, warnings);
           if (input.kind === 'EXIT') {
             // every placement (all trees) ends on the last working day; future rows are cancelled
             const open = await tx.nodeUserAssignment.findMany({
@@ -788,7 +806,7 @@ export class TransferService {
                 status: 'REVOKED',
                 revokedAt: now,
                 revokedBy: auth.userId,
-                revokeReason: input.reason,
+                revokeReason: USER_DEACTIVATED_REASON,
                 wipeRequested: input.wipe,
               },
             });

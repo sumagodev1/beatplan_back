@@ -16,6 +16,7 @@ import type {
   ExceptionsQuery,
   PlanItemsMoveRequest,
 } from '../contracts/planning.js';
+import { HANDED_OVER, reasonOf } from '../contracts/system-reason.js';
 import { EXCEPTION_KINDS, PENDING_MOVE_ACTIONS, type PendingAction } from '../contracts/planning.js';
 import {
   type ApprovalRequest,
@@ -32,6 +33,8 @@ import { CustomersService } from '../customers/customers.service.js';
 import { SYSTEM_CANCEL_ACTION } from '../customers/customer-writer.service.js';
 import { customerActiveSql } from '../beats/beat-records.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { AuthzService } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 import type { Candidate } from './generation-rules.js';
@@ -199,6 +202,7 @@ export class ExceptionsService implements OnModuleInit {
     private readonly hub: VisitEventsHub,
     private readonly job: PlanningMaintenanceJob,
     private readonly transfer: TransferService,
+    private readonly authz: AuthzService,
   ) {}
 
   onModuleInit(): void {
@@ -1357,7 +1361,8 @@ export class ExceptionsService implements OnModuleInit {
       newDate: dateToDay(r.newDate),
       newWeek: r.newPeriodId ? (pm.get(r.newPeriodId) ?? null) : null,
       reasonCode: r.reasonCode,
-      remark: r.remark,
+      remark: reasonOf(r.remark).text,
+      ...reasonOf(r.remark).system,
       chainCount: r.chainCount,
       actorUserId: r.actorUserId,
       pendingRequestId: r.pendingRequestId,
@@ -2107,7 +2112,7 @@ export class ExceptionsService implements OnModuleInit {
    */
   private async handOverFollowUps(
     tx: Tx,
-    ctx: { tenantId: string; actorUserId: string; reason: string },
+    ctx: { tenantId: string; actorUserId: string },
     fromUserId: string,
     before: HandOverItem[],
     toUserId: string,
@@ -2247,7 +2252,7 @@ export class ExceptionsService implements OnModuleInit {
         newDate: dayToDate(m.date),
         newPeriodId: periodOf.get(weekOf(m.date))!,
         reasonCode: r?.reasonCode ?? null,
-        remark: ctx.reason,
+        remark: HANDED_OVER,
         chainCount: n,
         actorUserId: ctx.actorUserId,
       };
@@ -2258,11 +2263,11 @@ export class ExceptionsService implements OnModuleInit {
       tx,
       ctx.tenantId,
       list.flatMap((m) => (m.itemId ? [{ itemId: m.itemId, userId: toUserId, date: m.date, visitId: m.visitId }] : [])),
-      { reason: 'HANDED_OVER', actorId: ctx.actorUserId, comment: ctx.reason },
+      { reason: HANDED_OVER, actorId: ctx.actorUserId },
     );
     for (const m of list)
       if (m.record?.pendingRequestId)
-        await this.approvals.cancelCore(tx, m.record.pendingRequestId, ctx.actorUserId, ctx.reason);
+        await this.approvals.cancelCore(tx, m.record.pendingRequestId, ctx.actorUserId, null);
     // work that waited for the giver continues in the new record (as reassignWaiting does)
     const chained = list.flatMap((m, k) => (m.recordId ? [{ from: m.recordId, to: next[k]!.id }] : []));
     if (chained.length)
@@ -2516,6 +2521,30 @@ export class ExceptionsService implements OnModuleInit {
     });
   }
 
+  /**
+   * The person who would get the work, checked again when the move is approved: still active, and still in the range of
+   * who asked for it. Otherwise the approval is refused and nothing changes: the request stays open, to be rejected.
+   */
+  private async assertCanTake(tx: Tx, req: ApprovalRequest, userId: string): Promise<void> {
+    const refuse = (why: 'INACTIVE' | 'OUT_OF_SCOPE') =>
+      new AppError('CONFLICT', 'This person cannot take over the work any more. Reject the request and choose again.', {
+        reason: 'RECEIVER_NOT_AVAILABLE',
+        userId,
+        why,
+      });
+    // an exit that is being saved right now is waited for
+    const [u] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM users WHERE id = ${userId}::uuid FOR SHARE`;
+    if (u?.status !== 'ACTIVE') throw refuse('INACTIVE');
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: req.tenantId } });
+    const { scopes } = await this.authz.resolve(tx, tenant, req.requesterUserId);
+    // who asked and may not move work any more: only the person counts, the decision is the approver's
+    if (!scopes.has(PERM.exceptionAction)) return;
+    const seen = RequestContext.run({ ...(RequestContext.get() ?? { requestId: 'approval' }), scopes }, () =>
+      this.store.scope.visible({ userId: req.requesterUserId }, PERM.exceptionAction),
+    );
+    if (!(await this.store.scope.isVisible(tx, seen, userId))) throw refuse('OUT_OF_SCOPE');
+  }
+
   private async approvalDecided(
     tx: Tx,
     req: ApprovalRequest,
@@ -2539,6 +2568,7 @@ export class ExceptionsService implements OnModuleInit {
         data: { pendingRequestId: null, pendingAction: Prisma.DbNull },
       });
       if (outcome !== 'APPROVED' || !p.userId || !p.date) return;
+      if (!begun && !rec.closedAt && !rec.toItemId) await this.assertCanTake(tx, req, p.userId);
       if (begun || rec.closedAt || rec.toItemId)
         // approved after the visit began, or the work was planned or done another way: nothing moves, the audit says why
         await this.audit.record(tx, {
@@ -2597,6 +2627,8 @@ export class ExceptionsService implements OnModuleInit {
       );
     };
     if (ex.status !== 'OPEN') return late();
+    if (p.userId !== ex.userId && (await this.workOf(tx, [ex.id])).get(ex.id)?.current)
+      await this.assertCanTake(tx, req, p.userId);
     // the approved move is the one requested (a reassignment stays a reassignment)
     const move: MoveAction = p.action === 'REASSIGN' || p.action === 'RESCHEDULE' ? p.action : 'CARRY_FORWARD';
     const moved = await this.applyMove(
@@ -2654,7 +2686,8 @@ export class ExceptionsService implements OnModuleInit {
           fromUserId: r.originalUserId,
           toUserId: r.newUserId,
           reasonCode: r.reasonCode,
-          remark: r.remark,
+          remark: reasonOf(r.remark).text,
+          ...reasonOf(r.remark).system,
           at: r.createdAt.toISOString(),
         })),
       });
