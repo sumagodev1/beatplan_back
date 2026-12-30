@@ -31041,7 +31041,7 @@
             "bearer": []
           }
         ],
-        "summary": "Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS; 409 PERSON_MISMATCH",
+        "summary": "Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS",
         "tags": [
           "files"
         ]
@@ -35826,7 +35826,7 @@
             "bearer": []
           }
         ],
-        "summary": "Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED; 409 PERSON_MISMATCH",
+        "summary": "Upload a batch of GPS samples (Idempotency-Key = batchId). Samples outside the work window are dropped and counted, never stored. 403 CONSENT_REQUIRED",
         "tags": [
           "mobile"
         ]
@@ -40927,7 +40927,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41078,7 +41079,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -44773,7 +44775,7 @@
             "bearer": []
           }
         ],
-        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }]. P11-C82: forUserId of somebody else → 409 PERSON_MISMATCH, no operation was looked at.",
+        "summary": "Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. Already processed operations → DUPLICATE_ALREADY_PROCESSED (checked first). Inactive subscription → BLOCKED_BY_POLICY / SUBSCRIPTION_EXPIRED; module not enabled → BLOCKED_BY_POLICY / MODULE_NOT_ENABLED (not recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }].",
         "tags": [
           "mobile"
         ]
@@ -46081,7 +46083,7 @@
               "EXPORT_EXPIRED",
               "EXPORT_SCOPE_CHANGED",
               "REPORT_TIMEOUT",
-              "PERSON_MISMATCH"
+              "REPORT_BUILDING"
             ]
           },
           "message": {
@@ -52395,11 +52397,6 @@
       "LocationDisclosureRequest": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "accepted": {
             "type": "boolean",
             "enum": [
@@ -52446,11 +52443,6 @@
       "ProfileConfirmRequest": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "name": {
             "type": "string",
             "minLength": 1,
@@ -52983,11 +52975,6 @@
       "TrackingConsentRequest": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "disclosureVersion": {
             "type": "string",
             "minLength": 1,
@@ -53012,11 +52999,6 @@
       "TrackingBatch": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "batchId": {
             "type": "string",
             "format": "uuid",
@@ -57640,47 +57622,6 @@
                     "$ref": "#/components/schemas/WorkflowDefinition"
                   }
                 ]
-              }
-            },
-            "required": [
-              "visit"
-            ]
-          },
-          "workflowVersions": {
-            "type": "object",
-            "properties": {
-              "visit": {
-                "type": "integer",
-                "minimum": -9007199254740991,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "visit"
-            ]
-          },
-          "olderWorkflows": {
-            "type": "object",
-            "properties": {
-              "visit": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "version": {
-                      "type": "integer",
-                      "minimum": -9007199254740991,
-                      "maximum": 9007199254740991
-                    },
-                    "definition": {
-                      "$ref": "#/components/schemas/WorkflowDefinition"
-                    }
-                  },
-                  "required": [
-                    "version",
-                    "definition"
-                  ]
-                }
               }
             },
             "required": [
@@ -74784,6 +74725,26 @@
               "name",
               "node"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name"
+            ]
           }
         ]
       },
@@ -74886,6 +74847,15 @@
               "label"
             ]
           },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
+          },
           "columns": {
             "type": "array",
             "items": {
@@ -74912,7 +74882,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -74999,11 +74970,15 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
           "includeInactive": {
+            "type": "boolean"
+          },
+          "exportNarrower": {
             "type": "boolean"
           },
           "filters": {
@@ -75043,6 +75018,12 @@
                     ]
                   }
                 },
+                "single": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
                 "min": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -75068,6 +75049,100 @@
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             }
+          },
+          "detail": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "TEXT",
+                        "COUNT",
+                        "NUMBER",
+                        "MONEY",
+                        "PERCENT",
+                        "DISTANCE",
+                        "DURATION",
+                        "DATE",
+                        "DATETIME",
+                        "BOOLEAN",
+                        "LABEL",
+                        "LABELS",
+                        "PERSON",
+                        "CUSTOMER"
+                      ]
+                    },
+                    "sortable": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "boolean"
+                    },
+                    "helpText": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "type",
+                    "sortable",
+                    "total",
+                    "helpText"
+                  ]
+                }
+              },
+              "defaultColumns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultSort": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "dir": {
+                    "type": "string",
+                    "enum": [
+                      "ASC",
+                      "DESC"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "dir"
+                ]
+              },
+              "hiddenFields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "columns",
+              "defaultColumns",
+              "defaultSort",
+              "hiddenFields"
+            ]
           }
         },
         "required": [
@@ -75075,6 +75150,7 @@
           "title",
           "description",
           "group",
+          "subject",
           "columns",
           "defaultColumns",
           "hiddenFields",
@@ -75085,7 +75161,8 @@
           "pickers",
           "includeInactive",
           "filters",
-          "pageSizes"
+          "pageSizes",
+          "detail"
         ]
       },
       "ReportRunFilters": {
@@ -75114,6 +75191,16 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "beatId": {
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -75194,6 +75281,11 @@
             "minLength": 1,
             "maxLength": 80
           },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "page": {
             "default": 1,
             "type": "integer",
@@ -75234,6 +75326,15 @@
           },
           "title": {
             "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD"
+            ]
           },
           "period": {
             "type": "object",
@@ -75279,7 +75380,8 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER"
                   ]
                 },
                 "sortable": {
@@ -75328,6 +75430,12 @@
                       "NO_BASE"
                     ]
                   }
+                },
+                "changedSinceClosure": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -75356,6 +75464,12 @@
                     "NO_BASE"
                   ]
                 }
+              },
+              "changedSinceClosure": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -75366,6 +75480,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/KpiValue"
+            }
+          },
+          "tilesIgnore": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "chart": {
@@ -75406,7 +75527,8 @@
                         "BOOLEAN",
                         "LABEL",
                         "LABELS",
-                        "PERSON"
+                        "PERSON",
+                        "CUSTOMER"
                       ]
                     }
                   },
@@ -75504,6 +75626,12 @@
               "type": "string"
             }
           },
+          "structureChangedSinceClosure": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "incomplete": {
             "type": "string",
             "enum": [
@@ -75515,6 +75643,7 @@
         "required": [
           "code",
           "title",
+          "subject",
           "period",
           "currency",
           "columns",
@@ -84624,22 +84753,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84684,22 +84797,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84741,22 +84838,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -84800,22 +84881,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84858,22 +84923,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -84915,22 +84964,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -84975,22 +85008,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85034,22 +85051,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85091,22 +85092,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -85150,22 +85135,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85207,22 +85176,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -85266,22 +85219,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85324,22 +85261,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85381,22 +85302,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -85441,22 +85346,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85498,22 +85387,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -85557,22 +85430,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85614,22 +85471,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -85673,22 +85514,6 @@
                   ]
                 }
               },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
-              },
               "widget": {
                 "type": "string",
                 "enum": [
@@ -85730,22 +85555,6 @@
                     "customerId"
                   ]
                 }
-              },
-              "targetType": {
-                "nullable": true,
-                "type": "object",
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code",
-                  "label"
-                ]
               },
               "widget": {
                 "type": "string",
@@ -87870,11 +87679,6 @@
             "type": "number",
             "minimum": -180,
             "maximum": 180
-          },
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -88379,20 +88183,6 @@
           "purposeCode": {
             "nullable": true,
             "type": "string"
-          },
-          "workflowVersion": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "statusCategory": {
-            "type": "string",
-            "enum": [
-              "OPEN",
-              "IN_PROGRESS",
-              "DONE",
-              "CANCELLED"
-            ]
           },
           "source": {
             "type": "string"
@@ -91246,11 +91036,6 @@
       "TaskCommentRequest": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "body": {
             "type": "string",
             "minLength": 1,
@@ -92477,11 +92262,6 @@
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          },
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "unsent": {
             "allOf": [
@@ -96102,11 +95882,6 @@
       "RouteSharingRequest": {
         "type": "object",
         "properties": {
-          "forUserId": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-          },
           "textVersion": {
             "type": "string",
             "minLength": 1,
@@ -96277,9 +96052,6 @@
               "UNPLANNED"
             ]
           },
-          "moved": {
-            "type": "boolean"
-          },
           "checkInAt": {
             "nullable": true,
             "type": "string"
@@ -96367,7 +96139,6 @@
           "statusLabels",
           "statusCategory",
           "source",
-          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",
@@ -96481,11 +96252,6 @@
             "maximum": 9007199254740991
           },
           "unplanned": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "rejected": {
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
@@ -96605,7 +96371,6 @@
           "missed",
           "pending",
           "unplanned",
-          "rejected",
           "productive",
           "outOfRadius",
           "evidenceMissing",
@@ -96811,9 +96576,6 @@
               "PLANNED",
               "UNPLANNED"
             ]
-          },
-          "moved": {
-            "type": "boolean"
           },
           "checkInAt": {
             "nullable": true,
@@ -97132,7 +96894,6 @@
           "statusLabels",
           "statusCategory",
           "source",
-          "moved",
           "checkInAt",
           "checkOutAt",
           "completedAt",

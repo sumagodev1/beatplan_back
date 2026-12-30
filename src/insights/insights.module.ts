@@ -42,8 +42,11 @@ import { MapService } from './map/map.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
+import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
+import { PlanReports } from './reports/datasets/plans.js';
 import { TrackingReports } from './reports/datasets/tracking.js';
+import { VisitReports } from './reports/datasets/visits.js';
 import { ReportAccess } from './reports/report-access.js';
 import { ReportDatasets } from './reports/report-datasets.js';
 import { ReportDefinitions } from './reports/report-definitions.js';
@@ -105,6 +108,9 @@ import { ReportsService } from './reports/reports.service.js';
     LeaveReports,
     ActivityReports,
     TrackingReports,
+    PlanReports,
+    VisitReports,
+    CustomerReports,
     CalendarItems,
     CalendarDaysOff,
     CalendarService,

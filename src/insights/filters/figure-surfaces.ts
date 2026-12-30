@@ -1,13 +1,7 @@
 import type { IsoDay } from '../../common/dates.js';
 import { AppError, invalid } from '../../common/errors/app-error.js';
 import type { DashboardFilter } from '../../contracts/dashboards.js';
-import {
-  CALENDAR_LAYERS,
-  type FILTER_FOR,
-  FILTER_KINDS,
-  type FilterKind,
-  MAP_LAYERS,
-} from '../../contracts/insights.js';
+import { CALENDAR_LAYERS, type FILTER_FOR, type FilterKind, MAP_LAYERS } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -28,7 +22,7 @@ import {
 import { derive, kpiAccess, type KpiFormula, type Viewer } from '../kpi/catalogue.js';
 import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
-import { refuseReport, reportSets } from '../reports/report-access.js';
+import { pickersOf, refuseReport, reportSets } from '../reports/report-access.js';
 import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { ALERT_ACCESS, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
@@ -103,13 +97,15 @@ async function kpiSets(c: SurfaceContext, key: string | undefined): Promise<stri
   throw new AppError('FORBIDDEN', 'You do not have access to this function');
 }
 
-const FILTER_OF: Record<FilterKind, DashboardFilter> = {
+/** The filters of dashboards by kind; no card takes a beat (reports do) */
+const FILTER_OF: Partial<Record<FilterKind, DashboardFilter>> = {
   NODE: 'nodeId',
   TERRITORY_NODE: 'territoryNodeId',
   TEAM: 'teamId',
   EMPLOYEE: 'userId',
   CUSTOMER: 'customerId',
 };
+const DASHBOARD_KINDS = Object.keys(FILTER_OF) as FilterKind[];
 
 /**
  * Every card of the dashboard that the person sees and that takes this kind of filter, with the keys that its data
@@ -124,9 +120,11 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
   const formulas = formulasOn(kpis, c.today);
   const show = { viewer: c.viewer, surfaces, kpis, today: c.today };
   const sets: KeySet[] = [];
+  const filter = FILTER_OF[c.kind];
+  if (!filter) return sets;
   for (const w of await widgetsOf(c.tx, t.id)) {
     const e = WIDGET_CATALOGUE[w.widget];
-    if (!cardOn(w, c.channel) || !shows(w, show) || !filtersOf(w, c.viewer).includes(FILTER_OF[c.kind])) continue;
+    if (!cardOn(w, c.channel) || !shows(w, show) || !filtersOf(w, c.viewer).includes(filter)) continue;
     const add = (keys: readonly string[], direct: boolean) => {
       for (const s of surfaces) {
         const all = [...new Set([s, ...keys, ...(c.kind === 'CUSTOMER' ? [PERM.customerView] : [])])];
@@ -157,7 +155,7 @@ async function reportOf(c: SurfaceContext, key: string | undefined) {
   return r;
 }
 async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
-  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer, 'VIEW');
   if (refusal) throw refuseReport(refusal);
   return sets;
 }
@@ -187,9 +185,12 @@ const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'
 /** B8 adds DATASET: one entry. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
-  DASHBOARD: { kinds: () => Promise.resolve(FILTER_KINDS), sets: dashboardSets },
-  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
-  CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
+  DASHBOARD: { kinds: () => Promise.resolve(DASHBOARD_KINDS), sets: dashboardSets },
+  REPORT: { kinds: async (c, key) => pickersOf((await reportOf(c, key)).def, c.viewer), sets: reportSetsOf },
+  CALENDAR: {
+    kinds: () => Promise.resolve(PLACE_KINDS),
+    sets: layerSets(CALENDAR_LAYERS.map(layerAccess)),
+  },
   MAP: {
     kinds: () => Promise.resolve(PLACE_KINDS),
     sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])),

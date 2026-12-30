@@ -58,7 +58,7 @@ const REFRESH_PEOPLE = 200;
 /** The caller of a calculation that nobody asked for */
 const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
-const SETTLED_BY_CLOSURE = 'pending_visits';
+export const SETTLED_BY_CLOSURE = 'pending_visits';
 
 /**
  * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and

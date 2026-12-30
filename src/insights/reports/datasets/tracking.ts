@@ -13,7 +13,7 @@ import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { among, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
-import { kpiParts, kpiTotal } from '../report-kpi.js';
+import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
 const COMPLIANCE = 'tracking_compliance_pct';
@@ -143,8 +143,8 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
 export const LIVE_GAPS = {
   /**
    * Person-days without stored gaps (today, and the past until the step `gaps` has filled it) whose positions one report
-   * reads for its filter by reason. More of them would end in REPORT_TIMEOUT: the days beyond it, the oldest ones, are
-   * "still being prepared" (BUILDING)
+   * reads for its filter by reason. More of them would end in REPORT_TIMEOUT: the past days beyond it, the oldest ones,
+   * are "still being prepared" (BUILDING)
    */
   max: 10_000,
 };
@@ -158,21 +158,25 @@ type LiveGaps = {
   days: IsoDay[];
 };
 
-/**
- * The filter by reason for the days without stored gaps: which of them have a gap with one of these reasons. The newest
- * whole days first, as many as `max` allows.
- */
-async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string[], max: number): Promise<LiveGaps> {
-  const due = Prisma.sql`FROM kpi_daily_facts t
+/** The person-days `t` of the run whose gaps are not stored although their positions are there. */
+const dueGaps = (run: ReportRun, rawFrom: IsoDay) => Prisma.sql`FROM kpi_daily_facts t
     WHERE t.edition = 'LIVE' AND t.tracking_gaps IS NULL AND t.expected_minutes > 0 AND t.date >= ${rawFrom}::date
       AND t.date BETWEEN ${run.days.from}::date AND ${run.days.to}::date ${among(run, Prisma.sql`t.user_id`)}`;
+
+/**
+ * The filter by reason for the days without stored gaps: which of them have a gap with one of these reasons. The newest
+ * whole days first, as many as `max` allows. Today always: its gaps are stored when it is over, so "still being prepared"
+ * would be said all day. If that takes too long, the answer is REPORT_TIMEOUT with the advice to narrow the filters.
+ */
+async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string[], max: number): Promise<LiveGaps> {
+  const due = dueGaps(run, rawFrom);
   const count = await tx.$queryRaw<{ day: string; n: number }[]>`
     SELECT t.date::text AS day, count(*)::int AS n ${due} GROUP BY 1 ORDER BY 1 DESC`;
   let since: IsoDay | null = null;
   let sum = 0;
   for (const { day, n } of count) {
     sum += n;
-    if (sum > max) break;
+    if (sum > max && day < run.c.today) break;
     since = day;
   }
   if (!since) return { since, users: [], days: [] };
@@ -228,13 +232,21 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
       { key: '__why', of: 'compliance' },
       ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
     ],
-    kpis: { compliance: COMPLIANCE },
+    kpis: { compliance: { code: COMPLIANCE } },
     filterColumns: { below: 'compliance' },
     filters: ['below', 'reason'],
     // asked for a reason, a day whose gaps nobody knows (any more or yet) may be a row or not
     presence: { always: '__shown', also: {} },
     unsure: '__open',
     once: (run) => reasonsOf(run) !== null,
+    // a file takes only stored gaps, and those of today: the step `gaps` is filling the others
+    async waits(run, tx) {
+      if (!reasonsOf(run)) return false;
+      const { rawFrom } = await facts.cuts(tx, { tenantId: run.c.auth.tenantId, today: run.c.today });
+      const [x] = await tx.$queryRaw<{ waits: boolean }[]>`
+        SELECT EXISTS (SELECT 1 ${dueGaps(run, rawFrom)} AND t.date < ${run.c.today}::date) AS waits`;
+      return x!.waits;
+    },
     figures: true,
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     async source(run, tx) {
@@ -244,16 +256,9 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
       const daily = dailyFacts(run, all, { raw: ['tracking_rule', 'tracking_gaps'] });
       const f = (m: string) => Prisma.raw(`f."${factColumn(all, m)}"`);
       const why = (m: string) => Prisma.raw(`f."${factColumn(all, m)}__r"`);
-      // the version in force on the day decides, as the figure of that day alone has it; the newest part first
+      // the version in force on the day decides, as the figure of that day alone has it
       const byDay = (of: (x: KpiFormula) => Prisma.Sql, none: Prisma.Sql) =>
-        parts.length
-          ? Prisma.sql`CASE ${Prisma.join(
-              [...parts]
-                .reverse()
-                .map((p) => Prisma.sql`WHEN f.date >= ${p.from}::date THEN ${p.formula ? of(p.formula) : none}`),
-              ' ',
-            )} END`
-          : none;
+        byPart(parts, Prisma.sql`f.date`, of, none);
       const value = byDay((x) => formulaSql(x, f)?.value ?? Prisma.sql`NULL::numeric`, Prisma.sql`NULL::numeric`);
       const lost = byDay((x) => worstOf(ownMeasures(x).map(why)), Prisma.sql`NULL::text`);
       const asked = reasons && (await live(run, tx, rawFrom, reasons));

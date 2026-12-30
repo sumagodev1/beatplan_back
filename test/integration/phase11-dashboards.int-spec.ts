@@ -877,6 +877,9 @@ describeDb('Phase 11 B5 — dashboards', () => {
       { name: 'Cust Gone', inactive: true },
     ]);
     expect((await get('worker', '/insights/filter-options', q)).status).toBe(404);
+    // a beat is a choice of reports only
+    const beats = await get('manager', '/insights/filter-options', { for: 'DASHBOARD', key: 'MANAGER', kind: 'BEAT' });
+    expect([beats.status, beats.body.data.available, beats.body.data.items]).toEqual([200, false, []]);
     expect((await get('manager', '/insights/filter-options', { for: 'DASHBOARD', kind: 'NODE' })).status).toBe(400);
   });
 
