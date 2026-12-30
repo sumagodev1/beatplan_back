@@ -1,4 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { WeekClosureService } from '../../src/planning/week-closure.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { D, figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
 import { addFixTargets, addFixViewer, FIX } from '../fixtures/kpi-fix.js';
 import {
@@ -10,6 +14,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Subject = { kind: 'NODE' | 'USER'; id: string; code: string | null; name: string };
 type Line = { cells: Record<string, unknown>; reasons?: Record<string, string> };
@@ -38,6 +43,7 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
   let o: FigureOrg;
   let types: Awaited<ReturnType<typeof addFixTargets>>;
   const s: Record<string, WebSession> = {};
+  const ids: Record<string, string> = {};
 
   beforeAll(async () => {
     h = await createHarness();
@@ -51,6 +57,15 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
         places: [['ORG_REPORTING', f.nodes.north]],
         grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, 'target.record.view', 'visit.record.view'] }],
       },
+      // one level below the root only (depth 1): North and South, not what lies deeper
+      shallow: {
+        name: 'Target viewer shallow',
+        mobile: '9000007863',
+        places: [['ORG_REPORTING', f.nodes.root]],
+        grants: [
+          { scope: 'REPORTING_SUBTREE', depth: 1, keys: [...STANDARD, 'target.record.view', 'visit.record.view'] },
+        ],
+      },
       // sees the targets of everybody, but none of the figures behind them
       blind: {
         name: 'Target viewer blind',
@@ -61,6 +76,7 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
     };
     for (const v of Object.values(viewers)) await addFixViewer(h, f, v);
     s.admin = await o.start();
+    ids.admin = (await h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, email: f.T.adminEmail } })).id;
     for (const [k, v] of Object.entries(viewers)) s[k] = await webLogin(h, f.T.code, v.mobile, DEMO_PASSWORD);
     const night = { rolloverDay: D(FIX.today) };
     await h.owner.kpiFactState.upsert({
@@ -100,6 +116,8 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
       .post('/api/v1/reports/RPT-23/run')
       .set(s[who]!.headers)
       .send({ pageSize: 100, ...body, filters: { period: WEEK, ...body.filters } });
+  /** Files are made with the rights of the organization's admin, the caller of `run` */
+  const exporter = () => ({ tenantId: o.tenantId, userId: ids.admin! });
   const run = async (...a: Parameters<typeof post>): Promise<Run> => {
     const r = await post(...a);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
@@ -191,6 +209,93 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
     expect(both.totals.cells.actual ?? null).toBeNull();
   });
 
+  it('totals: only one type with a chosen node; none without a node, none over two types', async () => {
+    const values = (r: Run) => VALUES.map((k) => r.totals.cells[k] ?? null);
+    const empty = VALUES.map(() => null);
+    // no node: never a total, whatever the types
+    for (const t of [undefined, [types.visits], [types.visits, types.sales]]) {
+      const r = await run({ filters: t ? { target_type: t } : {} });
+      expect(values(r), JSON.stringify(t)).toEqual(empty);
+      expect(r.totals.cells.subject ?? null).toBeNull();
+    }
+    // a node: with one type its own figures; with none chosen only when its rows have a single type; never over two
+    const one = await run({ filters: { nodeId: o.f.nodes.north, target_type: [types.visits] } });
+    expect(values(one)).not.toEqual(empty);
+    const none = await run({ filters: { nodeId: o.f.nodes.north } });
+    const kinds = new Set(none.rows.map((x) => (x.cells.target_type as { code: string }).code));
+    expect(kinds.size).toBeGreaterThan(1);
+    expect(values(none)).toEqual(empty);
+    const two_ = await run({ filters: { nodeId: o.f.nodes.north, target_type: [types.visits, types.sales] } });
+    expect(values(two_)).toEqual(empty);
+    // "one type among the rows" means all rows of the list, never those of a page: a file reads its rows one at a time
+    // and its totals from a page of one row (pages of the screen are 25 rows at least)
+    const file = await reportFile(
+      h,
+      exporter(),
+      'RPT-23',
+      { filters: { period: WEEK, nodeId: o.f.nodes.north } } as object,
+      1,
+    );
+    expect(file.batches).toBeGreaterThan(1);
+    const typeOf = (x: { cells: Record<string, unknown> }) => (x.cells.target_type as { code: string }).code;
+    expect(new Set(file.rows.map(typeOf)).size).toBeGreaterThan(1);
+    expect(VALUES.map((k) => file.totals.cells[k] ?? null)).toEqual(empty);
+    // South's rows have one type only: its own figures without choosing the type
+    const south = await run({ filters: { nodeId: o.f.nodes.south } });
+    expect(new Set(south.rows.map((x) => (x.cells.target_type as { code: string }).code))).toEqual(
+      new Set([types.sales]),
+    );
+    const own = (await route({ kind: 'NODE', id: o.f.nodes.south } as Subject)).find(
+      (i) => i.typeCode === types.sales,
+    )!;
+    expect(south.totals.cells).toMatchObject({
+      subject: { kind: 'NODE', id: o.f.nodes.south },
+      target: two(own.target),
+      actual: two(own.actual),
+    });
+  });
+
+  it('node, type and level filter together; the order of the tree both ways and over several pages', async () => {
+    const { levelId } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: o.f.nodes.north } });
+    const level = await h.owner.hierarchyLevel.findUniqueOrThrow({ where: { id: levelId } });
+    const all = await run({ filters: { nodeId: o.f.nodes.north } });
+    const both = await run({ filters: { nodeId: o.f.nodes.north, target_type: [types.visits], level: [level.key] } });
+    expect(both.rows.map((x) => x.key)).toEqual(
+      all.rows
+        .filter((x) => (x.cells.target_type as { code: string }).code === types.visits)
+        .filter((x) => (x.cells.subject as Subject).kind === 'NODE')
+        .map((x) => x.key),
+    );
+    expect(both.rows.map((x) => x.key)).toEqual([`NODE:${o.f.nodes.north}:${types.visits}`]);
+    // DESC is ASC turned round; pages of three are the whole list in order
+    const asc = (await run({ sort: { key: 'subject', dir: 'ASC' } })).rows.map((x) => x.key);
+    const desc = (await run({ sort: { key: 'subject', dir: 'DESC' } })).rows.map((x) => x.key);
+    const bySubject = (keys: string[]) => keys.map((k) => k.split(':').slice(0, 2).join(':'));
+    expect(bySubject(desc)).toEqual(
+      bySubject(asc)
+        .filter((k, i, l) => l.indexOf(k) === i)
+        .reverse()
+        .flatMap((k) => bySubject(asc).filter((x) => x === k)),
+    );
+    for (const dir of ['ASC', 'DESC'] as const) {
+      const whole = (await run({ sort: { key: 'subject', dir } })).rows.map((x) => x.key);
+      expect(whole.length).toBeGreaterThan(6);
+      // the pages of the screen hold 25 rows at least: the batches of a file go over the same order, 3 rows at a time
+      const file = await reportFile(
+        h,
+        exporter(),
+        'RPT-23',
+        { filters: { period: WEEK }, sort: { key: 'subject', dir } } as object,
+        3,
+      );
+      expect(file.batches, dir).toBeGreaterThan(2);
+      expect(
+        file.rows.map((x) => x.key),
+        dir,
+      ).toEqual(whole);
+    }
+  });
+
   it('a level names nodes only; a search finds a subject by name', async () => {
     const { levelId } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: o.f.nodes.north } });
     const level = await h.owner.hierarchyLevel.findUniqueOrThrow({ where: { id: levelId } });
@@ -207,6 +312,11 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
     expect(names.has('North')).toBe(true);
     expect(names.has('South')).toBe(false);
     await sameAsRoute(r, 'north');
+    // a limited depth: every row is what the route answers the same caller, and nothing deeper is a row
+    const shallow = await run({}, 'shallow');
+    expect(shallow.rows.length).toBeGreaterThan(0);
+    await sameAsRoute(shallow, 'shallow');
+    expect(shallow.rows.length).toBeLessThanOrEqual((await run()).rows.length);
   });
 
   it('a target whose figures are not open: the target with NOT_OPEN beside it, never a value', async () => {
@@ -220,14 +330,63 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
   });
 
   it('the period is one week or one month; another organization sees none of it', async () => {
-    const bad = await post({ filters: { period: { from: FIX.from, to: FIX.days[2] } } });
-    expect(bad.status).toBe(400);
-    expect(JSON.stringify(bad.body)).toContain('filters.period');
+    // 3, 6 and 8 days, 31 days across two months, seven days from the wrong weekday: never a week or a month
+    for (const period of [
+      { from: FIX.from, to: FIX.days[2] },
+      { from: FIX.from, to: FIX.days[5] },
+      { from: FIX.from, to: '2027-01-11' },
+      { from: '2027-01-15', to: '2027-02-14' },
+      { from: FIX.days[1], to: '2027-01-11' },
+    ]) {
+      const bad = await post({ filters: { period } });
+      expect([bad.status, bad.body.error?.details], JSON.stringify(period)).toEqual([
+        400,
+        [{ path: 'filters.period', code: 'NOT_ALLOWED' }],
+      ]);
+    }
+    // a week that is not stored: no rows, nothing made
+    const periods = await h.owner.planningPeriod.count({ where: { tenantId: o.tenantId } });
+    expect((await run({ filters: { period: { from: '2027-03-01', to: '2027-03-07' } } })).rows).toEqual([]);
+    expect(await h.owner.planningPeriod.count({ where: { tenantId: o.tenantId } })).toBe(periods);
     // a month without targets: no rows
     expect((await run({ filters: { period: { from: '2027-02-01', to: '2027-02-28' } } })).rows).toEqual([]);
     const T = await seedTestTenant(h, 'RPTTF');
     s.foreign = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
     expect((await run({}, 'foreign')).rows).toEqual([]);
     expect((await post({ filters: { nodeId: o.f.nodes.north } }, 'foreign')).status).toBe(404);
+  });
+
+  // closes the week of the fixture: keep it last
+  it('a closed week: frozen, and the values stay when late work comes in', async () => {
+    const live = await run();
+    await h.app
+      .get(PrismaService)
+      .withTenant(
+        o.tenantId,
+        (t) => h.app.get(WeekClosureService).closeIn(t, o.tenantId, o.f.periods.week, null, FIX.today),
+        {
+          timeoutMs: 120_000,
+        },
+      );
+    const closed = await run();
+    expect(closed.rows.map((x) => x.key)).toEqual(live.rows.map((x) => x.key));
+    expect(closed.rows.some((x) => x.cells.frozen === true)).toBe(true);
+    await sameAsRoute(closed);
+    // late: one more completed visit of A in the closed week, its day recalculated
+    const v = await h.owner.visit.findFirstOrThrow({
+      where: { tenantId: o.tenantId, userId: o.f.users.A, plannedDate: { gte: D(FIX.from), lte: D(FIX.to) } },
+    });
+    await h.owner.visit.create({
+      data: { ...v, id: randomUUID(), sequence: 96, syncXid: undefined } as Parameters<
+        typeof h.owner.visit.create
+      >[0]['data'],
+    });
+    await h.app
+      .get(InsightsFactsJob)
+      .runTenant(o.tenantId, { day: FIX.today, hhmm: '10:00', now: new Date(FIX.now), only: ['marks'] });
+    const late = await run();
+    const frozenRows = (r: Run) => r.rows.filter((x) => x.cells.frozen === true).map(ofRow);
+    expect(frozenRows(late)).toEqual(frozenRows(closed));
+    await sameAsRoute(late);
   });
 });

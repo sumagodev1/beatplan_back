@@ -594,12 +594,19 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           const r = rows.find((o) => o.key === `NODE:${x}:KM`)!;
           return { ...r.cells, subject: (r.cells.subject as { name: string }).name, reasons: r.reasons ?? {} };
         };
+        const logged = () =>
+          h.owner.locationAccessAudit.findMany({ where: { tenantId: f.tenantId, kind: 'DISTANCE_VIEW' } });
+        const seen = new Set((await logged()).map((r) => r.id));
         const screen = await h
           .http()
           .post('/api/v1/reports/RPT-23/run')
           .set(lead.headers)
           .send({ pageSize: 50, ...input });
         expect(screen.status, JSON.stringify(screen.body)).toBe(200);
+        // the page writes the access log of the distance it shows, as the caller
+        const onPage = (await logged()).filter((r) => !seen.has(r.id));
+        expect(onPage.length).toBeGreaterThan(0);
+        expect(new Set(onPage.map((r) => r.actorUserId))).toEqual(new Set([leadId]));
         const shown = screen.body.data as Rpt23;
         expect(row(shown.rows)).toEqual({
           subject: 'GX',
@@ -612,8 +619,6 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         });
         // the chosen node's own figures are the totals, and they name it
         expect(shown.totals.cells).toMatchObject({ subject: { kind: 'NODE', id: x }, actual: '48.00' });
-        const logged = () =>
-          h.owner.locationAccessAudit.findMany({ where: { tenantId: f.tenantId, kind: 'DISTANCE_VIEW' } });
         const before = new Set((await logged()).map((r) => r.id));
         const file = await reportFile(h, { tenantId: f.tenantId, userId: leadId }, 'RPT-23', input, 2);
         // the figures of the file write the access log themselves, as the person who asked for it (`behind` stays empty)
