@@ -1495,4 +1495,96 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     noPlace(other);
     expect(other.data.results[0]!.status).not.toBe('ACCEPTED');
   });
+  it('second review: a photo deleted while its copy is made leaves no copy and no link', async () => {
+    const st = h.app.get(FileStorageAdapter);
+    const id = await upload(jpegWithExif());
+    const f = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id } });
+    const read = st.read.bind(st);
+    st.read = async (k: string) => {
+      const x = await read(k);
+      // meanwhile the file is deleted, and the daily purge has already run
+      await h.owner.fileMetadata.update({ where: { id }, data: { deletedAt: new Date(), purgedAt: new Date() } });
+      await st.delete(f.storageKey);
+      return x;
+    };
+    try {
+      const r = await h
+        .http()
+        .post(`${api}/files/${id}/presign-download`)
+        .set({ ...s.lead!.headers, 'Idempotency-Key': randomUUID() });
+      expect(r.status, JSON.stringify(r.body)).toBe(404);
+      expect(await st.head(`${f.storageKey}.noposition`)).toBeFalsy();
+    } finally {
+      st.read = read;
+    }
+  });
+
+  it('second review: the form on a visit page is of the person who filled it in; form routes log exact places shown', async () => {
+    const o = h.owner;
+    const { tenantId } = org;
+    await o.formDefinition.upsert({
+      where: { tenantId_key: { tenantId, key: 'rps_joint' } },
+      create: {
+        tenantId,
+        key: 'rps_joint',
+        labels: { en: 'Joint' },
+        purpose: 'visit',
+        status: 'ACTIVE' as never,
+        publishedVersion: 1,
+      },
+      update: {},
+    });
+    const sub = await o.formSubmission.create({
+      data: {
+        tenantId,
+        formKey: 'rps_joint',
+        formVersion: 1,
+        entityKey: 'visit',
+        recordId: visits.D640!,
+        data: { place: { lat: LAT, lng: LNG } },
+        submittedBy: org.p.Joint!,
+        operationId: randomUUID(),
+      },
+    });
+    await o.visit.update({ where: { id: visits.D640! }, data: { formSubmissionId: sub.id } });
+    try {
+      // follows Pos (the person of the visit) with the key, but not Joint
+      const node = await o.nodeUserAssignment.findFirstOrThrow({
+        where: { tenantId, userId: org.p.Pos!, treeKey: 'ORG_REPORTING' },
+      });
+      await addFixViewer(h, org.f, {
+        name: 'Own team',
+        mobile: '9000008394',
+        places: [['ORG_REPORTING', node.nodeId]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...KEYS, 'gps.timeline.view', 'form.submission.view'] }],
+      });
+      const team = await webLogin(h, org.f.T.code, '9000008394', DEMO_PASSWORD);
+      const page = await get(team, `/admin/visits/${visits.D640}`);
+      expect(page.status, JSON.stringify(page.body)).toBe(200);
+      const d = page.body.data as {
+        checkInLat: number | null;
+        form: { values: unknown } | null;
+        positionsHidden?: true;
+      };
+      expect(d.checkInLat).not.toBeNull(); // Pos is followed
+      expect(d.form!.values).toEqual({ place: { lat: null, lng: null } });
+      expect(d.positionsHidden).toBe(true);
+      // the form routes: exact for who follows Joint, with one row of the location log
+      const mgr = await webLogin(h, org.f.T.code, '9000008399', DEMO_PASSWORD);
+      const logs = () =>
+        o.locationAccessAudit.findMany({ where: { tenantId, kind: 'FORM_ANSWER', subjectUserId: org.p.Joint! } });
+      const before = (await logs()).length;
+      const one = await ok<{ data: unknown }>(mgr, `/forms/submissions/${sub.id}`);
+      expect(one.data).toEqual({ place: { lat: LAT, lng: LNG } });
+      expect((await logs()).length).toBe(before + 1);
+      // the visit page of the same viewer logs the form's person as well
+      const pageLogs = () =>
+        o.locationAccessAudit.findMany({ where: { tenantId, kind: 'VISIT_DETAIL', subjectUserId: org.p.Joint! } });
+      const b2 = (await pageLogs()).length;
+      await get(s.mgr!, `/admin/visits/${visits.D640}`).expect(200);
+      expect((await pageLogs()).length).toBe(b2 + 1);
+    } finally {
+      await o.visit.update({ where: { id: visits.D640! }, data: { formSubmissionId: null } });
+    }
+  });
 });
