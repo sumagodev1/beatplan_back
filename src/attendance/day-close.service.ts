@@ -88,7 +88,12 @@ export class DayCloseService implements OnModuleInit {
     let n = 0;
     for (const day of days) {
       if (waits(s.wait, day) || idle.has(day) || (s.moduleOffThrough && day <= s.moduleOffThrough)) continue;
-      n += (await this.closeDay(inTx, tenantId, s.tz, day, now, {})).created;
+      // after a wait this step can reach a missed day before the catch-up does: the day is caught up all the same, with
+      // the longer window for corrections and its audit row
+      const late = day > s.closedThrough && day < addDays(today, -1);
+      const { created } = await this.closeDay(inTx, tenantId, s.tz, day, now, late ? { event: { catchUp: true } } : {});
+      if (late && created) await inTx((tx) => this.caughtUp(tx, tenantId, day, created));
+      n += created;
     }
     return n;
   }
@@ -215,15 +220,18 @@ export class DayCloseService implements OnModuleInit {
       await tx.$executeRaw`
         UPDATE attendance_close_state SET closed_through = ${day}::date, day_rows = 0, updated_at = now()
          WHERE tenant_id = ${tenantId}::uuid`;
-      if (s.n)
-        await this.audit.record(tx, {
-          tenantId,
-          actorUserId: null,
-          action: 'attendance.day_close_caught_up',
-          entity: 'attendance',
-          after: { date: day, created: s.n },
-        });
+      if (s.n) await this.caughtUp(tx, tenantId, day, s.n);
       return true;
+    });
+  }
+
+  private caughtUp(tx: Tx, tenantId: string, day: IsoDay, created: number): Promise<unknown> {
+    return this.audit.record(tx, {
+      tenantId,
+      actorUserId: null,
+      action: 'attendance.day_close_caught_up',
+      entity: 'attendance',
+      after: { date: day, created },
     });
   }
 

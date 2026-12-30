@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { DayCloseService } from '../../src/attendance/day-close.service.js';
-import { addDays, dateToDay } from '../../src/common/dates.js';
-
+import { addDays, dateToDay, todayIn } from '../../src/common/dates.js';
 import { FieldMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
@@ -289,11 +288,11 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
       expect([s.waitFrom, s.waitTo, s.waitUntil]).toEqual([null, null, null]);
       // the hourly step filled the last 3 days (14, 15 and 16 November), the catch-up the 12 days before
       expect(r.daysCaughtUp).toBe(15);
-      const audited = await o.audits('attendance.day_close_caught_up');
-      expect(audited.map((a) => a.date)).toEqual(
-        Array.from({ length: 12 }, (_, i) => addDays(FROM, i)), // 2 to 13 November
-      );
-      expect(audited.reduce((n, a) => n + (a.created as number), 0)).toBe(r.rowsCaughtUp);
+      // each day that was closed too late has its audit row, whichever step closed it; the 16th was closed in time
+      const audited = (await o.audits('attendance.day_close_caught_up')).filter((a) => String(a.date) >= FROM);
+      expect(audited.map((a) => a.date)).toEqual(Array.from({ length: 14 }, (_, i) => addDays(FROM, i)));
+      const caughtUp = audited.slice(0, 12); // 2 to 13 November
+      expect(caughtUp.reduce((n, a) => n + (a.created as number), 0)).toBe(r.rowsCaughtUp);
       expect(await quiet(o.tenantId)).toEqual(before);
       const ev = await h.owner.attendanceEvent.findMany({
         where: { tenantId: o.tenantId, kind: 'DAY_CLOSED', date: D('2026-11-05') },
@@ -386,6 +385,52 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
   });
 
   describe('when it waits, and how far it goes back', () => {
+    it('a day that waited is a caught-up day, also when the hourly step reaches it first', async () => {
+      const o = await org('B3EH', { A: {} });
+      const { policyDefaults } = await h.owner.tenant.findUniqueOrThrow({ where: { id: o.tenantId } });
+      const pd = policyDefaults as Record<string, Record<string, unknown>>;
+      await h.owner.tenant.update({
+        where: { id: o.tenantId },
+        data: { policyDefaults: { ...pd, attendance: { ...pd.attendance, correctionWindowDays: 1 } } },
+      });
+      await o.run('2026-11-02', '08:00');
+      await o.run('2026-11-05', '10:00'); // back after a stop: the 2nd to the 4th wait for the phones
+      await o.run('2026-11-05', '23:30');
+      expect(await o.days('A', '2026-11-02', '2026-11-04')).toEqual({});
+      await o.run('2026-11-06', '00:20');
+      expect(await o.days('A', '2026-11-02', '2026-11-05')).toEqual({ '2026-11-05': 'ABSENT' });
+      // the wait is over: the hourly step reaches the 3rd and the 4th before the catch-up does
+      await o.run('2026-11-06', '10:10');
+      expect(await o.days('A', '2026-11-02', '2026-11-06')).toEqual({
+        '2026-11-02': 'ABSENT',
+        '2026-11-03': 'ABSENT',
+        '2026-11-04': 'ABSENT',
+        '2026-11-05': 'ABSENT',
+      });
+      const events = await h.owner.attendanceEvent.findMany({
+        where: { tenantId: o.tenantId, kind: 'DAY_CLOSED', date: { gte: D('2026-11-02') } },
+        orderBy: { date: 'asc' },
+      });
+      const late = (e: (typeof events)[number]) => (e.data as { catchUp?: boolean }).catchUp ?? false;
+      expect(events.map((e) => [dateToDay(e.date), late(e)])).toEqual([
+        ['2026-11-02', true],
+        ['2026-11-03', true],
+        ['2026-11-04', true],
+        ['2026-11-05', false], // yesterday, closed in time
+      ]);
+      expect((await o.audits('attendance.day_close_caught_up')).slice(-3)).toEqual(
+        ['2026-11-02', '2026-11-03', '2026-11-04'].map((date) => ({ date, created: 1 })),
+      );
+      // with a window of one day the person can still correct them
+      const phone = await login(h, o.T.code, '9000000101');
+      const r = await h
+        .http()
+        .post('/api/v1/mobile/attendance/corrections')
+        .set({ ...phone.headers, 'Idempotency-Key': randomUUID() })
+        .send({ date: '2026-11-03', kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    });
+
     it('a stop shorter than an hour, or within one day, does not wait', async () => {
       const o = await org('B3EW', { A: {} });
       await o.run('2026-11-02', '08:00');
@@ -629,6 +674,54 @@ describeDb('Phase 11 B3e — day close that catches up (§2.6)', () => {
       });
       expect((await o.state()).refreshFrom).toBeNull();
     });
+  });
+
+  it('a new calendar for one person from today reads the days again from today, not from the start of the old one', async () => {
+    const o = await org('B3EJ', { A: {} });
+    const calendars = await Promise.all(
+      ['ONE', 'TWO'].map((code) =>
+        h.owner.calendar.create({ data: { tenantId: o.tenantId, code, name: code, isDefault: false } }),
+      ),
+    );
+    const mine = { tenantId: o.tenantId, userId: o.id.A! };
+    const old = await h.owner.employeeCalendar.create({
+      data: { ...mine, calendarId: calendars[0]!.id, effectiveFrom: D('2026-01-01') },
+    });
+    const day = (n: number) => addDays(todayIn('Asia/Kolkata'), n);
+    const asked = async (change: () => Promise<unknown>) => {
+      await h.owner.attendanceCloseState.upsert({
+        where: { tenantId: o.tenantId },
+        create: { tenantId: o.tenantId },
+        update: { refreshFrom: null },
+      });
+      await change();
+      const { refreshFrom } = await o.state();
+      return refreshFrom && dateToDay(refreshFrom);
+    };
+    const end = (to: string | null) =>
+      h.owner.employeeCalendar.update({ where: { id: old.id }, data: { effectiveTo: to && D(to) } });
+    // the old one ends yesterday, the new one begins today
+    expect(await asked(() => end(day(-1)))).toBe(day(0));
+    expect(
+      await asked(() =>
+        h.owner.employeeCalendar.create({
+          data: { ...mine, calendarId: calendars[1]!.id, effectiveFrom: D(day(0)) },
+        }),
+      ),
+    ).toBe(day(0));
+    await h.owner.employeeCalendar.deleteMany({ where: { ...mine, effectiveTo: null } });
+    // the end moves back and forth: from the day after the earlier one
+    expect(await asked(() => end(day(-10)))).toBe(day(-9));
+    expect(await asked(() => end(day(-3)))).toBe(day(-9));
+    expect(await asked(() => end(null))).toBe(day(-2));
+    // an end still to come changes no closed day
+    expect(await asked(() => end(day(5)))).toBeNull();
+    // anything else about the row: from its start
+    expect(
+      await asked(() =>
+        h.owner.employeeCalendar.update({ where: { id: old.id }, data: { calendarId: calendars[1]!.id } }),
+      ),
+    ).toBe('2026-01-01');
   });
 
   it('the calendar of one person and a new weekly off reach the closed days too; a day to come does nothing', async () => {

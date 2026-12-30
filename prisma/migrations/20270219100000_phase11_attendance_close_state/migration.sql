@@ -54,7 +54,12 @@ BEGIN
   ELSIF TG_OP = 'DELETE' THEN
     PERFORM attendance_refresh_from(o.tenant_id, min(o.effective_from)) FROM old_rows o GROUP BY o.tenant_id;
   ELSE
-    PERFORM attendance_refresh_from(n.tenant_id, min(LEAST(o.effective_from, n.effective_from)))
+    -- only the end moved (a new calendar from today ends the old one yesterday): the days up to the earlier end are the
+    -- same as before; at least one of the two ends is a day, or nothing would have changed
+    PERFORM attendance_refresh_from(n.tenant_id, min(
+        CASE WHEN (o.user_id, o.calendar_id, o.effective_from) IS NOT DISTINCT FROM (n.user_id, n.calendar_id, n.effective_from)
+             THEN LEAST(o.effective_to, n.effective_to) + 1
+             ELSE LEAST(o.effective_from, n.effective_from) END))
       FROM old_rows o JOIN new_rows n ON n.id = o.id
      WHERE (o.user_id, o.calendar_id, o.effective_from, o.effective_to)
            IS DISTINCT FROM (n.user_id, n.calendar_id, n.effective_from, n.effective_to)
