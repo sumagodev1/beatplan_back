@@ -1,7 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
-import { among, ReportDatasets } from '../report-datasets.js';
+import { among, inDays, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, summaryGap } from '../report-facts.js';
 import type { ReportDataset } from '../report-types.js';
 
@@ -42,6 +42,7 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
   },
   filters: ['no_visits'],
   figures: true,
+  once: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
     const { from, to } = run.days;
@@ -58,7 +59,7 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
              LEAST(a.check_in_at, v.first_at, j.first_at, fs.first_at) AS first_at,
              GREATEST(a.check_in_at, a.check_out_at, v.last_at, j.last_at, fs.last_at) AS last_at,
              a.status_code AS status, COALESCE(j.n, 0) AS joint, COALESCE(fs.n, 0) AS forms,
-             CASE WHEN ${summaryGap(run)} IS NULL THEN COALESCE(jsonb_array_length(s.stops), 0) END AS stops,
+             CASE WHEN ${summaryGap(run)} IS NULL THEN COALESCE(s.stops, 0) END AS stops,
              ${summaryGap(run)} AS "stops__r", COALESCE(ex.amount, 0) AS expenses,
              COALESCE(f.attended_days > 0 AND f.completed_visits = 0 AND j.n IS NULL, FALSE) AS no_visits,
              COALESCE(a.id IS NOT NULL OR v.first_at IS NOT NULL OR j.n > 0 OR fs.n > 0 OR f.working_day > 0
@@ -66,8 +67,13 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
              COALESCE(f.tasks_closed > 0, FALSE) AS "__tasks", COALESCE(ex.amount <> 0, FALSE) AS "__expenses",
              COALESCE(s.id IS NOT NULL OR f.distance_km > 0, FALSE) AS "__located"
         FROM ${dailyFacts(run, [...Object.values(FACTS), 'attended_days', 'working_day'])} f
-        LEFT JOIN attendance_days a ON a.user_id = f.user_id AND a.date = f.date AND a.deleted_at IS NULL
-        LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+        -- OFFSET 0: read once for the period, not once per row of the facts
+        LEFT JOIN (SELECT a.id, a.user_id, a.date, a.check_in_at, a.check_out_at, a.status_code FROM attendance_days a
+                    WHERE a.deleted_at IS NULL AND ${inDays(run, Prisma.sql`a.date`)} ${among(run, Prisma.sql`a.user_id`)}
+                   OFFSET 0) a ON a.user_id = f.user_id AND a.date = f.date
+        LEFT JOIN (SELECT s.id, s.user_id, s.date, jsonb_array_length(s.stops) AS stops FROM location_daily_summaries s
+                    WHERE ${inDays(run, Prisma.sql`s.date`)} ${among(run, Prisma.sql`s.user_id`)}
+                   OFFSET 0) s ON s.user_id = f.user_id AND s.date = f.date
         LEFT JOIN (SELECT v.user_id, ${local(Prisma.sql`v.check_in_at`)} AS date, min(v.check_in_at) AS first_at,
                           max(GREATEST(v.check_in_at, v.check_out_at)) AS last_at
                      FROM visits v WHERE v.deleted_at IS NULL AND ${inside(Prisma.sql`v.check_in_at`)}

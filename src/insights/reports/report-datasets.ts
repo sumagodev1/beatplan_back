@@ -6,6 +6,10 @@ import type { ReportDataset, ReportDef, ReportRun } from './report-types.js';
 export const among = (run: ReportRun, user: Prisma.Sql): Prisma.Sql =>
   run.only ? Prisma.sql`AND ${user} = ANY(${run.only}::uuid[])` : Prisma.empty;
 
+/** The day lies in the period of the run. */
+export const inDays = (run: ReportRun, day: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`${day} BETWEEN ${run.days.from}::date AND ${run.days.to}::date`;
+
 /** Datasets of the standard reports, registered by their modules when the server starts (B6a to B6c, industry packs). */
 @Injectable()
 export class ReportDatasets {

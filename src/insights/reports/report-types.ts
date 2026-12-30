@@ -167,11 +167,18 @@ export type ReportDataset = {
   after?(run: ReportRun): { column: string; where: (value: Prisma.Sql) => Prisma.Sql } | null;
   /** Why the figures of the whole period are not complete: their totals are then empty with this reason (§2.6) */
   gap?(run: ReportRun): string | null;
+  /**
+   * With a gap: `user_id` and `day` of the rows that are missing because of it. Left out: rows are made from the figures
+   * of single days, so with a gap they can always be missing
+   */
+  missing?(run: ReportRun): Prisma.Sql;
   /** Own filters it understands */
   filters: readonly string[];
   /** Rows that come from the daily facts: open changes are calculated first and `asOf` is that of the figures */
   figures?: boolean;
   source(run: ReportRun, tx: Tx): Promise<Prisma.Sql> | Prisma.Sql;
+  /** The rows are expensive and have few columns that only some answers need: they are made once per answer */
+  once?: true;
   /** Days that the KPI columns of a row cover; left out: its own day */
   daysOf?(run: ReportRun, row: RawRow): { from: IsoDay; to: IsoDay };
   /** Total of a column that is not a sum; `r(name)` is a column of `source`, empty in rows that are not shown */

@@ -9,7 +9,7 @@ import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
 import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
 import { ReportAccess } from './report-access.js';
-import type { ColumnDef, ColumnType, FactPlace, RawRow, ReportDataset, ReportRun } from './report-types.js';
+import type { ChartDef, ColumnDef, ColumnType, FactPlace, RawRow, ReportDataset, ReportRun } from './report-types.js';
 
 export type Sort = { key: string; dir: 'ASC' | 'DESC' };
 export type HiddenWhy = (typeof HIDDEN_WHY)[number];
@@ -25,6 +25,13 @@ export type Totals = {
 /** Where a batch ended: the values of the order columns, as text. */
 export type ReportCursor = (string | null)[];
 type OrderTerm = { sql: Prisma.Sql; dir: 'ASC' | 'DESC'; cast: string };
+/** A point of the chart; `behind`: up to two other people whose movement is in it */
+export type ChartPoint = { key: string; values: (string | null)[]; behind: string[] | null };
+const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
+  Prisma.join(
+    terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
+    ', ',
+  );
 
 /** Up to so many people the sources are asked for these people only (`ReportRun.only`) */
 const FEW = 2_000;
@@ -71,11 +78,10 @@ export class ReportReader {
    */
   async rows(tx: Tx, run: ReportRun, ds: ReportDataset, q: string | undefined): Promise<Prisma.Sql> {
     const today = run.c.today;
-    const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+    const wanted = this.wanted(run, q);
     const who = [
       ...(this.access.all(run.open) ? [] : [this.access.person(run.open, Prisma.sql`u.id`, today)]),
-      ...(run.includeInactive ? [] : [Prisma.sql`u.status = 'ACTIVE'`]),
-      ...(like ? [Prisma.sql`(u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})`] : []),
+      ...wanted,
     ];
     const s = await ds.source(
       { ...run, only: await this.few(tx, run, who, []), inside: (f) => this.placed(run, null, f) },
@@ -117,22 +123,48 @@ export class ReportReader {
              ${present} AS "__row", ${Prisma.join(cols, ', ')}
         FROM (${s}) s JOIN users u ON u.id = s.user_id
        WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, today)} AND ${this.within(run, ds, null)}
-         AND ${kept}
-         ${run.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}
-         ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}`;
+         AND ${kept} AND ${andAll(wanted)}`;
     const after = ds.after?.(run);
     return after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows;
   }
 
-  /** The rows of the report itself, without the days that only make a total unknown. */
-  shown(rows: Prisma.Sql): Prisma.Sql {
-    return Prisma.sql`SELECT w.* FROM (${rows}) w WHERE w."__row"`;
-  }
-
-  /** Why rows of the period can be missing, or their figures: some of its days are not calculated. */
+  /** Why figures of the period are missing, or whole rows: some of its days are not calculated. */
   gap(run: ReportRun, ds: ReportDataset): 'BUILDING' | 'RETENTION' | null {
     if (!ds.gap) return null;
     return run.ready ? (ds.gap(run) as 'BUILDING' | 'RETENTION' | null) : 'BUILDING';
+  }
+
+  /** The same, only when rows can really be missing: a figure that is not known says so in its own cell. */
+  async incomplete(
+    tx: Tx,
+    run: ReportRun,
+    ds: ReportDataset,
+    q: string | undefined,
+  ): Promise<'BUILDING' | 'RETENTION' | null> {
+    const gap = this.gap(run, ds);
+    if (!gap || !run.ready || !ds.missing) return gap;
+    const s = ds.missing({ ...run, inside: (f) => this.placed(run, null, f) });
+    const [x] = await tx.$queryRaw<{ some: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM (${s}) s JOIN users u ON u.id = s.user_id
+                      WHERE ${this.access.person(run.open, Prisma.sql`s.user_id`, run.c.today)}
+                        AND ${andAll(this.wanted(run, q))}) AS some`;
+    return x?.some ? gap : null;
+  }
+
+  /** The people `u` that the run asks for, by their state and their name. */
+  private wanted(run: ReportRun, q: string | undefined): Prisma.Sql[] {
+    const like = q ? `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+    return [
+      ...(run.includeInactive ? [] : [Prisma.sql`u.status = 'ACTIVE'`]),
+      ...(like ? [Prisma.sql`(u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})`] : []),
+    ];
+  }
+
+  /** The columns that an answer tells about: those it shows, those that order its rows and those that chose them. */
+  usedColumns(run: ReportRun, ds: ReportDataset, sort: Sort): ColumnDef[] {
+    const by = Object.keys(run.own).flatMap((k) => ds.filterColumns?.[k] ?? []);
+    const keys = new Set([sort.key, run.def.defaultSort.key, ...by]);
+    return [...run.columns, ...run.def.columns.filter((c) => keys.has(c.key) && !run.columns.includes(c))];
   }
 
   /** Those of these people whose values in a column with keys of its own are open to the caller. */
@@ -222,15 +254,65 @@ export class ReportReader {
     return this.figures.structureReady(tx, { subject: { kind: 'ORG' }, filters: run.filters, limit: null });
   }
 
-  async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals> {
-    const wanted = run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
+  /**
+   * Everything that an answer needs of the rows: totals, one page and the chart. For a dataset with `once` in one
+   * statement: PostgreSQL makes the rows once, with all their columns, and reads them three times. Otherwise each of the
+   * three makes only the columns that it needs, which is less work when the rows are cheap.
+   */
+  async read(
+    tx: Tx,
+    run: ReportRun,
+    ds: ReportDataset,
+    rows: Prisma.Sql,
+    o: { sort: Sort; limit: number; offset: number; chart: ChartDef | null; people: boolean },
+  ): Promise<{ totals: Totals; rows: RawRow[]; points: ChartPoint[]; people: string[] }> {
+    const terms = this.order(run, o.sort);
+    const from = ds.once ? Prisma.raw('kept') : Prisma.sql`(${rows})`;
+    const totals = Prisma.sql`(SELECT row_to_json(t) FROM (${this.totalsSql(run, ds, from)}) t) AS "__totals"`;
+    const points = o.chart
+      ? Prisma.sql`(SELECT json_agg(c ORDER BY c.key) FROM (${this.chartSql(run, ds, o.chart, from)}) c) AS "__points"`
+      : Prisma.sql`NULL::json AS "__points"`;
+    const people = o.people
+      ? Prisma.sql`(SELECT array_agg(DISTINCT r.user_id::text) FROM ${from} r WHERE r."__row") AS "__people"`
+      : Prisma.sql`NULL::text[] AS "__people"`;
+    type Head = { __totals: Record<string, unknown>; __points: ChartPoint[] | null; __people: string[] | null };
+    type Rows = Record<string, unknown>[];
+    let head: Head;
+    let list: Rows;
+    if (ds.once) {
+      // the first row of the answer is the head, the others are the page
+      const [first, ...rest] = await tx.$queryRaw<Rows>`
+        WITH kept AS MATERIALIZED (SELECT x.*, row_number() OVER () AS "__i" FROM (${rows}) x)
+        SELECT h.*, r.* FROM (SELECT TRUE AS "__head", ${totals}, ${points}, ${people}) h
+          FULL JOIN (${this.pageSql(terms, this.numbered(terms, o), { limit: o.limit })}) r ON FALSE
+         ORDER BY h."__head", ${orderBy(terms)}`;
+      [head, list] = [first as Head, rest];
+    } else {
+      [head] = (await tx.$queryRaw<Head[]>`SELECT ${totals}`) as [Head];
+      if (o.chart || o.people) head = { ...head, ...(await tx.$queryRaw<Head[]>`SELECT ${points}, ${people}`)[0] };
+      list = o.offset < Number(head.__totals.n) ? await tx.$queryRaw<Rows>`${this.pageSql(terms, from, o)}` : [];
+    }
+    return {
+      totals: this.totalsOf(run, ds, head.__totals),
+      rows: list.map((r) => this.raw(run, ds, r)),
+      points: head.__points ?? [],
+      people: head.__people ?? [],
+    };
+  }
+
+  /** The columns with a total that are added up from the rows. */
+  private summed(run: ReportRun, ds: ReportDataset): ColumnDef[] {
+    return run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
+  }
+
+  private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql): Prisma.Sql {
     const me = run.c.auth.userId;
     // a day that is no row counts with its reasons only
     const inRow = (x: Prisma.Sql) => (ds.presence ? Prisma.sql`CASE WHEN r."__row" THEN ${x} END` : x);
     const named = (key: string) => (key.startsWith('__') ? extra('r', key) : at('r', key));
     const totals = ds.totals?.(run, (key) => inRow(named(key))) ?? {};
     const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`];
-    wanted.forEach((c, i) => {
+    this.summed(run, ds).forEach((c, i) => {
       const x = inRow(at('r', c.key));
       const as = (p: string) => Prisma.raw(`"${p}${i}"`);
       const own = totals[c.key];
@@ -252,22 +334,26 @@ export class ReportReader {
           Prisma.sql`(array_agg(DISTINCT r.user_id::text) FILTER (WHERE ${x} <> 0 AND r.user_id <> ${me}::uuid))[1:2] AS ${as('p')}`,
         );
     });
-    const [t] = await tx.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.join(parts, ', ')} FROM (${rows}) r`;
-    const out: Totals = { count: Number(t!.n), values: {}, reasons: {}, hidden: false, behind: [] };
+    return Prisma.sql`SELECT ${Prisma.join(parts, ', ')} FROM ${from} r`;
+  }
+
+  private totalsOf(run: ReportRun, ds: ReportDataset, t: Record<string, unknown>): Totals {
+    const out: Totals = { count: Number(t.n), values: {}, reasons: {}, hidden: false, behind: [] };
     const behind = new Set<string>();
     const gap = this.gap(run, ds);
     // what the closure froze is complete, whatever is still being filled today
     const frozen = (key: string) => run.edition === 'CLOSED' && ds.frozen?.includes(key) === true;
-    wanted.forEach((c, i) => {
-      const hidden = t![`h${i}`] === true;
+    this.summed(run, ds).forEach((c, i) => {
+      const hidden = t[`h${i}`] === true;
       out.hidden ||= hidden;
       const reason =
-        (gap && ds.reasons?.includes(c.key) && !frozen(c.key) ? gap : null) ??
-        (t![`r${i}`] as string | null | undefined) ??
-        (hidden && t![`s${i}`] === false ? 'SCOPE' : t![`t${i}`] === null ? 'NO_BASE' : null);
-      out.values[c.key] = reason ? null : (t![`t${i}`] as string);
+        // a value of a missing row is in no sum, whatever column it belongs to: never a 0 for what is not known
+        (gap && !frozen(c.key) ? gap : null) ??
+        (t[`r${i}`] as string | null | undefined) ??
+        (hidden && t[`s${i}`] === false ? 'SCOPE' : t[`t${i}`] === null ? 'NO_BASE' : null);
+      out.values[c.key] = reason ? null : (t[`t${i}`] as string);
       if (reason) out.reasons[c.key] = reason;
-      const people = (t![`p${i}`] as string[] | null | undefined) ?? [];
+      const people = (t[`p${i}`] as string[] | null | undefined) ?? [];
       if (!reason && people.length === 1) behind.add(people[0]!);
     });
     out.behind = [...behind];
@@ -317,28 +403,42 @@ export class ReportReader {
     return terms;
   }
 
-  /** `after` = where the batch before ended (an export); `offset` = a page of the screen. */
-  async page(
-    tx: Tx,
-    run: ReportRun,
-    ds: ReportDataset,
-    rows: Prisma.Sql,
-    o: { sort: Sort; limit: number; offset?: number; after?: ReportCursor | null },
-  ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
-    const terms = this.order(run, o.sort);
-    const list = await tx.$queryRaw<Record<string, unknown>[]>`
+  /** The rows of one page of `kept`: only the order columns are sorted, not the whole rows. */
+  private numbered(terms: readonly OrderTerm[], o: { limit: number; offset: number }): Prisma.Sql {
+    return Prisma.sql`(SELECT k.* FROM kept k WHERE k."__i" IN (
+      SELECT r."__i" FROM kept r WHERE r."__row" ORDER BY ${orderBy(terms)} LIMIT ${o.limit} OFFSET ${o.offset}))`;
+  }
+
+  private pageSql(
+    terms: readonly OrderTerm[],
+    from: Prisma.Sql,
+    o: { limit: number; offset?: number; after?: ReportCursor | null },
+  ): Prisma.Sql {
+    return Prisma.sql`
       SELECT r.*, r.user_id::text AS "__user", r.day::text AS "__day",
              ${Prisma.join(
                terms.map((t, i) => Prisma.sql`(${t.sql})::text AS ${Prisma.raw(`"__o${i}"`)}`),
                ', ',
              )}
-        FROM (${rows}) r
+        FROM ${from} r
        WHERE r."__row" ${o.after ? Prisma.sql`AND ${this.behind(terms, o.after)}` : Prisma.empty}
-       ORDER BY ${Prisma.join(
-         terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
-         ', ',
-       )}
-       LIMIT ${o.limit + 1} OFFSET ${o.offset ?? 0}`;
+       ORDER BY ${orderBy(terms)}
+       LIMIT ${o.limit} OFFSET ${o.offset ?? 0}`;
+  }
+
+  /** The next rows of an export; `after` = where the batch before ended. */
+  async page(
+    tx: Tx,
+    run: ReportRun,
+    ds: ReportDataset,
+    rows: Prisma.Sql,
+    o: { sort: Sort; limit: number; after: ReportCursor | null },
+  ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
+    const terms = this.order(run, o.sort);
+    const list = await tx.$queryRaw<Record<string, unknown>[]>`${this.pageSql(terms, Prisma.sql`(${rows})`, {
+      limit: o.limit + 1,
+      after: o.after,
+    })}`;
     const shown = list.slice(0, o.limit);
     const last = list.length > o.limit ? shown[shown.length - 1]! : null;
     return {
@@ -382,13 +482,7 @@ export class ReportReader {
   }
 
   /** Points of the chart: the sums of these columns per day or per code, of all rows. */
-  async chart(
-    tx: Tx,
-    run: ReportRun,
-    ds: ReportDataset,
-    rows: Prisma.Sql,
-  ): Promise<{ key: string; values: (string | null)[]; behind: string[] | null }[]> {
-    const chart = run.def.chart!;
+  private chartSql(run: ReportRun, ds: ReportDataset, chart: ChartDef, from: Prisma.Sql): Prisma.Sql {
     const me = run.c.auth.userId;
     const located = chart.series.filter((k) => this.isLocationSum(run, k));
     const col = (key: string) =>
@@ -409,10 +503,9 @@ export class ReportReader {
         ? Prisma.sql`CASE WHEN count(*) FILTER (WHERE ${at('r', `${k}__r`)} IN ${UNKNOWN}) = 0 THEN ${x} END`
         : x;
     });
-    const list = await tx.$queryRaw<{ key: string; values: (string | null)[]; behind: string[] | null }[]>`
-      SELECT ${by} AS key, ARRAY[${Prisma.join(sums, ', ')}] AS values, ${behind} AS behind FROM (${rows}) r
-       WHERE ${by} IS NOT NULL GROUP BY 1 ORDER BY 1`;
-    return list;
+    return Prisma.sql`
+      SELECT ${by} AS key, ARRAY[${Prisma.join(sums, ', ')}] AS values, ${behind} AS behind FROM ${from} r
+       WHERE ${by} IS NOT NULL GROUP BY 1`;
   }
 
   /**

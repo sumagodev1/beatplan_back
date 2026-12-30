@@ -4162,6 +4162,7 @@ model LocationDailySummary {
   rawDeletedAt  DateTime? @map("raw_deleted_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, date])
+  @@index([tenantId, date])
   @@map("location_daily_summaries")
 }
 
