@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import type { ColumnDef, Labels, ReportDataset, ReportDef, ReportRun } from './report-types.js';
 
 /** `AND user in the few people of this run`; nothing when it is about many (`ReportRun.only`). */
@@ -26,6 +27,10 @@ export class ReportDatasets {
 
   register(d: ReportDataset): void {
     if (this.all.has(d.key)) throw new Error(`Report dataset ${d.key} is registered twice`);
+    // the frame checks nobody for these rows: without a rule they would be open to everybody with the report
+    for (const x of [d, d.groups?.of])
+      if (x?.subject === 'RECORD' && typeof x.open !== 'function')
+        throw new Error(`Report dataset ${x.key} does not say who may see its records`);
     this.all.set(d.key, d);
   }
 
@@ -52,10 +57,23 @@ export class ReportDatasets {
       ...(d.lateColumns ?? []),
       ...(d.groups ? [] : d.subject === 'RECORD' ? ['day'] : ['person', 'day']),
     ]);
+    const rows = d.groups?.of ?? d;
+    if (rows.subject === 'RECORD' && !this.recordsOnly(def, columns, rows.applies ?? [])) return false;
     return (
       columns.every((c) => c.kpi !== undefined || has.has(c.key)) &&
       def.filters.every((f) => d.filters.includes(f.key)) &&
       [...columns, ...def.filters].every((x) => !x.texts || this.texts.has(x.texts))
+    );
+  }
+  /**
+   * Records belong to no person, so nothing may depend on one: no location data, no column with keys of its own, no
+   * person, and no common filter that the dataset does not apply itself (it would be accepted and ignored).
+   */
+  private recordsOnly(def: ReportDef, columns: readonly ColumnDef[], applies: readonly string[]): boolean {
+    return (
+      !def.viewKeys.includes(PERM.gpsTimelineView) &&
+      columns.every((c) => !c.requires?.length && c.kpi === undefined && c.type !== 'PERSON') &&
+      def.pickers.every((k) => applies.includes(k))
     );
   }
 }

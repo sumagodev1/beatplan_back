@@ -696,7 +696,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
 
   // ───────────────────────────── the frame for later modules ─────────────────────────────
 
-  /** What the export of B7b does: prepare, then rows by batch, in the state and rights of one request. */
+  /** What the export of B7b does: prepare, then rows by part and batch, in the state and rights of one request. */
   const file = async (who: string, code: string, input: object, limit: number) => {
     const userId =
       who === 'admin' ? (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id : ids[who]!;
@@ -707,35 +707,67 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       if ('code' in v) throw new Error(v.code);
       return access.as(v, async () => {
         const c = await h.app.get(FiguresService).context(tx, v.auth, v.authz, v.modules, new Date());
-        const prepared = await reports.prepare(tx, c, code, ReportRunRequest.parse(input));
+        const asked = await reports.prepare(tx, c, code, ReportRunRequest.parse(input));
+        const { report, parts, reordered } = reports.file(asked);
         const rows: Run['rows'] = [];
-        let after: ReportCursor | null = null;
         let batches = 0;
-        do {
-          const b: Awaited<ReturnType<ReportsService['batch']>> = await reports.batch(tx, prepared, { after, limit });
-          rows.push(...(b.rows as Run['rows']));
-          after = b.next;
-          batches++;
-        } while (after);
-        return { rows, batches };
+        for (const part of parts) {
+          let after: ReportCursor | null = null;
+          do {
+            const b: Awaited<ReturnType<ReportsService['batch']>> = await reports.batch(tx, report, {
+              part,
+              after,
+              limit,
+            });
+            rows.push(...(b.rows as Run['rows']));
+            after = b.next;
+            batches++;
+          } while (after);
+        }
+        return { rows, batches, parts, reordered, totals: await reports.totals(tx, report, {}) };
       });
     });
   };
 
   it('a file gets the rows of the screen, in its order, batch by batch', async () => {
     const columns = ['day', 'person', 'status', 'first_at', 'distance', 'no_visits'];
-    for (const sort of [
-      { key: 'day', dir: 'ASC' },
-      { key: 'first_at', dir: 'DESC' },
-      { key: 'status', dir: 'ASC' },
-      { key: 'distance', dir: 'DESC' },
-    ]) {
-      const body = { columns, sort, filters: { period: BOTH, nodeId: org.n.RX } };
-      const screen = [...(await run('RPT-05', body)).rows, ...(await run('RPT-05', { ...body, page: 2 })).rows];
-      const out = await file('admin', 'RPT-05', body, 7);
-      expect(out.batches).toBeGreaterThan(3);
-      expect(out.rows, JSON.stringify(sort)).toEqual(screen);
+    const byDay = { key: 'day', dir: 'ASC' };
+    for (const [period, sort, shown] of [
+      [BOTH, byDay, byDay],
+      [BOTH, { key: 'day', dir: 'DESC' }, { key: 'day', dir: 'DESC' }],
+      // read in parts, a file has the order of the report when another one than by day is asked for
+      [BOTH, { key: 'distance', dir: 'DESC' }, byDay],
+      [WEEK, { key: 'first_at', dir: 'DESC' }, { key: 'first_at', dir: 'DESC' }],
+      [WEEK, { key: 'status', dir: 'ASC' }, { key: 'status', dir: 'ASC' }],
+      [WEEK, { key: 'distance', dir: 'DESC' }, { key: 'distance', dir: 'DESC' }],
+    ] as const) {
+      const body = { columns, filters: { period, nodeId: org.n.RX } };
+      const first = await run('RPT-05', { ...body, sort: shown });
+      const screen = [...first.rows, ...(await run('RPT-05', { ...body, sort: shown, page: 2 })).rows];
+      const out = await file('admin', 'RPT-05', { ...body, sort }, 7);
+      const name = JSON.stringify([period, sort]);
+      expect(out.batches, name).toBeGreaterThan(3);
+      expect([out.parts.length > 1, out.reordered], name).toEqual([
+        period === BOTH,
+        sort.key !== 'day' && period === BOTH,
+      ]);
+      expect(out.rows, name).toEqual(screen);
     }
+  });
+
+  it('the totals of a file are those of the screen, whatever its order', async () => {
+    for (const code of ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'])
+      for (const period of [WEEK, BOTH]) {
+        const body = { filters: { period, nodeId: org.n.RX } };
+        const screen = await run(code, body);
+        const { totals, rows } = await file('admin', code, body, 50);
+        const name = `${code} ${JSON.stringify(period)}`;
+        expect({ cells: totals.cells, reasons: totals.reasons }, name).toEqual({
+          cells: screen.totals.cells,
+          reasons: screen.totals.reasons,
+        });
+        expect([totals.count, rows.length], name).toEqual([screen.pagination.total, screen.pagination.total]);
+      }
   });
 
   it('the rights of the file are those of the screen', async () => {

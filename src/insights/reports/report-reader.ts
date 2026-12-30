@@ -178,8 +178,6 @@ export class ReportReader {
     { open, search }: Extract<ReportDataset, { subject: 'RECORD' }>,
     q: string | undefined,
   ): Promise<Prisma.Sql> {
-    if (run.columnOpen.size || run.def.columns.some((c) => this.isLocation(run, c)))
-      throw new Error(`Report dataset ${ds.key} has no person who could open a column`);
     const like = pattern(q);
     const found = [Prisma.sql`FALSE`, ...search.map((key) => Prisma.sql`${at('s', key)} ILIKE ${like}`)];
     return Prisma.sql`
@@ -385,18 +383,27 @@ export class ReportReader {
     };
   }
 
+  /** The totals alone, and who has a row, for a file: the same as in `read`, without a page. */
+  async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals & { people: string[] }> {
+    const people = Prisma.sql`array_agg(DISTINCT r.user_id::text) FILTER (WHERE r."__row" AND r.user_id IS NOT NULL) AS "__people"`;
+    const [t] = await tx.$queryRaw<
+      Record<string, unknown>[]
+    >`${this.totalsSql(run, ds, Prisma.sql`(${rows})`, [people])}`;
+    return { ...this.totalsOf(run, ds, t!), people: (t!.__people as string[] | null) ?? [] };
+  }
+
   /** The columns with a total that are added up from the rows. */
   private summed(run: ReportRun, ds: ReportDataset): ColumnDef[] {
     return run.columns.filter((c) => c.total && !c.kpi && ds.columns.includes(c.key));
   }
 
-  private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql): Prisma.Sql {
+  private totalsSql(run: ReportRun, ds: ReportDataset, from: Prisma.Sql, more: Prisma.Sql[] = []): Prisma.Sql {
     const me = run.c.auth.userId;
     // a day that is no row counts with its reasons only
     const inRow = (x: Prisma.Sql) => (ds.presence ? Prisma.sql`CASE WHEN r."__row" THEN ${x} END` : x);
     const named = (key: string) => (key.startsWith('__') ? extra('r', key) : at('r', key));
     const totals = ds.totals?.(run, (key) => inRow(named(key))) ?? {};
-    const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`];
+    const parts: Prisma.Sql[] = [Prisma.sql`(count(*) FILTER (WHERE r."__row"))::int AS n`, ...more];
     // of a period that is no closed week the total is that of today, also when a row of it is one (§2.7)
     const today = (key: string) => run.edition !== 'CLOSED' && this.hasToday(run, ds) && ds.frozen?.includes(key);
     this.summed(run, ds).forEach((c, i) => {
