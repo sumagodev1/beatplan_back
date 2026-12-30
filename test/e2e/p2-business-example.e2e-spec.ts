@@ -1,4 +1,6 @@
+import { vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { localTimeIn, todayIn } from '../../src/common/dates.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import {
   createHarness,
@@ -77,6 +79,10 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     h.http().post(`${api}/mobile/sync/push`).set(s.headers).send({ operations }).expect(200);
 
   beforeAll(async () => {
+    // the offline visits lie three hours before now, on the day of the plan: it is noon whenever the file runs. The end of
+    // the week and the days after it are named by the cases themselves
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(localTimeIn(todayIn('Asia/Kolkata'), '12:00', 'Asia/Kolkata'));
     h = await createHarness();
     T = await seedTestTenant(h, 'P2', { customers: 80 });
     today = T.today;
@@ -183,7 +189,10 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     weekEnd = shift(weekStart, 6);
     absDay = shift(weekStart, 2); // the week's 3rd day: always after today
   });
-  afterAll(async () => h.close());
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
 
   it('1–2. targets: Business Head sets the month; Regional Head → 2 areas; Area Manager → Sales Managers (≤ parent)', async () => {
     const month: Record<string, { id: string; version: number }> = {};

@@ -1,5 +1,6 @@
+import { vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { addDays, dayToDate, localTimeIn, startOfDayIn } from '../../src/common/dates.js';
+import { addDays, dayToDate, localTimeIn, startOfDayIn, todayIn } from '../../src/common/dates.js';
 import { DEFAULT_LOCATION_DISCLOSURE_VERSION } from '../../src/rbac/disclosure-version.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
 import { DayCloseService } from '../../src/attendance/day-close.service.js';
@@ -150,6 +151,10 @@ describeDb('Phase 10 — H1 re-check S1–S6', () => {
     h.owner.attendanceDay.findMany({ where: { userId, date: dayToDate(day), deletedAt: null } });
 
   beforeAll(async () => {
+    // check-ins, breaks and corrections of this file lie hours or minutes before now, all in one organization day: it is
+    // noon whenever the file runs. What happens at midnight (S4) names its own times
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(localTimeIn(todayIn(TZ), '12:00', TZ));
     h = await createHarness();
     A = await seedTestTenant(h, 'H1S');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
@@ -175,7 +180,10 @@ describeDb('Phase 10 — H1 re-check S1–S6', () => {
       },
     });
   });
-  afterAll(async () => h?.close());
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
   const act = (dayId: string, action: string, baseVersion: number, at = new Date()) =>
     syncOp({
       entity: 'attendance',

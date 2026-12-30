@@ -1,5 +1,6 @@
+import { vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import { addDays } from '../../src/common/dates.js';
+import { addDays, localTimeIn, todayIn } from '../../src/common/dates.js';
 import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import {
   createHarness,
@@ -51,6 +52,9 @@ describeDb('E2E: a field day (Phase 9)', () => {
   const one = async (op: Record<string, unknown>) => (await push([syncOp(op)]))[0]!;
 
   beforeAll(async () => {
+    // the check-in and the positions lie minutes before now, on the same field day: it is noon whenever the file runs
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(localTimeIn(todayIn('Asia/Kolkata'), '12:00', 'Asia/Kolkata'));
     h = await createHarness();
     A = await seedTestTenant(h, 'FDY');
     // production visit rules: attendance first, a photo to complete (no minimum duration in a test run)
@@ -71,7 +75,10 @@ describeDb('E2E: a field day (Phase 9)', () => {
     mgr = await webLogin(h, A.code, '9876543211');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
   });
-  afterAll(async () => h?.close());
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
 
   it('runs the whole day', async () => {
     // ── bootstrap: workflows offline, no team ──
