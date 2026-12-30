@@ -37,7 +37,7 @@ import {
   inForce,
   stateOf,
   TARGET_WORKFLOW_KEY,
-  targetInForceSql,
+  targetValuesSql,
   targetWorkflow,
   transitionOf,
   userActions,
@@ -991,18 +991,12 @@ export class TargetsService implements OnModuleInit {
     return { items, kpis };
   }
 
-  /** Target values of a subject in a period: the node's own targets or allocations to it / to the person. */
-  private async targetsOf(tx: Tx, s: Subject, periodId: string, publishedOnly: boolean) {
+  /** Targets in force of a subject in a period, one per type (targetValuesSql). */
+  private async targetsOf(tx: Tx, s: Subject, periodId: string) {
+    const which = Prisma.sql`t.period_id = ${periodId}::uuid`;
     const rows = await tx.$queryRaw<{ type_code: string; v: Prisma.Decimal }[]>`
-      SELECT t.type_code, COALESCE(
-               (SELECT x.value FROM target_allocations x WHERE x.target_id = t.id AND x.deleted_at IS NULL
-                  AND ${s.kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`} = ${s.id}::uuid LIMIT 1),
-               CASE WHEN ${s.kind === 'NODE'} AND t.node_id = ${s.id}::uuid THEN t.value END) AS v
-        FROM targets t
-       WHERE t.period_id = ${periodId}::uuid AND t.deleted_at IS NULL
-         ${publishedOnly ? Prisma.sql`AND ${targetInForceSql(Prisma.sql`t`)}` : Prisma.empty}
-       ORDER BY t.type_code`;
-    return rows.filter((r) => r.v != null).map((r) => ({ typeCode: r.type_code, value: num(r.v) }));
+      SELECT type_code, v FROM (${targetValuesSql(s.kind, [s.id], which)}) x ORDER BY type_code`;
+    return rows.map((r) => ({ typeCode: r.type_code, value: num(r.v) }));
   }
 
   async achievement(auth: AuthContext, q: In<typeof AchievementQuery>) {
@@ -1049,17 +1043,11 @@ export class TargetsService implements OnModuleInit {
           kpis: [],
           asOf: new Date().toISOString(),
         };
-      return this.subjectAchievement(tx, s, name, period, false);
+      return this.subjectAchievement(tx, s, name, period);
     });
   }
 
-  private async subjectAchievement(
-    tx: Tx,
-    s: Subject,
-    name: string | null,
-    period: PlanningPeriod,
-    publishedOnly: boolean,
-  ) {
+  private async subjectAchievement(tx: Tx, s: Subject, name: string | null, period: PlanningPeriod) {
     const types = await this.types(tx);
     // reads never write (review H4): snapshots are written by the job / week closure only. A closed period answers
     // from its frozen snapshots where they exist, also for a KPI that is switched off by now.
@@ -1070,7 +1058,7 @@ export class TargetsService implements OnModuleInit {
       tx,
       frozen.map((f) => f.kpiCode),
     );
-    const targets = await this.targetsOf(tx, s, period.id, publishedOnly);
+    const targets = await this.targetsOf(tx, s, period.id);
     const r = await this.achievementFor(tx, s, period, targets, types, defs);
     if (frozen.length) {
       const fm = new Map(frozen.map((f) => [f.kpiCode, f]));
@@ -1164,7 +1152,7 @@ export class TargetsService implements OnModuleInit {
           items: [],
           asOf: new Date().toISOString(),
         };
-      const r = await this.subjectAchievement(tx, { kind: 'USER', id: auth.userId }, null, period, true);
+      const r = await this.subjectAchievement(tx, { kind: 'USER', id: auth.userId }, null, period);
       return {
         periodKind: q.periodKind,
         periodId: period.id,
@@ -1197,25 +1185,20 @@ export class TargetsService implements OnModuleInit {
     for (const p of periods) {
       const from = dateToDay(p.startDate);
       const to = dateToDay(p.endDate);
-      // subject × target type → value (the node's own target, or the allocation to the node / person)
+      // subject × target type → value
+      const inPeriod = Prisma.sql`t.tenant_id = current_setting('app.current_tenant_id')::uuid
+        AND t.period_id = ${p.id}::uuid`;
       const tv = await tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string; type_code: string; v: Prisma.Decimal }[]>`
-        SELECT 'NODE' AS kind, t.node_id::text AS id, t.type_code, t.value AS v FROM targets t
-         WHERE t.tenant_id = current_setting('app.current_tenant_id')::uuid AND t.period_id = ${p.id}::uuid
-           AND t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)}
+        SELECT 'NODE' AS kind, id::text, type_code, v FROM (${targetValuesSql('NODE', null, inPeriod)}) a
         UNION ALL
-        SELECT CASE WHEN x.node_id IS NULL THEN 'USER' ELSE 'NODE' END, COALESCE(x.node_id, x.user_id)::text,
-               t.type_code, x.value
-          FROM target_allocations x JOIN targets t ON t.id = x.target_id
-         WHERE t.tenant_id = current_setting('app.current_tenant_id')::uuid AND t.period_id = ${p.id}::uuid
-           AND t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)} AND x.deleted_at IS NULL`;
+        SELECT 'USER', id::text, type_code, v FROM (${targetValuesSql('USER', null, inPeriod)}) b`;
       if (!tv.length) continue;
       const bySubject = new Map<string, { s: Subject; targets: Map<string, number> }>();
       for (const r of tv) {
         const s: Subject = { kind: r.kind, id: r.id };
         const k = subjectKey(s);
         const e = bySubject.get(k) ?? { s, targets: new Map<string, number>() };
-        // an allocation to the node wins over the node's own target value (same as targetsOf)
-        if (!e.targets.has(r.type_code) || r.kind === 'USER') e.targets.set(r.type_code, num(r.v));
+        e.targets.set(r.type_code, num(r.v));
         bySubject.set(k, e);
       }
       const subjects = [...bySubject.values()].map((e) => e.s);

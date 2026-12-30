@@ -3,6 +3,7 @@ import { FactsReader, type FactSubject } from '../../src/insights/facts/facts-re
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { KpiEngine, type Subject } from '../../src/planning/kpi-engine.js';
 import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
@@ -206,6 +207,32 @@ const FACT_COLUMNS = [
   'newCustomers',
 ] as const;
 
+const ROW = [
+  'planned_visits',
+  'completed_planned_visits',
+  'missed_visits',
+  'pending_visits',
+  'completed_visits',
+  'productive_visits',
+  'field:orderValue',
+  'outcome:ORDER',
+  'field:collectionAmount',
+  'new_customers',
+];
+/** The same figures of the week from {@link KpiEngine} (source records, no facts), by the id of the subject. */
+async function engineRows(h: Harness, app: PrismaClient, tenantId: string, subjects: Subject[]) {
+  const m = await withTenantTx(app, tenantId, async (tx) => {
+    const engine = h.app.get(KpiEngine);
+    const defs = await engine.definitions(tx);
+    return engine.measuresMany(tx, subjects, FIX.from, FIX.to, defs, FIX.today);
+  });
+  return (id: string) => {
+    const s = subjects.find((x) => x.id === id)!;
+    const r = m.get(`${s.kind}:${id}`)!;
+    return ROW.map((k) => r[k] ?? 0);
+  };
+}
+
 describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
   let h: Harness;
   let app: PrismaClient;
@@ -292,6 +319,23 @@ describeDb('Phase 11 B3b — KPI-FIX daily and period facts (§2.10)', () => {
     expect(visitRow(await one({ kind: 'ORG' }))).toEqual([23, 14, 5, 3, 2, 3, 17, 9]);
     // a finished week: planned to date = planned
     expect((await one(NODE('ORG_REPORTING', root))).planned_to_date).toBe('23');
+  });
+
+  it('the engine of the targets calculates the same from the source records (§2.9: X3, X5, X7, X15 to X17)', async () => {
+    const { A, B, C } = f.users;
+    const { north, south, root } = f.nodes;
+    const e = await engineRows(h, app, f.tenantId, [
+      ...[A, B, C].map((id) => ({ kind: 'USER' as const, id })),
+      ...[north, south, root].map((id) => ({ kind: 'NODE' as const, id })),
+    ]);
+    // planned, done planned, missed, pending, completed, productive, sales, orders, collection, new customers
+    expect(e(A)).toEqual([9, 6, 2, 1, 8, 5, 2400.75, 3, 2000, 2]);
+    expect(e(B)).toEqual([6, 3, 2, 1, 3, 1, 1000, 1, 0, 0]);
+    expect(e(C)).toEqual([8, 5, 1, 1, 6, 3, 800, 2, 1500, 1]);
+    // C changed from North to South on Thursday: each day once, in the team of that day
+    expect(e(north)).toEqual([19, 12, 5, 2, 14, 8, 3900.75, 5, 3500, 2]);
+    expect(e(south)).toEqual([4, 2, 0, 1, 3, 1, 300, 1, 0, 1]);
+    expect(e(root)).toEqual([23, 14, 5, 3, 17, 9, 4200.75, 6, 3500, 3]);
   });
 
   it('sales, orders, collection, new customers and activities (§2.10)', async () => {
@@ -584,6 +628,27 @@ describeDb('Phase 11 B3b — KPI-FIX-P: joiner, leaver, own daily plans, joint v
     expect(await row(ORG)).toEqual([13, 8, 2, 3, 8, 5, 1750, 3, 300, 2]);
     // by the place of the person in the territory tree: nobody has one
     expect((await row(NODE('TERRITORY', f.nodes.v1))).slice(0, 5)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('the engine of the targets says the same for joiner, leaver, own daily plans and joint visit', async () => {
+    const { J, L, P, Q } = f.users;
+    const { east, west, root } = f.nodes;
+    const ids: Subject[] = [
+      ...[J, L, P, Q].map((id) => ({ kind: 'USER' as const, id })),
+      ...[east, west, root].map((id) => ({ kind: 'NODE' as const, id })),
+    ];
+    const e = await engineRows(h, app, f.tenantId, ids);
+    expect([J, L, P, Q].map(e)).toEqual([
+      [3, 2, 1, 0, 2, 1, 0, 0, 300, 0],
+      [4, 2, 0, 2, 2, 1, 500, 1, 0, 2],
+      [3, 2, 1, 0, 2, 1, 250, 1, 0, 0],
+      [3, 2, 0, 1, 2, 2, 1000, 1, 0, 0],
+    ]);
+    expect([east, west, root].map(e)).toEqual([
+      [8, 6, 2, 0, 6, 3, 750, 2, 300, 1],
+      [3, 2, 0, 1, 2, 2, 1000, 1, 0, 0],
+      [11, 8, 2, 1, 8, 5, 1750, 3, 300, 1],
+    ]);
   });
 
   it('coverage: person on 10 January, East, West, Root, ORG and V1', async () => {

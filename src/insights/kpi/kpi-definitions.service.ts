@@ -5,8 +5,13 @@ import { AuditService } from '../../common/audit/audit.service.js';
 import { addMonths, dateToDay, dayToDate, type IsoDay, todayIn } from '../../common/dates.js';
 import type { AuthContext } from '../../common/decorators/auth-context.js';
 import { AppError, type FieldIssue, invalid } from '../../common/errors/app-error.js';
-import type { KpiDefinitionCreateRequest, KpiDefinitionUpdateRequest } from '../../contracts/insights.js';
+import type {
+  KpiDefinitionCreateRequest,
+  KpiDefinitionUpdateRequest,
+  KpiPreviewRequest,
+} from '../../contracts/insights.js';
 import type { Prisma } from '../../generated/prisma/client.js';
+import { ORG_SETTINGS_DEFAULTS } from '../../org-setup/org-defaults.js';
 import { KPI_CATALOGUE } from '../../planning/planning-defaults.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
@@ -36,6 +41,7 @@ import {
   type LoadedKpi,
   peersOf,
   readMeta,
+  textIn,
   versionOn,
 } from './definitions.js';
 
@@ -45,6 +51,9 @@ export const MAX_OWN_KPIS = 50;
 export const RESTATE_MONTHS = 13;
 
 const SEED = new Map(KPI_CATALOGUE.map((k) => [k.code, k]));
+/** A new KPI that is only previewed; no saved KPI can have this code. */
+const PREVIEW_CODE = 'preview';
+const FIRST_DAY: IsoDay = '0001-01-01';
 const NUMERIC_FIELDS = ['number', 'decimal', 'currency', 'rating', 'calculated'];
 type FormulaInput = NonNullable<z.output<typeof KpiDefinitionUpdateRequest>['formula']>;
 const AGGREGATION: Record<KpiFormula['kind'], string> = {
@@ -208,6 +217,7 @@ export class KpiDefinitionsService {
       const all = await this.load(tx);
       const today = await this.today(tx, auth.tenantId);
       const formulas = formulasOn(all, today);
+      const language = await this.languageOf(tx, auth);
       const items = [];
       const omitted: { code: string; reason: 'MODULE' | 'PERMISSION' }[] = [];
       for (const k of all) {
@@ -220,6 +230,7 @@ export class KpiDefinitionsService {
           items.push({
             code: k.code,
             labels: k.labels,
+            label: textIn(k.labels, language, k.code),
             unit: k.unit,
             direction: v.direction,
             thresholds: v.thresholds,
@@ -231,6 +242,65 @@ export class KpiDefinitionsService {
       }
       return { items, omitted };
     });
+  }
+
+  /** The person's language, else the organization's. */
+  private async languageOf(tx: Tx, auth: AuthContext): Promise<string> {
+    const u = await tx.user.findUnique({ where: { id: auth.userId }, select: { language: true } });
+    if (u?.language) return u.language;
+    const s = await tx.orgSettings.findUnique({
+      where: { tenantId: auth.tenantId },
+      select: { defaultLanguage: true },
+    });
+    return s?.defaultLanguage ?? ORG_SETTINGS_DEFAULTS.defaultLanguage;
+  }
+
+  /**
+   * A definition that is not saved (preview), checked like a saved one, as if it had always been in force. `code` = the
+   * KPI that is being changed; it keeps its unit.
+   */
+  async draft(tx: Tx, all: LoadedKpi[], today: IsoDay, input: z.output<typeof KpiPreviewRequest>): Promise<LoadedKpi> {
+    const k = input.code ? all.find((x) => x.code === input.code) : undefined;
+    if (input.code && !k) throw new AppError('NOT_FOUND', 'KPI not found');
+    const unit = k?.unit ?? input.unit;
+    if (!unit) throw invalid('Choose the unit', [{ path: 'unit', code: 'REQUIRED' }]);
+    if (k && input.unit && input.unit !== k.unit)
+      throw invalid('The unit of a KPI cannot be changed', [{ path: 'unit', code: 'NOT_ALLOWED' }]);
+    const code = k?.code ?? PREVIEW_CODE;
+    const formula = await this.checked(tx, input.formula, {
+      code,
+      unit,
+      all,
+      start: today,
+      current: k ? [versionOn(k.versions, today)?.formula ?? null, readFormula(k.definition)] : [],
+    });
+    const issues = thresholdIssues(input.thresholds, input.direction);
+    if (issues.length) throw invalid('The definition is not valid', issues);
+    return {
+      id: k?.id ?? '',
+      code,
+      labels: k?.labels ?? {},
+      unit,
+      aggregation: AGGREGATION[formula.kind],
+      active: true,
+      sortOrder: k?.sortOrder ?? 0,
+      version: k?.version ?? 0,
+      definition: {},
+      versions: [
+        {
+          version: (k?.versions.at(-1)?.version ?? 0) + 1,
+          effectiveFrom: FIRST_DAY,
+          formula,
+          direction: input.direction,
+          thresholds: input.thresholds ?? null,
+          plannedSource: null,
+          changeNote: null,
+          release: null,
+          actorUserId: null,
+          createdAt: new Date(0),
+        },
+      ],
+    };
   }
 
   /** Numeric top-level fields of the published visit forms and the visit outcomes (labels = organization data). */

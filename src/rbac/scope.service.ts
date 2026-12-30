@@ -64,17 +64,17 @@ export class ScopeService {
    * `SELECT id` of the users in the actor's subtree (PHASE5_CONTRACT §4): the actor, plus every user whose PRIMARY
    * assignment of `treeKey` (valid today, organization timezone) is on a node in the closure subtree of any node where
    * the actor holds a primary or secondary assignment valid today, limited to `maxDepth` closure levels (1 = the
-   * actor's node and its child nodes). An unplaced actor sees only themself.
+   * actor's node and its child nodes). An unplaced actor sees only themself. `day`: another day than today.
    */
-  subtree(root: string, maxDepth: number | null = null, treeKey: string = REPORTING_TREE): Prisma.Sql {
+  subtree(root: string, maxDepth: number | null = null, treeKey: string = REPORTING_TREE, day?: string): Prisma.Sql {
     return Prisma.sql`SELECT ${root}::uuid AS id
       UNION
       SELECT t.user_id AS id
         FROM node_user_assignments a
         JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
         JOIN node_user_assignments t ON t.node_id = c.descendant_id
-       WHERE a.user_id = ${root}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a')}
-         AND t.tree_key = ${treeKey} AND t.is_primary AND ${validOn('t')}
+       WHERE a.user_id = ${root}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', day)}
+         AND t.tree_key = ${treeKey} AND t.is_primary AND ${validOn('t', day)}
          ${maxDepth != null ? Prisma.sql`AND c.depth <= ${maxDepth}` : Prisma.empty}`;
   }
 
@@ -104,6 +104,37 @@ export class ScopeService {
     return Prisma.sql`${column} IN (
       SELECT c.descendant_id FROM hierarchy_closure c WHERE c.ancestor_id IN (${anchors})
       ${g.maxDepth != null ? Prisma.sql`AND c.depth <= ${g.maxDepth}` : Prisma.empty})`;
+  }
+
+  // ───────────────────────────── figures (PHASE11_CONTRACT §2.8) ─────────────────────────────
+
+  /**
+   * SQL predicate "the figure of node `column` of `treeKey` is open to the actor". Stricter than nodeSql: a subtree
+   * scope opens only nodes of its OWN tree, OWN opens none — the sum of any other node would contain people outside
+   * the scope. `today` = the organization's day (a parameter, so a figure never depends on the database clock).
+   */
+  figureNodeSql(v: Visible, treeKey: string, column: Prisma.Sql, today: string): Prisma.Sql {
+    return allOf(
+      v.grants.map((g) => {
+        if (g.scope === 'ORG') return Prisma.sql`TRUE`;
+        if (!isSubtree(g.scope) || this.treeOf(g.scope) !== treeKey) return Prisma.sql`FALSE`;
+        return Prisma.sql`${column} IN (
+          SELECT c.descendant_id FROM node_user_assignments a JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
+           WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', today)}
+           ${g.maxDepth != null ? Prisma.sql`AND c.depth <= ${g.maxDepth}` : Prisma.empty})`;
+      }),
+    );
+  }
+
+  /** SQL predicate "the figures of person `column` are open to the actor": covered by EVERY grant on `today`. */
+  figureUserSql(v: Visible, column: Prisma.Sql, today: string): Prisma.Sql {
+    return allOf(
+      v.grants.map((g) => {
+        if (g.scope === 'ORG') return Prisma.sql`TRUE`;
+        if (g.scope === 'OWN') return Prisma.sql`${column} = ${v.actorId}::uuid`;
+        return Prisma.sql`${column} IN (${this.subtree(v.actorId, g.maxDepth, this.treeOf(g.scope), today)})`;
+      }),
+    );
   }
 
   /** Is the node inside the scope (node trees)? */

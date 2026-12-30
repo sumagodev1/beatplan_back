@@ -1,0 +1,367 @@
+import { Injectable } from '@nestjs/common';
+import type { z } from 'zod';
+import { addDays, type IsoDay } from '../../common/dates.js';
+import type { AuthContext } from '../../common/decorators/auth-context.js';
+import { type FieldIssue, invalid } from '../../common/errors/app-error.js';
+import type { KpiBreakdown, KpiBreakdownRequest } from '../../contracts/insights.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
+import type { Tx } from '../../prisma/prisma.service.js';
+import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { seesAll, type Visible } from '../../rbac/scope.service.js';
+import { textIn } from './definitions.js';
+import { type FirstDay, measuresOf } from './figure-engine.js';
+import { andAll, compareDec } from './figure-math.js';
+import type { Days } from './figure-period.js';
+import {
+  childOn,
+  FigureReader,
+  type Range,
+  rangeKey,
+  type RowsOf,
+  type Scoped,
+  TOTAL,
+  WHOLE_PERIOD,
+} from './figure-reader.js';
+import {
+  type FigureContext,
+  type FigurePlan,
+  FiguresService,
+  type KpiValueView,
+  type Planned,
+  type ValueOptions,
+} from './figures.service.js';
+
+type Input = z.output<typeof KpiBreakdownRequest>;
+type Answer = z.output<typeof KpiBreakdown>;
+type Row = { id: string; code: string; name: string; inactive: boolean };
+type RowKey = Answer['rows'][number]['key'];
+/** The rows of an answer: how the facts are grouped, and what each row is called. */
+type Rows = {
+  of: RowsOf;
+  /** All that match, in the default order */
+  list: { id: string; name: string; key: RowKey }[];
+  first?: FirstDay;
+  options: ValueOptions;
+};
+
+const refuse = (path: string, code = 'NOT_ALLOWED', params?: Record<string, unknown>): never => {
+  const issue: FieldIssue = { path, code, ...(params ? { params } : {}) };
+  throw invalid('This cannot be combined', [issue]);
+};
+
+/** POST /kpis/breakdown (PHASE11_CONTRACT §2.8a, §8.2a): the figures of the parts of one subject. */
+@Injectable()
+export class KpiBreakdownService {
+  constructor(
+    private readonly figures: FiguresService,
+    private readonly reader: FigureReader,
+  ) {}
+
+  async breakdown(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+  ): Promise<Answer> {
+    const f = this.figures;
+    this.combination(input);
+    const make = async (tx: Tx, c: FigureContext) => {
+      const p = await f.plan(tx, c, input, input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {});
+      const { kind } = p.subject.subject;
+      if (kind === 'USER' && input.by !== 'DAY') refuse('by');
+      if (kind !== 'ORG' && input.tree) refuse('tree');
+      return p;
+    };
+    return f.answer(auth, authz, modules, make, async (tx, plan) => {
+      const rows = await this.rows(tx, plan, input);
+      const e = await f.evaluate(tx, plan, rows.of, rows.first);
+      const ids = rows.list.map((r) => r.id);
+      const order = await this.order(plan, input, rows, (only) =>
+        f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
+      );
+      const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
+      const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
+      const totals = values.get(TOTAL)!;
+      await f.logLocation(tx, plan, e);
+      const hidden =
+        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
+        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
+      return {
+        ...(await f.head(tx, plan, e, totals)),
+        omitted: plan.omitted,
+        columns: plan.items.map((i, n) => ({
+          code: i.kpi.code,
+          label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
+          unit: totals[n]!.unit,
+          direction: i.version.direction,
+        })),
+        rows: page.map((r) => ({
+          key: r.key,
+          values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
+        })),
+        totals,
+        pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
+        ...(hidden ? { hiddenPeople: true as const } : {}),
+      };
+    });
+  }
+
+  private combination(input: Input): void {
+    const { by, sort } = input;
+    if (input.tree && by !== 'CHILD_NODES') refuse('tree');
+    if (by === 'DAY' && input.q) refuse('q');
+    if (!sort) return;
+    if (sort.by === (by === 'DAY' ? 'NAME' : 'DATE')) refuse('sort.by');
+    if (sort.by === 'VALUE') {
+      if (!sort.code) refuse('sort.code', 'REQUIRED');
+      else if (!input.codes.includes(sort.code)) refuse('sort.code', 'NOT_IN_LIST', { list: 'codes' });
+    } else if (sort.code) refuse('sort.code');
+  }
+
+  // ───────────────────────────── rows ─────────────────────────────
+
+  /** Days that count for this answer: up to today, and the whole period when one of its measures looks ahead. */
+  private counted(p: FigurePlan, d: Days): Days | null {
+    const ahead = p.items.some((i) => i.asks!.flatMap(measuresOf).some((m) => WHOLE_PERIOD.has(m)));
+    const to = ahead || d.to < p.c.today ? d.to : p.c.today;
+    return d.from > to ? null : { from: d.from, to };
+  }
+
+  private async rows(tx: Tx, p: FigurePlan, input: Input): Promise<Rows> {
+    for (const i of p.items) i.asks = this.figures.asksOf(p, i);
+    if (input.by === 'DAY') {
+      const list: Rows['list'] = [];
+      for (let d = p.days.from; d <= p.days.to; d = addDays(d, 1))
+        list.push({ id: d, name: d, key: { kind: 'DAY', date: d } });
+      return {
+        of: { by: 'DAY' },
+        list,
+        first: (key, r) => (key === TOTAL ? undefined : key >= r.from && key <= r.to ? key : null),
+        options: { plain: true },
+      };
+    }
+    // a row must be open for every figure of the answer; the depth is the smallest of all of them
+    const visible = p.items.map((i) => i.opening.visible);
+    const limit = p.items
+      .flatMap((i) => (i.opening.limit ? [i.opening.limit] : []))
+      .reduce<Scoped['limit']>((a, b) => (a && a.maxDepth <= b.maxDepth ? a : b), null);
+    const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit };
+    const like = input.q ? `%${input.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+    const s = p.subject.subject;
+    const treeKey = s.kind === 'NODE' ? s.treeKey : (input.tree ?? REPORTING_TREE);
+    const ranges = [p.days, ...p.items.flatMap((i) => (i.previous ? [i.previous.spot.days] : []))];
+    const firsts = new Map<string, Map<string, IsoDay>>();
+    const under = s.kind === 'NODE' ? s.id : null;
+    const load = (d: Days, ids: string[] | null) =>
+      input.by === 'PEOPLE'
+        ? this.people(tx, p, scoped, d, visible, like, ids)
+        : this.children(tx, p, treeKey, under, d, visible, like, ids);
+    const found = p.items.length ? await load(p.days, null) : [];
+    const ids = found.map((r) => r.id);
+    for (const d of ranges) {
+      const key = `${d.from}|${d.to}`;
+      if (firsts.has(key)) continue;
+      const list = d === p.days ? found : await load(d, ids);
+      firsts.set(key, new Map(list.flatMap((r) => (r.first ? [[r.id, r.first] as const] : []))));
+    }
+    const first: FirstDay = (key, r) => {
+      const m = firsts.get(`${r.from}|${r.to}`);
+      if (!m) return undefined;
+      if (key !== TOTAL) return m.get(key) ?? null;
+      return [...m.values()].reduce<IsoDay | null>((a, b) => (a && a <= b ? a : b), null);
+    };
+    const kind = input.by === 'PEOPLE' ? ('USER' as const) : ('NODE' as const);
+    return {
+      of: kind === 'USER' ? { by: 'USER', ids } : { by: 'CHILD', treeKey, under, ids },
+      list: found.map((r) => ({
+        id: r.id,
+        name: r.name,
+        key: { kind, id: r.id, code: r.code, name: r.name, ...(r.inactive ? { inactive: true as const } : {}) },
+      })),
+      first,
+      options: {
+        list: true,
+        targets: { kind, treeKey: kind === 'NODE' ? treeKey : null, ids },
+        ...(kind === 'USER' ? { person: (key: string) => key || null } : {}),
+      },
+    };
+  }
+
+  /**
+   * People in scope today who had a place in the subject on a counted day, and with coverage those with a customer there.
+   * Somebody who is not active any more only with work in the period (§2.8a).
+   */
+  private async people(
+    tx: Tx,
+    p: FigurePlan,
+    scoped: Scoped,
+    d: Days,
+    visible: readonly Visible[],
+    like: string | null,
+    ids: string[] | null,
+  ): Promise<(Row & { first: IsoDay | null })[]> {
+    const c = p.c;
+    const days = this.counted(p, d);
+    const first = days ? this.reader.firstPlaced(scoped, days, c.today) : Prisma.sql`NULL::date`;
+    const open = andAll(visible.map((v) => this.figures.access.scope.figureUserSql(v, Prisma.sql`u.id`, c.today)));
+    const work = ids ? null : await this.working(tx, p, scoped, Prisma.sql`TRUE`);
+    const rows = await tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
+      SELECT * FROM (
+        SELECT u.id::text AS id, u.employee_code AS code, u.full_name AS name, u.status <> 'ACTIVE' AS inactive,
+               (${first})::text AS first
+          FROM users u
+         WHERE ${ids ? Prisma.sql`u.id = ANY(${ids}::uuid[])` : open}
+           ${p.filters.userId ? Prisma.sql`AND u.id = ${p.filters.userId}::uuid` : Prisma.empty}
+           ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}
+        OFFSET 0) x
+       ${work ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
+       ORDER BY x.name, x.id`;
+    // coverage there without a place there: the days of the period are the person's own
+    return ids ? rows : rows.map((r) => ({ ...r, first: r.first ?? d.from }));
+  }
+
+  /** Nodes directly below the subject on a counted day that are open today; removed ones only for the organization. */
+  private async children(
+    tx: Tx,
+    p: FigurePlan,
+    treeKey: string,
+    under: string | null,
+    d: Days,
+    visible: readonly Visible[],
+    like: string | null,
+    ids: string[] | null,
+  ): Promise<(Row & { first: IsoDay | null })[]> {
+    const c = p.c;
+    const days = this.counted(p, d);
+    const all = visible.every((v) => seesAll(v));
+    const open = andAll(
+      visible.map((v) => this.figures.access.scope.figureNodeSql(v, treeKey, Prisma.sql`n.id`, c.today)),
+    );
+    const from = days?.from ?? d.from;
+    const to = days?.to ?? addDays(d.from, -1);
+    // under a node: its rows of depth 1. At the top: the node existed and nothing was above it, which can only begin on
+    // the first day, when the node begins, or when a row above it ends
+    const first = under
+      ? Prisma.sql`(SELECT min(GREATEST(h.valid_from, ${from}::date)) FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${under}::uuid AND h.descendant_id = n.id AND h.depth = 1
+             AND GREATEST(h.valid_from, ${from}::date) <= LEAST(h.valid_to - 1, ${to}::date))`
+      : Prisma.sql`(SELECT min(t.d) FROM (
+             SELECT ${from}::date AS d
+             UNION SELECT CASE WHEN h.depth = 0 THEN h.valid_from ELSE h.valid_to END FROM hierarchy_closure_history h
+                    WHERE h.tree_key = ${treeKey} AND h.descendant_id = n.id) t
+           WHERE t.d BETWEEN ${from}::date AND ${to}::date AND ${childOn(treeKey, null, Prisma.sql`n.id`, Prisma.sql`t.d`)}
+             AND EXISTS (SELECT 1 FROM hierarchy_closure_history me WHERE me.tree_key = ${treeKey} AND me.depth = 0
+                            AND me.descendant_id = n.id AND me.valid_from <= t.d AND (me.valid_to IS NULL OR me.valid_to > t.d)))`;
+    // only nodes that can be a row, before their first day is looked up one by one: a tree has up to 50 000 nodes. At the
+    // top: a node without a parent today, a removed one, or one that was put below another after the first day
+    const candidates = under
+      ? Prisma.sql`SELECT h.descendant_id FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${under}::uuid AND h.depth = 1`
+      : Prisma.sql`SELECT t.id FROM hierarchy_nodes t
+           WHERE t.tree_key = ${treeKey} AND (t.parent_id IS NULL OR t.deleted_at IS NOT NULL)
+          UNION SELECT h.descendant_id FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.depth = 1 AND h.valid_from > ${from}::date`;
+    return tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
+      SELECT * FROM (
+        SELECT n.id::text AS id, n.code, n.name, n.deleted_at IS NOT NULL AS inactive, (${first})::text AS first
+          FROM hierarchy_nodes n
+         WHERE n.tree_key = ${treeKey}
+           AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : Prisma.sql`n.id IN (${candidates}) AND ${open}`}
+           ${all ? Prisma.empty : Prisma.sql`AND n.deleted_at IS NULL`}
+           ${like ? Prisma.sql`AND (n.name ILIKE ${like} OR n.code ILIKE ${like})` : Prisma.empty}
+        OFFSET 0) x
+       ${ids ? Prisma.empty : Prisma.sql`WHERE x.first IS NOT NULL`}
+       ORDER BY x.name, x.id`;
+  }
+
+  // ───────────────────────────── work of people ─────────────────────────────
+
+  /** What each figure counts for the subject: the closed copy where the answer shows it, else today's facts. */
+  private mainRanges(p: FigurePlan): { range: Range; measures: Set<string> }[] {
+    const out = new Map<string, { range: Range; measures: Set<string> }>();
+    for (const i of p.items) {
+      const main = i.asks!.filter((a) => a.id.startsWith(`${i.kpi.code}|main|`));
+      const a = main.find((x) => x.range.edition === 'CLOSED') ?? main[0];
+      if (!a) continue;
+      const k = rangeKey(a.range);
+      const g = out.get(k) ?? { range: a.range, measures: new Set<string>() };
+      for (const m of measuresOf(a)) g.measures.add(m);
+      out.set(k, g);
+    }
+    return [...out.values()];
+  }
+
+  private async working(tx: Tx, p: FigurePlan, s: Scoped, who: Prisma.Sql, limit?: number): Promise<string[]> {
+    const out = new Set<string>();
+    for (const { range, measures } of this.mainRanges(p))
+      for (const id of await this.reader.workers(tx, p.c, s, range, [...measures], who, limit)) out.add(id);
+    return [...out];
+  }
+
+  /**
+   * Work of people who are not in scope today, on days that count for this subject; it does not depend on `q` or page.
+   * Figures with the same scope are asked together, and who is not in scope is found once, not again for every fact.
+   */
+  private async hiddenPeople(tx: Tx, p: FigurePlan): Promise<boolean> {
+    const groups = new Map<string, FigurePlan['items']>();
+    for (const i of p.items) {
+      if (seesAll(i.opening.visible)) continue;
+      const key = JSON.stringify(i.opening);
+      groups.set(key, [...(groups.get(key) ?? []), i]);
+    }
+    for (const items of groups.values()) {
+      const [one] = items;
+      const open = this.figures.access.scope.figureUserSql(one!.opening.visible, Prisma.sql`u.id`, p.c.today);
+      const others = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE NOT ${open})`;
+      if ((await this.working(tx, { ...p, items }, this.figures.scopedOf(p, one!), others, 1)).length) return true;
+    }
+    return false;
+  }
+
+  // ───────────────────────────── order and days ─────────────────────────────
+
+  /** By value as sent: rows without a value last in both directions, equal ones by name (§8.2a). */
+  private async order(
+    p: FigurePlan,
+    input: Input,
+    rows: Rows,
+    valuesOf: (code: string) => Promise<Map<string, KpiValueView[]>>,
+  ): Promise<Rows['list']> {
+    const { sort } = input;
+    const down = sort?.dir === 'DESC';
+    if (!sort || sort.by !== 'VALUE') return down ? [...rows.list].reverse() : rows.list;
+    const item = p.items.find((i) => i.kpi.code === sort.code);
+    if (!item) return rows.list; // not shown to this person: its order would tell something about it
+    const values = await valuesOf(item.kpi.code);
+    const of = (id: string) => {
+      const v = values.get(id)![0]!;
+      return this.after(p, rows, id) && !this.looksAhead(item) ? null : v.value;
+    };
+    const known = rows.list.map((r, n) => ({ r, n, v: of(r.id) }));
+    return known
+      .sort((a, b) => {
+        if (a.v === null || b.v === null) return a.v === b.v ? a.n - b.n : a.v === null ? 1 : -1;
+        return (down ? -1 : 1) * compareDec(a.v, b.v) || a.n - b.n;
+      })
+      .map((x) => x.r);
+  }
+
+  private after(p: FigurePlan, rows: Rows, id: string): boolean {
+    return rows.of.by === 'DAY' && id > p.c.today;
+  }
+
+  private looksAhead(i: Planned): boolean {
+    return i.asks!.flatMap(measuresOf).every((m) => WHOLE_PERIOD.has(m));
+  }
+
+  /** A day that is still to come has only planned work: 0 would look like a bad day (§2.8a). */
+  private dayRow(p: FigurePlan, day: IsoDay, values: KpiValueView[]): KpiValueView[] {
+    if (day <= p.c.today) return values;
+    return values.map((v, n) => {
+      if (this.looksAhead(p.items[n]!)) return v;
+      const { code, label, unit, direction, definitionVersion } = v;
+      return { code, label, unit, direction, value: null, reason: 'NO_BASE', definitionVersion };
+    });
+  }
+}

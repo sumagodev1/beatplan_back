@@ -4232,6 +4232,8 @@ model LocationAccessAudit {
   tenantId      String    @map("tenant_id") @db.Uuid
   actorUserId   String    @map("actor_user_id") @db.Uuid
   subjectUserId String?   @map("subject_user_id") @db.Uuid
+  /// Phase 11 (§2.8b): the people shown by a list, or the one person a node figure comes from
+  subjectUserIds String[] @default([]) @map("subject_user_ids") @db.Uuid
   kind          String
   rangeFrom     DateTime? @map("range_from") @db.Date
   rangeTo       DateTime? @map("range_to") @db.Date
@@ -4242,6 +4244,7 @@ model LocationAccessAudit {
 
   @@index([tenantId, at])
   @@index([tenantId, subjectUserId, at])
+  @@index([subjectUserIds], type: Gin)
   @@map("location_access_audit")
 }
 
@@ -4772,6 +4775,16 @@ model KpiPeriodKept {
 
   @@id([tenantId, periodId])
   @@map("kpi_period_kept")
+}
+
+/// Phase 11 B4a (§2.6 v2.5): the LIVE coverage rows of this period were written completely; only then are they read
+model KpiPeriodCalculated {
+  tenantId     String   @map("tenant_id") @db.Uuid
+  periodId     String   @map("period_id") @db.Uuid
+  calculatedAt DateTime @default(now()) @map("calculated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, periodId])
+  @@map("kpi_period_calculated")
 }
 
 /// Own map keys (sealed) and the Roads switch of an organization; no row = platform default keys, Roads off

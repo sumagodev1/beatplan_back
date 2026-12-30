@@ -134,6 +134,8 @@ describeDb('Phase 11 B3a — KPI definitions, versions, upgrade, measures', () =
       const r = await send('post', '/admin/targets', { periodKind: 'WEEK', typeCode: t.code, value: 50 }, adminC);
       expect(r.status, `${t.code} ${JSON.stringify(r.body)}`).toBeLessThan(300);
     }
+    // only a target in force has an achievement (P11-C61)
+    await h.owner.target.updateMany({ where, data: { status: 'PUBLISHED' } });
     const root = await h.owner.hierarchyNode.findFirstOrThrow({
       where: { ...where, treeKey: 'ORG_REPORTING', code: 'HQ' },
     });

@@ -187,6 +187,8 @@ export const KpiList = z
       z.object({
         code: z.string(),
         labels: LanguageLabels,
+        /** In the person's language, as in the figures */
+        label: z.string(),
         unit: z.string(),
         direction: KpiDirection,
         thresholds: KpiThresholds.nullable(),
@@ -200,6 +202,259 @@ export const KpiList = z
     omitted: z.array(z.object({ code: z.string(), reason: z.enum(['MODULE', 'PERMISSION']) })),
   })
   .meta({ id: 'KpiList' });
+
+// ───────────────────────────── Figures (§8.2a, B4a) ─────────────────────────────
+
+const KpiCode = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, 'a KPI code');
+/** Sums and values: numeric text of PostgreSQL with 2 decimals, never a binary number. */
+export const Dec = z.string().regex(/^-?\d+\.\d{2}$/);
+export const PERIOD_PRESETS = [
+  'TODAY',
+  'YESTERDAY',
+  'THIS_WEEK',
+  'LAST_WEEK',
+  'THIS_MONTH',
+  'LAST_MONTH',
+  'LAST_7_DAYS',
+  'LAST_30_DAYS',
+] as const;
+const PeriodPreset = z.enum(PERIOD_PRESETS);
+
+/** A preset word, two days (both included), or a week or month of the planning calendar. */
+export const FigurePeriod = z
+  .union([
+    z.object({ preset: PeriodPreset }).strict(),
+    z.object({ from: IsoDate, to: IsoDate }).strict(),
+    z.object({ periodId: z.uuid() }).strict(),
+  ])
+  .meta({ id: 'FigurePeriod' });
+export const FigureSubject = z
+  .discriminatedUnion('kind', [
+    z.object({ kind: z.literal('ORG') }).strict(),
+    z.object({ kind: z.literal('NODE'), id: z.uuid() }).strict(),
+    z.object({ kind: z.literal('USER'), id: z.uuid() }).strict(),
+    z.object({ kind: z.literal('ME') }).strict(),
+  ])
+  .meta({ id: 'FigureSubject' });
+/** All of them must be true (AND); not with a person as subject. */
+export const FigureFilters = z
+  .object({
+    nodeId: z.uuid().optional(),
+    territoryNodeId: z.uuid().optional(),
+    teamId: z.uuid().optional(),
+    userId: z.uuid().optional(),
+  })
+  .strict()
+  .meta({ id: 'FigureFilters' });
+
+const unique = (codes: string[]) => new Set(codes).size === codes.length;
+const Codes = (max: number) => z.array(KpiCode).min(1).max(max).refine(unique, 'a code can be asked for only once');
+const FigureAsk = {
+  /** Left out: the organization, my own node, or myself, whichever my scope opens; the answer names it */
+  subject: FigureSubject.optional(),
+  filters: FigureFilters.optional(),
+  period: FigurePeriod,
+  compare: z.literal('PREVIOUS').optional(),
+  /** Needed for a KPI of kind TARGET, e.g. "SALES" (master list target_type) */
+  targetType: z.string().min(1).max(64).optional(),
+};
+export const KpiValuesRequest = z
+  .object({
+    codes: Codes(30),
+    ...FigureAsk,
+    /** Asks for `trend`: DAY at most 92 days, WEEK and MONTH at most 366; at most 10 codes */
+    bucket: z.enum(['DAY', 'WEEK', 'MONTH']).optional(),
+  })
+  .strict()
+  .meta({ id: 'KpiValuesRequest' });
+export const KpiBreakdownRequest = z
+  .object({
+    codes: Codes(10),
+    ...FigureAsk,
+    by: z.enum(['CHILD_NODES', 'PEOPLE', 'DAY']),
+    /** Only the organization by CHILD_NODES: whose top nodes; ORG_REPORTING when left out */
+    tree: z.enum(['ORG_REPORTING', 'TERRITORY']).optional(),
+    /** Code or name of the row; not with DAY */
+    q: z.string().trim().min(1).max(80).optional(),
+    /** VALUE needs `code`, one of `codes` */
+    sort: z
+      .object({ by: z.enum(['NAME', 'DATE', 'VALUE']), code: KpiCode.optional(), dir: z.enum(['ASC', 'DESC']) })
+      .strict()
+      .optional(),
+    page: z.number().int().min(1).default(1),
+    pageSize: z.number().int().min(1).max(100).default(25),
+  })
+  .strict()
+  .meta({ id: 'KpiBreakdownRequest' });
+
+/**
+ * SCOPE: a figure of distance or tracked time to which only people I can't see contributed; PARTIAL: a target whose
+ * actual is without such people (`numerator` = the rest), so it has no percentage (§2.8b)
+ */
+const NoValue = z.enum(['NO_BASE', 'RETENTION', 'BUILDING', 'SCOPE', 'PARTIAL']);
+const Days = z.object({ from: z.string(), to: z.string() });
+export const KpiValue = z
+  .object({
+    code: z.string(),
+    /** In the person's language */
+    label: z.string(),
+    unit: KpiUnit,
+    direction: KpiDirection,
+    value: Dec.nullable(),
+    /** Exactly when value is null */
+    reason: NoValue.optional(),
+    /** Only a score: the components that are not available yet, or no longer */
+    missingComponents: z
+      .array(z.object({ code: z.string(), label: z.string(), reason: z.enum(['BUILDING', 'RETENTION']) }))
+      .optional(),
+    /** The two sides of a percentage or a target (actual and target) */
+    numerator: Dec.optional(),
+    denominator: Dec.optional(),
+    /** Only distance and tracked time: people I can't see are left out of value, previous or a point of the trend */
+    hiddenPeople: z.literal(true).optional(),
+    /** Only with thresholds and a value */
+    level: z.enum(['GOOD', 'WARN', 'LOW']).optional(),
+    definitionVersion: z.number().int(),
+    /** The formula changed after the first day of the period: the whole period uses this version */
+    definitionChanged: z.object({ from: z.string(), version: z.number().int() }).optional(),
+    // only with compare
+    previous: Dec.nullable().optional(),
+    previousPeriod: Days.optional(),
+    changePct: Dec.nullable().optional(),
+    changePoints: Dec.nullable().optional(),
+    // a closed week (§2.7)
+    current: Dec.optional(),
+    changedSinceClosure: z.literal(true).optional(),
+    closedValueAvailable: z.literal(false).optional(),
+    /** Only with bucket, oldest first; a point without a value has its reason */
+    trend: z.array(Days.extend({ value: Dec.nullable(), reason: NoValue.optional() })).optional(),
+  })
+  .meta({ id: 'KpiValue' });
+const FigureHead = {
+  /** The subject that was used */
+  subject: z.object({
+    kind: z.enum(['ORG', 'NODE', 'USER', 'ME']),
+    id: z.string().optional(),
+    code: z.string().optional(),
+    name: z.string().optional(),
+  }),
+  period: Days.extend({
+    kind: z.enum(['DAY', 'WEEK', 'MONTH', 'RANGE']),
+    preset: PeriodPreset.optional(),
+    periodId: z.string().optional(),
+    running: z.boolean(),
+    closed: z.boolean(),
+  }),
+  currency: z.string(),
+  generatedAt: z.string(),
+  /** Older than generatedAt when changes are still waiting to be calculated */
+  asOf: z.string(),
+  /** Days before this one are still being calculated */
+  building: z.object({ from: z.string() }).optional(),
+  /** Days before `on` were calculated again with the rules of Phase 11 */
+  restated: z.object({ on: z.string(), codes: z.array(z.string()) }).optional(),
+};
+const Omitted = z.array(
+  z.object({ code: z.string(), reason: z.enum(['INACTIVE', 'NOT_DEFINED', 'MODULE', 'PERMISSION', 'SCOPE']) }),
+);
+export const KpiValues = z
+  .object({
+    ...FigureHead,
+    items: z.array(KpiValue),
+    omitted: Omitted,
+    /** One of the values has it */
+    hiddenPeople: z.literal(true).optional(),
+  })
+  .meta({ id: 'KpiValues' });
+export const KpiBreakdown = z
+  .object({
+    ...FigureHead,
+    omitted: Omitted,
+    columns: z.array(z.object({ code: z.string(), label: z.string(), unit: KpiUnit, direction: KpiDirection })),
+    rows: z.array(
+      z.object({
+        key: z.union([
+          z.object({
+            kind: z.enum(['NODE', 'USER']),
+            id: z.string(),
+            code: z.string(),
+            name: z.string(),
+            /** A person who is not active any more, or a node that was removed: it cannot be opened */
+            inactive: z.literal(true).optional(),
+          }),
+          z.object({ kind: z.literal('DAY'), date: z.string() }),
+        ]),
+        values: z.array(KpiValue),
+      }),
+    ),
+    /** Of all rows that match, not only of this page */
+    totals: z.array(KpiValue),
+    pagination: z.object({ page: z.number().int(), pageSize: z.number().int(), total: z.number().int() }),
+    /** The node's figure contains work of people who are not in this list any more, or a value has hiddenPeople */
+    hiddenPeople: z.literal(true).optional(),
+  })
+  .meta({ id: 'KpiBreakdown' });
+
+/** POST /admin/kpi-definitions/preview — a definition that is not saved, for one subject and period. */
+export const KpiPreviewRequest = z
+  .object({
+    /** The KPI that is being changed; left out for a new one */
+    code: KpiCode.optional(),
+    /** Needed for a new one */
+    unit: KpiUnit.optional(),
+    formula: KpiFormulaInput,
+    direction: KpiDirection.default('NONE'),
+    thresholds: KpiThresholds.nullish(),
+    ...FigureAsk,
+  })
+  .strict()
+  .meta({ id: 'KpiPreviewRequest' });
+
+// ───────────────────────────── Filter options (§8.2b, B4a) ─────────────────────────────
+
+export const FILTER_FOR = ['KPI', 'DASHBOARD', 'REPORT', 'DATASET', 'CALENDAR', 'MAP'] as const;
+export const FILTER_KINDS = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER'] as const;
+export type FilterKind = (typeof FILTER_KINDS)[number];
+export const FilterOptionsQuery = z.object({
+  /** The screen; one that is not built yet answers 400 */
+  for: z.enum(FILTER_FOR),
+  /** KPI: codes with commas (at most 30); DASHBOARD, REPORT, DATASET: its key; CALENDAR, MAP: none */
+  key: z.string().min(1).max(2000).optional(),
+  kind: z.enum(FILTER_KINDS),
+  /** Only code and name are searched */
+  q: z.string().trim().min(1).max(80).optional(),
+  /** Names for a choice (at most 50 ids with commas), instead of q and page */
+  ids: z
+    .string()
+    .transform((s) => s.split(',').filter(Boolean))
+    .pipe(z.array(z.uuid()).min(1).max(50))
+    .optional(),
+  /** People who are not active any more; only with the whole organization in scope */
+  includeInactive: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(20),
+});
+export const FilterOptions = z
+  .object({
+    /** false: my scope can never open this kind, the screen leaves the filter out */
+    available: z.boolean(),
+    items: z.array(
+      z.object({
+        id: z.string(),
+        code: z.string().nullable(),
+        name: z.string(),
+        /** Names above it, from the first one in my scope */
+        path: z.string().optional(),
+        inactive: z.literal(true).optional(),
+      }),
+    ),
+    page: z.number().int(),
+    hasMore: z.boolean(),
+  })
+  .meta({ id: 'FilterOptions' });
 
 // ───────────────────────────── Exports as background jobs (§6, §13.B7b) ─────────────────────────────
 

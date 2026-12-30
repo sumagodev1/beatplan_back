@@ -373,8 +373,11 @@ describeDb('Phase 9 security audit — extra attacks', () => {
     expect(ev).toHaveLength(0);
     const al = (await get(`/admin/tracking/alerts?userId=${A.userId}`, adminB).expect(200)).body.data as unknown[];
     expect(al).toHaveLength(0);
-    const audit = (await get(`/admin/tracking/access-audit?subjectUserId=${A.userId}`, adminB).expect(200)).body
-      .data as { actorUserId: string }[];
+    // Phase 11 (§2.8b): the filter takes only a person in my scope, so nobody can test by id who was looked at
+    await get(`/admin/tracking/access-audit?subjectUserId=${A.userId}`, adminB).expect(404);
+    const audit = (await get('/admin/tracking/access-audit?pageSize=100', adminB).expect(200)).body.data as {
+      actorUserId: string;
+    }[];
     // B's own audit rows only (its admin's attempts); never A's managers reading A's employees
     const aUsers = new Set((await h.owner.user.findMany({ where: { tenantId: A.tenantId } })).map((u) => u.id));
     expect(audit.filter((x) => aUsers.has(x.actorUserId))).toHaveLength(0);
