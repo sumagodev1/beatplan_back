@@ -373,7 +373,7 @@ describeDb('Phase 7 — beats: CRUD, ordered customers, assignments, impact, mob
     expect(d.assignees.map((x: { targetId: string; effectiveFrom: string }) => [x.targetId, x.effectiveFrom])).toEqual([
       [A.managerId, from],
     ]);
-    expect(d.history[0]).toMatchObject({ action: 'REASSIGNED', reason: 'Promotion' });
+    expect(d.history[0]).toMatchObject({ action: 'REASSIGNED', reason: null, systemReason: 'HANDED_OVER' });
     // customers: assignment rows + history
     const cid = A.customerIds[4]!;
     const rows = await h.owner.customerAssignment.findMany({
@@ -385,7 +385,12 @@ describeDb('Phase 7 — beats: CRUD, ordered customers, assignments, impact, mob
       [A.managerId, true],
     ]);
     const ch = (await get(`/customers/${cid}/history`).expect(200)).body.data;
-    expect(ch[0]).toMatchObject({ action: 'REASSIGNED', reason: 'Promotion', source: 'SYSTEM' });
+    expect(ch[0]).toMatchObject({
+      action: 'REASSIGNED',
+      reason: null,
+      systemReason: 'HANDED_OVER',
+      source: 'SYSTEM',
+    });
   });
 
   it('BEAT import: creates beats, error report, idempotent re-import; assignment by employee code', async () => {

@@ -16,6 +16,7 @@ import type {
   ExceptionsQuery,
   PlanItemsMoveRequest,
 } from '../contracts/planning.js';
+import { HANDED_OVER, reasonOf } from '../contracts/system-reason.js';
 import { EXCEPTION_KINDS, PENDING_MOVE_ACTIONS, type PendingAction } from '../contracts/planning.js';
 import {
   type ApprovalRequest,
@@ -25,13 +26,15 @@ import {
   type PlanItem,
 } from '../generated/prisma/client.js';
 import { logger } from '../common/logging/logger.js';
-import { CommitOutcomeUnknownError } from '../common/prisma-errors.js';
+import { CommitOutcomeUnknownError, retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { CustomersService } from '../customers/customers.service.js';
 import { SYSTEM_CANCEL_ACTION } from '../customers/customer-writer.service.js';
 import { customerActiveSql } from '../beats/beat-records.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { RequestContext } from '../common/context/request-context.js';
+import { AuthzService } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { VisitEventsHub, type VisitTransitionEvent } from '../sync/visit-events.js';
 import type { Candidate } from './generation-rules.js';
@@ -199,6 +202,7 @@ export class ExceptionsService implements OnModuleInit {
     private readonly hub: VisitEventsHub,
     private readonly job: PlanningMaintenanceJob,
     private readonly transfer: TransferService,
+    private readonly authz: AuthzService,
   ) {}
 
   onModuleInit(): void {
@@ -214,6 +218,11 @@ export class ExceptionsService implements OnModuleInit {
           ctx.warnings?.push(...(await this.handOverFollowUps(tx, ctx, userId, before, toUserId)));
         return n;
       },
+    });
+    // P11-C51: the person's last working day, for the contact of their phone before an exit or transfer
+    this.transfer.useWorkingDays(async (tx, tenantId, userId, from, to) => {
+      const { working } = await this.generation.calendarOf(tx, tenantId, userId, from, to);
+      return working;
     });
     // review M12: a deactivated customer's future planned work ends with it (plan items in step with the visits the
     // customer module cancels); history kept, plans versioned
@@ -1352,7 +1361,8 @@ export class ExceptionsService implements OnModuleInit {
       newDate: dateToDay(r.newDate),
       newWeek: r.newPeriodId ? (pm.get(r.newPeriodId) ?? null) : null,
       reasonCode: r.reasonCode,
-      remark: r.remark,
+      remark: reasonOf(r.remark).text,
+      ...reasonOf(r.remark).system,
       chainCount: r.chainCount,
       actorUserId: r.actorUserId,
       pendingRequestId: r.pendingRequestId,
@@ -1428,6 +1438,7 @@ export class ExceptionsService implements OnModuleInit {
       auth.tenantId,
       async (tx) => {
         const c = await this.store.ctx(tx, auth, PERM.planReassign);
+        await this.lockMove(tx, c, planId, input);
         const plan = await this.store.load(tx, c, planId, true);
         if (plan.version !== input.version) throw versionConflict(plan.version);
         if (input.action === 'RESCHEDULE' && !input.date)
@@ -1453,10 +1464,6 @@ export class ExceptionsService implements OnModuleInit {
             missing.map((id) => ({ path: `itemIds.${input.itemIds!.indexOf(id)}`, code: 'NOT_MOVABLE' })),
           );
         if (!items.length) throw invalid('Nothing planned to move', [{ path: 'itemIds', code: 'NOTHING_TO_MOVE' }]);
-        // all of them at once, in the order of a hand-over: each move then finds its locks taken
-        const works = [...new Set(items.map((i) => i.sourceItemId ?? i.id))];
-        await this.lockOpen(tx, works);
-        await this.lockVisits(tx, works);
         const moved: ExceptionEvent[] = [];
         for (const it of items) {
           // the canonical work is the weekly item (a daily copy points at it)
@@ -1507,6 +1514,47 @@ export class ExceptionsService implements OnModuleInit {
     );
   }
 
+  /**
+   * The locks of a move of several visits, all at the start and in the order of a hand-over: the plan's own approval
+   * request, what is open on the visits, the visits, then the plan and the plans that receive work, by id. Two moves
+   * between the same plans in opposite directions then wait for each other. What is read here without a lock is read
+   * again by the caller.
+   */
+  private async lockMove(
+    tx: Tx,
+    c: PlanCtx,
+    planId: string,
+    input: Pick<In<typeof PlanItemsMoveRequest>, 'itemIds' | 'userId' | 'date'>,
+  ): Promise<void> {
+    const plan = await this.store.load(tx, c, planId);
+    if (plan.approvalRequestId)
+      await tx.$queryRaw`SELECT 1 FROM approval_requests WHERE id = ${plan.approvalRequestId}::uuid FOR UPDATE`;
+    const items = await tx.planItem.findMany({
+      where: {
+        planId,
+        deletedAt: null,
+        itemType: 'VISIT',
+        state: 'PLANNED',
+        date: { gte: dayToDate(c.today) },
+        ...(input.itemIds ? { id: { in: input.itemIds } } : {}),
+      },
+      select: { id: true, sourceItemId: true, date: true },
+    });
+    const works = [...new Set(items.map((i) => i.sourceItemId ?? i.id))];
+    await this.lockOpen(tx, works);
+    await this.lockVisits(tx, works);
+    const owner = input.userId ?? plan.ownerUserId;
+    const days = input.date ? [input.date] : [...new Set(items.flatMap((i) => (i.date ? [dateToDay(i.date)] : [])))];
+    const weeks = [...new Set(days.map((d) => periodBounds('WEEK', d, c.settings.weekStart).start))];
+    await tx.$queryRaw`
+      SELECT 1 FROM plans WHERE id = ${planId}::uuid OR id IN (
+        SELECT p.id FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
+         WHERE p.owner_user_id = ${owner}::uuid AND p.deleted_at IS NULL
+           AND ((p.kind = 'WEEK' AND pp.start_date = ANY(${weeks}::date[]))
+             OR (p.kind = 'DAY' AND pp.start_date = ANY(${days}::date[]))))
+       ORDER BY id FOR UPDATE`;
+  }
+
   /** Bulk actions (absence replanning, exception lists): each item in its own transaction, one result per item. */
   async bulk(auth: AuthContext, input: In<typeof ExceptionBulkActionRequest>) {
     const out: {
@@ -1518,16 +1566,19 @@ export class ExceptionsService implements OnModuleInit {
     const { items, ...action } = input;
     for (const it of items) {
       try {
-        const ex = await this.prisma.withTenant(
-          auth.tenantId,
-          async (tx) => {
-            const c = await this.store.ctx(tx, auth, PERM.planReassign);
-            const e = await this.load(tx, c, it.id, true);
-            if (e.version !== it.version) throw versionConflict(e.version, 'exception');
-            const saved = await this.actIn(tx, c, e, action);
-            return (await this.rows(tx, [saved]))[0]!;
-          },
-          { timeoutMs: 60_000 },
+        // each item is its own transaction: one that lost a deadlock runs again, the others stand
+        const ex = await retryOnSerializationFailure(() =>
+          this.prisma.withTenant(
+            auth.tenantId,
+            async (tx) => {
+              const c = await this.store.ctx(tx, auth, PERM.planReassign);
+              const e = await this.load(tx, c, it.id, true);
+              if (e.version !== it.version) throw versionConflict(e.version, 'exception');
+              const saved = await this.actIn(tx, c, e, action);
+              return (await this.rows(tx, [saved]))[0]!;
+            },
+            { timeoutMs: 60_000 },
+          ),
         );
         out.push({ id: it.id, ok: true, exception: ex, error: null });
       } catch (err) {
@@ -2061,7 +2112,7 @@ export class ExceptionsService implements OnModuleInit {
    */
   private async handOverFollowUps(
     tx: Tx,
-    ctx: { tenantId: string; actorUserId: string; reason: string },
+    ctx: { tenantId: string; actorUserId: string },
     fromUserId: string,
     before: HandOverItem[],
     toUserId: string,
@@ -2201,7 +2252,7 @@ export class ExceptionsService implements OnModuleInit {
         newDate: dayToDate(m.date),
         newPeriodId: periodOf.get(weekOf(m.date))!,
         reasonCode: r?.reasonCode ?? null,
-        remark: ctx.reason,
+        remark: HANDED_OVER,
         chainCount: n,
         actorUserId: ctx.actorUserId,
       };
@@ -2212,11 +2263,11 @@ export class ExceptionsService implements OnModuleInit {
       tx,
       ctx.tenantId,
       list.flatMap((m) => (m.itemId ? [{ itemId: m.itemId, userId: toUserId, date: m.date, visitId: m.visitId }] : [])),
-      { reason: 'HANDED_OVER', actorId: ctx.actorUserId, comment: ctx.reason },
+      { reason: HANDED_OVER, actorId: ctx.actorUserId },
     );
     for (const m of list)
       if (m.record?.pendingRequestId)
-        await this.approvals.cancelCore(tx, m.record.pendingRequestId, ctx.actorUserId, ctx.reason);
+        await this.approvals.cancelCore(tx, m.record.pendingRequestId, ctx.actorUserId, null);
     // work that waited for the giver continues in the new record (as reassignWaiting does)
     const chained = list.flatMap((m, k) => (m.recordId ? [{ from: m.recordId, to: next[k]!.id }] : []));
     if (chained.length)
@@ -2232,10 +2283,25 @@ export class ExceptionsService implements OnModuleInit {
   }
 
   /**
-   * P11-C49: the records of this visit's hand-overs, locked. Called before the visit itself is locked: records, visit,
-   * items, plans is the order of a hand-over.
+   * A visit and everything open on its work, locked before the visit changes: the approval requests of its waiting
+   * records and of its open exceptions, those exceptions, the visit, its records. The order of a decision and of a
+   * hand-over; a visit that ends would otherwise take its requests last and could stop a decision for good.
    */
-  async lockHandOvers(tx: Tx, visitId: string): Promise<void> {
+  async lockWork(tx: Tx, visitId: string): Promise<void> {
+    const items = (
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT DISTINCT COALESCE(source_item_id, id)::text AS id FROM plan_items
+         WHERE visit_id = ${visitId}::uuid AND deleted_at IS NULL`
+    ).map((r) => r.id);
+    await tx.$queryRaw`
+      SELECT 1 FROM approval_requests WHERE id IN (
+        SELECT pending_request_id FROM carry_forward_records
+         WHERE from_visit_id = ${visitId}::uuid AND closed_at IS NULL AND pending_request_id IS NOT NULL
+        UNION SELECT approval_request_id FROM exception_events
+         WHERE plan_item_id = ANY(${items}::uuid[]) AND status = 'OPEN' AND approval_request_id IS NOT NULL)
+       ORDER BY id FOR UPDATE`;
+    await this.lockOpen(tx, items);
+    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${visitId}::uuid FOR UPDATE`;
     await tx.$queryRaw`SELECT 1 FROM carry_forward_records
                         WHERE from_visit_id = ${visitId}::uuid AND closed_at IS NULL ORDER BY id FOR UPDATE`;
   }
@@ -2455,6 +2521,30 @@ export class ExceptionsService implements OnModuleInit {
     });
   }
 
+  /**
+   * The person who would get the work, checked again when the move is approved: still active, and still in the range of
+   * who asked for it. Otherwise the approval is refused and nothing changes: the request stays open, to be rejected.
+   */
+  private async assertCanTake(tx: Tx, req: ApprovalRequest, userId: string): Promise<void> {
+    const refuse = (why: 'INACTIVE' | 'OUT_OF_SCOPE') =>
+      new AppError('CONFLICT', 'This person cannot take over the work any more. Reject the request and choose again.', {
+        reason: 'RECEIVER_NOT_AVAILABLE',
+        userId,
+        why,
+      });
+    // an exit that is being saved right now is waited for
+    const [u] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM users WHERE id = ${userId}::uuid FOR SHARE`;
+    if (u?.status !== 'ACTIVE') throw refuse('INACTIVE');
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: req.tenantId } });
+    const { scopes } = await this.authz.resolve(tx, tenant, req.requesterUserId);
+    // who asked and may not move work any more: only the person counts, the decision is the approver's
+    if (!scopes.has(PERM.exceptionAction)) return;
+    const seen = RequestContext.run({ ...(RequestContext.get() ?? { requestId: 'approval' }), scopes }, () =>
+      this.store.scope.visible({ userId: req.requesterUserId }, PERM.exceptionAction),
+    );
+    if (!(await this.store.scope.isVisible(tx, seen, userId))) throw refuse('OUT_OF_SCOPE');
+  }
+
   private async approvalDecided(
     tx: Tx,
     req: ApprovalRequest,
@@ -2478,6 +2568,7 @@ export class ExceptionsService implements OnModuleInit {
         data: { pendingRequestId: null, pendingAction: Prisma.DbNull },
       });
       if (outcome !== 'APPROVED' || !p.userId || !p.date) return;
+      if (!begun && !rec.closedAt && !rec.toItemId) await this.assertCanTake(tx, req, p.userId);
       if (begun || rec.closedAt || rec.toItemId)
         // approved after the visit began, or the work was planned or done another way: nothing moves, the audit says why
         await this.audit.record(tx, {
@@ -2536,6 +2627,8 @@ export class ExceptionsService implements OnModuleInit {
       );
     };
     if (ex.status !== 'OPEN') return late();
+    if (p.userId !== ex.userId && (await this.workOf(tx, [ex.id])).get(ex.id)?.current)
+      await this.assertCanTake(tx, req, p.userId);
     // the approved move is the one requested (a reassignment stays a reassignment)
     const move: MoveAction = p.action === 'REASSIGN' || p.action === 'RESCHEDULE' ? p.action : 'CARRY_FORWARD';
     const moved = await this.applyMove(
@@ -2593,7 +2686,8 @@ export class ExceptionsService implements OnModuleInit {
           fromUserId: r.originalUserId,
           toUserId: r.newUserId,
           reasonCode: r.reasonCode,
-          remark: r.remark,
+          remark: reasonOf(r.remark).text,
+          ...reasonOf(r.remark).system,
           at: r.createdAt.toISOString(),
         })),
       });

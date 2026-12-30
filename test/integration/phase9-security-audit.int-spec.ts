@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { io, type Socket } from 'socket.io-client';
+import { leaveYearOf } from '../../src/leave/leave-rules.js';
 import { addDays } from '../../src/common/dates.js';
 import {
   createHarness,
@@ -338,14 +339,22 @@ describeDb('Phase 9 security audit — extra attacks', () => {
   // ───────────────────────────── leave double spend (passing) ─────────────────────────────
 
   it('leave: two concurrent requests cannot spend the same balance twice', async () => {
-    const year = Number(A.today.slice(0, 4));
-    // two single working days of the current leave year, after today
+    // the days of the test stay in one leave year, whenever it runs (as in phase9-leave)
+    const yearStartMonth = ['12', '01'].includes(A.today.slice(5, 7)) ? 7 : 1;
+    const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { ...(t.policyDefaults as object), leave: { yearStartMonth } } },
+    });
+    const year = leaveYearOf(A.today, yearStartMonth);
+    // two single working days after today
     const days: string[] = [];
-    for (let d = addDays(A.today, 1); days.length < 2 && d.startsWith(String(year)); d = addDays(d, 1)) {
+    for (let i = 1; days.length < 2 && i <= 14; i++) {
+      const d = addDays(A.today, i);
       const pv = await get(`/mobile/leave/preview?typeCode=CASUAL&fromDate=${d}&toDate=${d}`, field);
       if (pv.status === 200 && (pv.body.data as { days: number }).days === 1) days.push(d);
     }
-    if (days.length < 2) return; // end of the leave year: nothing to race
+    expect(days).toHaveLength(2);
     await send(
       '/admin/leave/balances/adjust',
       { userId: A.userId, typeCode: 'CASUAL', year, delta: 1, reason: 'race' },

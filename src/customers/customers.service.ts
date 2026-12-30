@@ -7,6 +7,7 @@ import { RequestContext } from '../common/context/request-context.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { tenantToday } from '../forms-runtime/form-runtime.service.js';
+import { reasonOf } from '../contracts/system-reason.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { ClientRequests, uuidOfOperation } from '../common/idempotency/client-requests.js';
 import type {
@@ -597,7 +598,8 @@ export class CustomersService implements OnModuleInit {
         version: r.version,
         action: r.action,
         changes: r.changes as { field: string; from: unknown; to: unknown }[],
-        reason: r.reason,
+        reason: reasonOf(r.reason).text,
+        ...reasonOf(r.reason).system,
         source: r.source,
         actorUserId: r.actorUserId,
         actorName: r.actorUserId ? (name.get(r.actorUserId) ?? null) : null,
@@ -678,7 +680,8 @@ export class CustomersService implements OnModuleInit {
           kind: 'HISTORY' as const,
           title: h.action,
           actorName: h.actorUserId ? (uname.get(h.actorUserId) ?? null) : null,
-          detail: h.reason,
+          detail: reasonOf(h.reason).text,
+          ...reasonOf(h.reason).system,
         })),
         ...[...recent, ...upcoming].map((v) => ({
           id: `v:${v.id}`,
@@ -716,7 +719,8 @@ export class CustomersService implements OnModuleInit {
           territoryName: a.territoryNodeId ? (nname.get(a.territoryNodeId) ?? null) : null,
           validFrom: a.validFrom.toISOString(),
           validTo: iso(a.validTo),
-          reason: a.reason,
+          reason: reasonOf(a.reason).text,
+          ...reasonOf(a.reason).system,
         })),
         notes,
         timeline,

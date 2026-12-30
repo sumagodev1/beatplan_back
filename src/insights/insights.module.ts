@@ -30,7 +30,7 @@ import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 import { FigureCards } from './widgets/figure-cards.js';
 import { WorkCards } from './widgets/work-cards.js';
 
-/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b: daily and period facts (marks, job steps); B4a: figures from them; B5: dashboards; B7a: export frame. */
+/** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B7a: export frame. */
 @Module({
   imports: [ExportsModule, AttendanceModule, TrackingModule],
   controllers: [
