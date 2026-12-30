@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { AppError } from '../../common/errors/app-error.js';
 import { parseOrThrow } from '../../common/validation/parse.js';
-import { ExportQueryRequest } from '../../contracts/builder.js';
+import { APP_CONFIG } from '../../config/config.module.js';
+import type { AppConfig } from '../../config/config.schema.js';
+import { BUILDER_LIMITS, ExportQueryRequest } from '../../contracts/builder.js';
 import { ExportViewRequest } from '../../contracts/insights.js';
 import { type DataScope, Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
@@ -15,7 +17,7 @@ import { compareGrants } from '../../rbac/scope.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import { narrowerThan } from '../exports/narrower.js';
 import { POSITIONS_OPENING, ReportExportSource } from '../exports/report-source.js';
-import { fileText } from '../exports/report-texts.js';
+import { fileText, operatorText } from '../exports/report-texts.js';
 import {
   bitsOf,
   type ExportFileRef,
@@ -39,11 +41,14 @@ import {
 } from './builder.service.js';
 import { idsOutside, ownerScope } from './builder-scope.js';
 import type { BuilderTexts } from './builder-texts.js';
-import type { DatasetDef } from './builder-types.js';
+import type { DatasetDef, FieldDef } from './builder-types.js';
 import { BUILDER_MODULE } from './catalogue.js';
-import type { Mode, Output, Plan, Query } from './query-plan.js';
+import type { Mode, Output, OwnerColumn, Plan, Query } from './query-plan.js';
 import { ViewsService } from './views.service.js';
 
+/** The opening of the related records of rollup `<i>` (§6.6) in `Definition.openings`: never a key */
+const ROLLUP_OPENING = '@rollup:';
+type Owner = { k: number; id: string };
 /** The module of the export routes: every definition of this source names it, so that none names no module */
 const REPORTS_MODULE = 'reports';
 const ASKED = z.union([
@@ -68,7 +73,10 @@ type BuilderDefinition = {
   modules: string[];
   /** The outputs of the file, in their order, as they were open at the request: one that closed ends the job */
   columns: string[];
-  /** The openings of the file (§6.6): 0 = the rows (every key of the file), then `@positions` when a METERS field is used */
+  /**
+   * The openings of the file (§6.6): 0 = the rows (every key of the file), then `@positions` when a METERS field is used,
+   * then `@rollup:<i>` for the related records of each rollup (`rollups.<i>` of the query)
+   */
   openings: string[][];
 };
 /** A view of a standard report: a file of that report (the report source), noted as a file of the view */
@@ -84,6 +92,8 @@ type BuilderGrant = {
   open: Visible[];
   scope: Prisma.Sql;
   related: Prisma.Sql[];
+  /** The openings of the related records of each rollup, in the order of `p.rollups` */
+  rollupOpen: Visible[][];
   positions: PositionSql | null;
 };
 type Grant = { kind: 'BUILDER'; g: BuilderGrant } | { kind: 'STANDARD'; g: unknown };
@@ -95,8 +105,6 @@ const REFUSED = new Set(['FORBIDDEN', 'NOT_FOUND', 'MODULE_NOT_ENABLED', 'VALIDA
 const restricted = () =>
   new AppError('FORBIDDEN', 'This view is limited to something outside your access', { reason: 'VIEW_RESTRICTED' });
 const notFound = () => new AppError('NOT_FOUND', 'Not found');
-/** Every row: far above any file's limit, and offset + limit + 1 of the grouped page stays an int4 */
-const ALL_ROWS = 1_000_000_000;
 
 /** Builder types → the types of a file (§6.3) */
 function fileType(o: Output): Pick<ExportColumn, 'type' | 'decimals'> {
@@ -154,7 +162,11 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     private readonly reportAccess: ReportAccess,
     private readonly scope: ScopeService,
     private readonly tracking: TrackingAdminService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
+
+  /** Users already logged by the rows of a grouped file (job and attempt), so that its totals log only the others */
+  private readonly logged = new Map<string, Set<string>>();
 
   onModuleInit(): void {
     this.sources.register(this);
@@ -215,6 +227,8 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
         mode: 'STORED',
         opener: PERM.reportStandardView,
         query: view.query,
+        shown: view.shown,
+        mine: view.mine,
         title: view.name,
       });
     }
@@ -224,6 +238,8 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       mode: 'OWN',
       opener: PERM.reportBuilderUse,
       query: asked.source.query,
+      shown: asked.source.query,
+      mine: true,
       title: null,
     });
   }
@@ -232,7 +248,17 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     tx: Tx,
     viewer: ExportViewer,
     locale: string,
-    a: { view: string | null; system: boolean; mode: Mode; opener: string; query: Query; title: string | null },
+    a: {
+      view: string | null;
+      system: boolean;
+      mode: Mode;
+      opener: string;
+      query: Query;
+      /** The query as the person may read it (a shared view hides free text of others): the lines of the file */
+      shown: Query;
+      mine: boolean;
+      title: string | null;
+    },
   ) {
     const c = await this.contextOf(tx, viewer, locale);
     const d = await this.builder.dataset(tx, c, a.query.dataset, a.opener, !a.system);
@@ -256,7 +282,11 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       keys,
       modules: [REPORTS_MODULE, ...(a.system ? [] : [BUILDER_MODULE]), ...(d.module ? [d.module] : [])],
       columns: p.outputs.map((o) => o.key),
-      openings: [keys, ...(meters ? [[POSITIONS_OPENING]] : [])],
+      openings: [
+        keys,
+        ...(meters ? [[POSITIONS_OPENING]] : []),
+        ...p.rollups.map((r) => [`${ROLLUP_OPENING}${r.index}`]),
+      ],
     };
     return {
       definition: definition as Definition,
@@ -265,7 +295,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       filters: { dataset: d.key } as Prisma.InputJsonObject,
       info: [
         ...(p.days ? [{ label: fileText('period', locale), value: `${p.days.from} – ${p.days.to}` }] : []),
-        ...(await this.filterLines(tx, c, p, a.query, texts)),
+        ...(await this.filterLines(tx, p, a.shown, a.mine, texts, locale)),
         ...(p.hidden.length ? [{ label: fileText('hiddenFields', locale), value: p.hidden.join(', ') }] : []),
       ],
     };
@@ -284,13 +314,9 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
 
   countQuery(g: Grant, d: Definition): Prisma.Sql {
     if (g.kind === 'STANDARD') return this.report.countQuery(g.g, (d as StandardDefinition).report);
+    // the rows of the file without their order; groups: the groups of every level (the totals are no row of the file)
     const { p, scope, related } = g.g;
-    if (!p.grouped)
-      return Prisma.sql`SELECT 1 FROM (${p.sql(scope, { offset: 0, limit: ALL_ROWS, keyset: { after: null } }, related)}) r`;
-    // groups: the rows of the groups (the totals are no row of the file); aggregates alone: one row
-    const groups = p.outputs.some((o) => o.kind === 'GROUP');
-    return Prisma.sql`SELECT 1 FROM (${p.sql(scope, { offset: 0, limit: ALL_ROWS }, related)}) r
-      ${groups ? Prisma.sql`WHERE r.__level > 0` : Prisma.empty}`;
+    return p.count(scope, related);
   }
 
   // ───────────────────────────── the rows ─────────────────────────────
@@ -312,7 +338,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     }
     const g = o.grant.g;
     const { p, scope, related } = g;
-    const groups = p.outputs.some((x) => x.kind === 'GROUP');
+    const groups = p.outputs.filter((x) => x.kind === 'GROUP');
     let rows: BuilderRow[];
     let next: Cursor | null;
     if (!p.grouped && o.order === 'DEFAULT') {
@@ -326,36 +352,64 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       next = rows.length === o.limit ? { key: String(rows.at(-1)!.__key) } : null;
     } else {
       const offset = o.after && 'offset' in o.after ? o.after.offset : 0;
+      // groups are made from all rows for every page: read in one go, or up to the limit of a file if that is smaller
+      const limit = p.grouped
+        ? Math.max(
+            o.limit,
+            Math.min(this.config.EXPORT_JOB_MAX_ROWS + 1, Math.max(groups.length, 1) * BUILDER_LIMITS.groups + 1),
+          )
+        : o.limit;
       rows = await this.builder.readFor(tx, () =>
-        tx.$queryRaw<BuilderRow[]>(p.sql(scope, { offset, limit: o.limit, owners: !p.grouped }, related)),
+        tx.$queryRaw<BuilderRow[]>(p.sql(scope, { offset, limit, owners: !p.grouped }, related)),
       );
       // a grouped answer brings its totals as the first row of every page: they are the end of the file, not a row
-      if (p.grouped && groups) rows = rows.filter((r) => Number(r.__level) !== 0);
-      next = rows.length === o.limit ? { offset: offset + o.limit } : null;
+      if (p.grouped && groups.length) rows = rows.filter((r) => Number(r.__level) !== 0);
+      next = rows.length === limit ? { offset: offset + limit } : null;
     }
     const cells = await this.builder.cellsOf(tx, g.c, g.open, g.outputs, g.texts, rows);
-    // whose records went into the file: of each row; of a grouped file all of the groups at once (they name nobody)
-    const owners = p.grouped
-      ? o.after
-        ? []
-        : await this.builder.readFor(tx, () => tx.$queryRaw<{ k: number; id: string }[]>(p.owners(scope, related)))
-      : rows.flatMap((r) =>
-          p.ownerColumns.flatMap((_, k) => {
-            const id = r[`__o${k}`];
-            return typeof id === 'string' && id ? [{ k, id }] : [];
-          }),
-        );
-    const subjects = await this.subjectsOf(tx, g, d, owners);
     const me = g.c.auth.userId;
+    let subjects: ExportSubjects;
+    let located: string[] = [];
+    if (p.grouped) {
+      // of a grouped file all of the groups at once (they name nobody); the totals add who came since (`finish`)
+      subjects = o.after ? { userIds: [], customerIds: [], nodeIds: [] } : await this.allSubjects(tx, g, d);
+      if (p.location && !o.after) {
+        located = await this.peopleOf(tx, g);
+        this.logged.set(`${o.job.id}:${o.job.attempt}`, new Set(located));
+      }
+    } else {
+      // whose records went into the file: the owners of each row, and of the related records its rollups count
+      const owners = rows.flatMap((r) =>
+        p.ownerColumns.flatMap((_, k) => {
+          const id = r[`__o${k}`];
+          return typeof id === 'string' && id ? [{ k, id }] : [];
+        }),
+      );
+      const keys = rows.map((r) => String(r.__key));
+      subjects = await this.subjectsOf(
+        tx,
+        g,
+        d,
+        await this.openOwners(tx, g, owners),
+        await this.rolled(tx, g, d, keys),
+      );
+      if (p.location)
+        located = [...new Set(owners.filter((x) => p.ownerColumns[x.k]?.kind === 'user').map((x) => x.id))].filter(
+          (u) => u !== me,
+        );
+    }
     return {
-      rows: cells.map((r) => this.row(g, d, r)),
+      rows: cells.map((r, i) => this.row(g, d, r, Number(rows[i]?.__level ?? 0))),
       next,
       subjects,
-      ...(p.location ? { located: subjects.userIds.filter((u) => u !== me) } : {}),
+      ...(p.location ? { located } : {}),
     };
   }
 
-  /** The totals of a grouped file (its first row), and the people behind them (all of the groups'). */
+  /**
+   * The totals of a grouped file (its first row), and the people behind them (all of the groups'): those who came after
+   * the rows were read are noted too.
+   */
   async finish(tx: Tx, o: { grant: Grant; job: ExportJobRef<Definition> }): Promise<ExportFinish> {
     const d = o.job.definition;
     if (o.grant.kind === 'STANDARD' || d.kind === 'STANDARD')
@@ -364,6 +418,9 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
         : {};
     const g = o.grant.g;
     const { p, scope, related } = g;
+    const job = `${o.job.id}:${o.job.attempt}`;
+    const logged = this.logged.get(job);
+    this.logged.delete(job);
     if (!p.grouped || !p.outputs.some((x) => x.kind === 'GROUP')) return {};
     const [first] = await this.builder.readFor(tx, () =>
       tx.$queryRaw<BuilderRow[]>(p.sql(scope, { offset: 0, limit: 1 }, related)),
@@ -371,10 +428,17 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     if (!first || Number(first.__level) !== 0) return {};
     const [cells] = await this.builder.cellsOf(tx, g.c, g.open, g.outputs, g.texts, [first]);
     const locale = d.locale;
+    const subjects = await this.allSubjects(tx, g, d);
+    const located = p.location ? (await this.peopleOf(tx, g)).filter((u) => !logged?.has(u)) : [];
     return {
       totals: g.outputs
         .filter((x) => x.kind !== 'GROUP' && d.columns.includes(x.key))
-        .map((x) => ({ label: `${fileText('total', locale)}: ${x.label}`, value: this.text(cells![x.key] ?? null) })),
+        .map((x) => ({
+          label: `${fileText('total', locale)}: ${x.label}`,
+          value: this.text(x, cells![x.key] ?? null, locale),
+        })),
+      subjects,
+      ...(located.length ? { located } : {}),
     };
   }
 
@@ -434,6 +498,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
           open,
           scope: ownerScope(this.reportAccess.figures.scope, ds.owner, open, c.ctx.today),
           related: related.scopes,
+          rollupOpen: related.opens,
           positions: await this.builder.positionsOf(tx, viewer.auth),
         },
       };
@@ -454,40 +519,153 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     }
   }
 
-  /** The openings now, in the order of the definition: the rows, then the exact places (§4.2d) */
+  /** The openings now, in the order of the definition: the rows, the exact places (§4.2d), the related records */
   private openingsOf(g: BuilderGrant, d: Pick<BuilderDefinition, 'openings'>): (readonly Visible[])[] {
     return [
       g.open,
-      // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
-      ...d.openings
-        .slice(1)
-        .map((cols): readonly Visible[] =>
-          cols[0] === POSITIONS_OPENING ? (g.positions ? [g.positions.visible] : g.open) : [],
-        ),
+      ...d.openings.slice(1).map((cols): readonly Visible[] => {
+        // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
+        if (cols[0] === POSITIONS_OPENING) return g.positions ? [g.positions.visible] : g.open;
+        // a rollup that is no longer in the answer has no way in: a file with its records is refused
+        const j = this.rollupAt(g, cols[0]);
+        return j === null ? [] : g.rollupOpen[j]!;
+      }),
     ];
   }
 
+  /** The place in `p.rollups` of the rollup of an opening (`@rollup:<i>`), or null */
+  private rollupAt(g: BuilderGrant, opening: string | undefined): number | null {
+    if (!opening?.startsWith(ROLLUP_OPENING)) return null;
+    const i = Number(opening.slice(ROLLUP_OPENING.length));
+    const j = g.p.rollups.findIndex((r) => r.index === i);
+    return j < 0 ? null : j;
+  }
+
   /**
-   * Whose records went into the file, with the openings each was open to (§6.6): every owner is open to the rows (bit 0);
-   * a person also to the exact places when the person who asks may follow them now (or is them).
+   * "This owner is open to the opening now" for `o.k` / `o.id` (`cols`: the kinds of the owner columns). The person who
+   * asks is always open to their own records.
+   */
+  private ownerOpen(g: BuilderGrant, open: readonly Visible[], cols: readonly OwnerColumn[]): Prisma.Sql {
+    if (open.some((v) => seesAll(v))) return Prisma.sql`TRUE`;
+    if (!open.length || !cols.length) return Prisma.sql`FALSE`;
+    const today = g.c.ctx.today;
+    const id = Prisma.sql`o.id::uuid`;
+    const each = cols.map((c, k) => {
+      const cond =
+        c.kind === 'user'
+          ? Prisma.sql`(${id} = ${g.c.auth.userId}::uuid OR (${this.reportAccess.person(open, id, today)}) IS TRUE)`
+          : c.kind === 'customer'
+            ? Prisma.sql`EXISTS (SELECT 1 FROM customers c WHERE c.id = ${id}
+                AND (${this.reportAccess.customer(open, 'c')}) IS TRUE)`
+            : Prisma.sql`EXISTS (SELECT 1 FROM hierarchy_nodes n WHERE n.id = ${id}
+                AND (${this.reportAccess.node(open, c.tree, Prisma.sql`n.id`, today)}) IS TRUE)`;
+      return Prisma.sql`(o.k = ${k}::int AND ${cond})`;
+    });
+    return Prisma.sql`(${Prisma.join(each, ' OR ')})`;
+  }
+
+  /** Owners of a dataset that a row needs any one of (§6.6): only those open to the rows now are noted */
+  private async openOwners(tx: Tx, g: BuilderGrant, owners: readonly Owner[]): Promise<Owner[]> {
+    if (!owners.length || g.d.owner.join === 'ALL') return [...owners];
+    return withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<Owner[]>`
+        SELECT DISTINCT o.k, o.id::text AS id
+          FROM unnest(${owners.map((x) => x.k)}::int[], ${owners.map((x) => x.id)}::uuid[]) o(k, id)
+         WHERE ${this.ownerOpen(g, g.open, g.p.ownerColumns)}`,
+    );
+  }
+
+  /**
+   * Owners of the related records that the rollups count for the rows (`parents`: their keys; null: every row of the
+   * file), each rollup with the place of its opening; at most one more than a file notes (above it, its hash is kept).
+   */
+  private async rolled(tx: Tx, g: BuilderGrant, d: BuilderDefinition, parents: readonly string[] | null) {
+    const out: { bit: number; cols: OwnerColumn[]; owners: Owner[] }[] = [];
+    if (parents?.length === 0) return out;
+    const { p, scope, related } = g;
+    const max = this.config.EXPORT_JOB_MAX_SUBJECTS + 1;
+    for (const [j, r] of p.rollups.entries()) {
+      const bit = this.openingIndex(d, `${ROLLUP_OPENING}${r.index}`);
+      if (bit === null || !r.ownerColumns.length) continue;
+      const any = r.ds.owner.join === 'ANY';
+      const owners = await this.builder.readFor(
+        tx,
+        () =>
+          tx.$queryRaw<Owner[]>`
+          SELECT o.k, o.id FROM (${p.rollupOwners(j, scope, related, parents)}) o
+           WHERE ${any ? this.ownerOpen(g, g.rollupOpen[j]!, r.ownerColumns) : Prisma.sql`TRUE`}
+           LIMIT ${max}`,
+      );
+      out.push({ bit, cols: r.ownerColumns, owners });
+    }
+    return out;
+  }
+
+  /** The place of an opening in the definition, or null (a file asked for before it had this opening) */
+  private openingIndex(d: BuilderDefinition, opening: string): number | null {
+    const i = d.openings.findIndex((x) => x[0] === opening);
+    return i < 0 ? null : i;
+  }
+
+  /** Every owner of a grouped file, of its rows and its rollups' records (§6.6) */
+  private async allSubjects(tx: Tx, g: BuilderGrant, d: BuilderDefinition): Promise<ExportSubjects> {
+    const { p, scope, related } = g;
+    const max = this.config.EXPORT_JOB_MAX_SUBJECTS + 1;
+    const any = g.d.owner.join === 'ANY';
+    const owners = await this.builder.readFor(
+      tx,
+      () =>
+        tx.$queryRaw<Owner[]>`
+        SELECT o.k, o.id FROM (${p.owners(scope, related)}) o
+         WHERE ${any ? this.ownerOpen(g, g.open, p.ownerColumns) : Prisma.sql`TRUE`}
+         LIMIT ${max}`,
+    );
+    return this.subjectsOf(tx, g, d, owners, await this.rolled(tx, g, d, null));
+  }
+
+  /** The people whose rows a grouped file reads (its location log), other than the person who asks */
+  private async peopleOf(tx: Tx, g: BuilderGrant): Promise<string[]> {
+    const rows = await this.builder.readFor(tx, () => tx.$queryRaw<{ id: string }[]>(g.p.people(g.scope)));
+    return rows.map((r) => r.id).filter((u) => u !== g.c.auth.userId);
+  }
+
+  /**
+   * Whose records went into the file, with the openings each was open to (§6.6): every owner of a row is open to the rows
+   * (bit 0); a person also to the exact places when the person who asks may follow them now (or is them); the owners of
+   * the related records of a rollup to that rollup's opening only.
    */
   private async subjectsOf(
     tx: Tx,
     g: BuilderGrant,
     d: BuilderDefinition,
-    owners: readonly { k: number; id: string }[],
+    owners: readonly Owner[],
+    rolled: readonly { bit: number; cols: OwnerColumn[]; owners: Owner[] }[],
   ): Promise<ExportSubjects> {
-    const kinds = g.p.ownerColumns;
-    const of = (kind: string) => [...new Set(owners.filter((x) => kinds[x.k]?.kind === kind).map((x) => x.id))];
-    const userIds = of('user');
-    const bits: OpeningBits = {};
-    const openings = this.openingsOf(g, d);
-    for (let i = 1; i < openings.length; i++) {
-      if (!userIds.length) break;
-      for (const x of await this.openFor(tx, g, openings[i]!, userIds))
-        if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
+    const sets = {
+      user: new Map<string, number>(),
+      customer: new Map<string, number>(),
+      node: new Map<string, number>(),
+    };
+    const note = (kind: OwnerColumn['kind'] | undefined, id: string, bit: number) => {
+      if (!kind) return;
+      const m = sets[kind];
+      m.set(id, (m.get(id) ?? 0) | (1 << bit));
+    };
+    for (const x of owners) note(g.p.ownerColumns[x.k]?.kind, x.id, 0);
+    const rowUsers = [...sets.user.keys()];
+    for (const [i, cols] of d.openings.entries()) {
+      if (cols[0] !== POSITIONS_OPENING || !rowUsers.length) continue;
+      for (const x of await this.openFor(tx, g, this.openingsOf(g, d)[i]!, rowUsers)) if (x.open) note('user', x.id, i);
     }
-    return { userIds, customerIds: of('customer'), nodeIds: of('node'), bits };
+    for (const r of rolled) for (const x of r.owners) note(r.cols[x.k]?.kind, x.id, r.bit);
+    const bits: OpeningBits = {};
+    const ids = (m: Map<string, number>) =>
+      [...m].map(([id, b]) => {
+        if (b !== 1) bits[id] = b;
+        return id;
+      });
+    return { userIds: ids(sets.user), customerIds: ids(sets.customer), nodeIds: ids(sets.node), bits };
   }
 
   private async openFor(tx: Tx, g: BuilderGrant, open: readonly Visible[], ids: readonly string[]) {
@@ -529,9 +707,12 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       const bit = 1 << i;
       if (!open.length) {
         if (file.hashed) return false;
-        if ([...s.userIds, ...s.customerIds].some((id) => (bitsOf(s, id) & bit) !== 0)) return false;
+        if ([...s.userIds, ...s.customerIds, ...s.nodeIds].some((id) => (bitsOf(s, id) & bit) !== 0)) return false;
         continue;
       }
+      // related records of nobody can be checked by nobody: only the whole organization keeps them
+      const j = this.rollupAt(g, d.openings[i]?.[0]);
+      if (j !== null && !g.p.rollups[j]!.ownerColumns.length) return false;
       // the rows of a file of the whole organization: more than its subjects can say
       if (i === 0 && file.scopeType === 'ORG') return false;
       if (file.hashed) {
@@ -540,7 +721,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       }
       const pick = (ids: readonly string[]) => ids.filter((id) => (bitsOf(s, id) & bit) !== 0);
       const users = pick(s.userIds).filter((u) => u !== me);
-      const [customers, nodes] = [pick(s.customerIds), i === 0 ? s.nodeIds : []];
+      const [customers, nodes] = [pick(s.customerIds), pick(s.nodeIds)];
       if (!users.length && !customers.length && !nodes.length) continue;
       const [r] = await withoutNestedLoops(
         tx,
@@ -573,9 +754,16 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     return [one, { key: `${o.key}__over`, label: fileText('moreThanDistance', locale), type: 'TEXT' }];
   }
 
-  private row(g: BuilderGrant, d: BuilderDefinition, cells: Record<string, BuilderCell>): ExportCell[] {
+  /**
+   * `level`: of a grouped file, the groups the row is of (1 = the first level); a subtotal (above the last level) says
+   * "Total" in the column of the first group it adds up
+   */
+  private row(g: BuilderGrant, d: BuilderDefinition, cells: Record<string, BuilderCell>, level: number): ExportCell[] {
+    const groups = g.p.outputs.filter((o) => o.kind === 'GROUP');
+    const total = g.p.grouped && level > 0 && level < groups.length ? groups[level]!.key : null;
     return g.outputs.flatMap((o) => {
       const v = cells[o.key] ?? null;
+      if (o.key === total) return [fileText('total', d.locale)];
       if (o.type !== 'meters') return [this.cell(v, d.locale)];
       const m = v as { value: string; over?: true } | null;
       return [m ? m.value : null, m ? fileText(m.over ? 'yes' : 'no', d.locale) : null];
@@ -594,34 +782,69 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     return v;
   }
 
-  private text(v: BuilderCell): string {
-    const c = this.cell(v, 'en');
+  /** A value of the totals line: in the job's language; a limited distance keeps its "more than" (§4.2d) */
+  private text(o: Output, v: BuilderCell, locale: string): string {
+    if (o.type === 'meters' && v && typeof v === 'object' && 'value' in v) {
+      const m = v;
+      return m.over ? `${m.value} (${fileText('moreThanDistance', locale)})` : m.value;
+    }
+    const c = this.cell(v, locale);
     return c === null || c === undefined ? '' : String(c);
   }
 
-  /** The filters of the query as a person reads them: field, operator, values (names of people, nodes, customers) */
-  private async filterLines(tx: Tx, c: BuilderContext, p: Plan, q: Query, texts: BuilderTexts) {
+  /**
+   * The filters of the query as the person may read them (§5.4): field, operator and values (names of people, nodes,
+   * customers) in the job's language; those of a rollup named by it. A value a shared view hides is "Hidden".
+   */
+  private async filterLines(tx: Tx, p: Plan, q: Query, mine: boolean, texts: BuilderTexts, locale: string) {
     const out: { label: string; value: string }[] = [];
-    for (const f of q.filters) {
-      const field = p.ds.fields.find((x) => x.key === f.field);
+    const line = async (field: FieldDef | undefined, f: Query['filters'][number], name: (l: string) => string) => {
       // a field the person may not use is not in the plan's fields (a stored view left it out)
-      if (!field || !p.used.includes(field)) continue;
+      if (!field) return;
+      const label = name(texts.text(field.labels, field.term) || field.key);
+      const hide =
+        (typeof f.value === 'object' && f.value !== null && !Array.isArray(f.value)) ||
+        (!mine && field.personal && field.type === 'text' && f.value !== undefined);
+      const op = operatorText(f.op, locale);
+      if (hide) {
+        out.push({ label, value: `${op.replace('{n}', '').trim()} ${fileText('hidden', locale)}` });
+        return;
+      }
       const raw = f.value === undefined ? [] : Array.isArray(f.value) ? f.value : [f.value];
-      let shown = raw.map(String);
+      const hidden = fileText('hidden', locale);
+      // an id of a filter outside the person's access (a shared view) is hidden as well
+      let shown = raw.map((v) =>
+        typeof v === 'object' ? hidden : typeof v === 'boolean' ? fileText(v ? 'yes' : 'no', locale) : String(v),
+      );
       const names = nameTable(field);
       if (names && shown.length) {
         const rows = await tx.$queryRaw<{ id: string; name: string }[]>`
           SELECT n.id::text AS id, n.${Prisma.raw(names.name)} AS name FROM ${Prisma.raw(names.table)} n
            WHERE n.id::text = ANY(${shown}::text[])`;
         const byId = new Map(rows.map((r) => [r.id, r.name]));
-        shown = shown.map((id) => byId.get(id) ?? '–');
+        shown = shown.map((id) => byId.get(id) ?? (id === hidden ? hidden : '–'));
       } else if (field.type === 'status' || field.type === 'master') {
         const values = texts.values(field);
         shown = shown.map((code) => values.get(code) ?? code);
       }
-      out.push({ label: texts.text(field.labels, field.term) || field.key, value: [f.op, ...shown].join(' ') });
+      const value =
+        f.op === 'lastDays'
+          ? op.replace('{n}', shown[0] ?? '')
+          : [op, f.op === 'between' ? shown.join(' – ') : shown.join(', ')].filter(Boolean).join(' ');
+      out.push({ label, value });
+    };
+    for (const f of q.filters) {
+      const field = p.ds.fields.find((x) => x.key === f.field);
+      await line(field && p.used.includes(field) ? field : undefined, f, (l) => l);
     }
-    void c;
+    for (const r of p.rollups) {
+      const asked = q.rollups[r.index];
+      const name = p.outputs.find((o) => o.key === `rollup:${r.index}`)?.label ?? texts.text(r.rel.labels);
+      for (const f of asked?.filters ?? []) {
+        const field = r.ds.fields.find((x) => x.key === f.field);
+        await line(field && r.used.includes(field) ? field : undefined, f, (l) => `${name} – ${l}`);
+      }
+    }
     return out;
   }
 }

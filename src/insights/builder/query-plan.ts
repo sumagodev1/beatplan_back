@@ -79,12 +79,32 @@ export type Plan = {
   ownerColumns: OwnerColumn[];
   /** Every owner (`k` = place in `ownerColumns`, `id`) of the rows in scope that pass the filters (a grouped file) */
   owners: (scope: Prisma.Sql, related?: readonly Prisma.Sql[]) => Prisma.Sql;
+  /**
+   * The owners (`k` = place in the rollup's `ownerColumns`, `id`) of the related records that rollup `i` (of `rollups`)
+   * counts for the given rows (`parents` = their `__key`s), or for every row in scope that passes the filters (null)
+   */
+  rollupOwners: (
+    i: number,
+    scope: Prisma.Sql,
+    related: readonly Prisma.Sql[],
+    parents: readonly string[] | null,
+  ) => Prisma.Sql;
+  /** One row per row of a file (the groups, not their totals; aggregates alone: one), in no order (a count) */
+  count: (scope: Prisma.Sql, related?: readonly Prisma.Sql[]) => Prisma.Sql;
   /** The distinct values of the first column (`v`) of the rows in scope that pass the filters */
   values: (scope: Prisma.Sql) => Prisma.Sql;
   chart: Query['chart'] | null;
 };
 
-export type RollupPlan = { rel: RelationDef; ds: DatasetDef; used: FieldDef[]; ids: IdFilter[] };
+/** `index`: the place of the rollup in the query (`rollups.<index>`); `ownerColumns` as `Plan.ownerColumns` */
+export type RollupPlan = {
+  index: number;
+  rel: RelationDef;
+  ds: DatasetDef;
+  used: FieldDef[];
+  ids: IdFilter[];
+  ownerColumns: OwnerColumn[];
+};
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -283,7 +303,13 @@ export function plan(
   });
 
   // ── rollups (§5.5) ─────────────────────────────────────
-  type Rollup = RollupPlan & { alias: string; fn: AggregateFn; value: Slot | null; conds: Prisma.Sql[]; slots: Slot[] };
+  type Rollup = Omit<RollupPlan, 'ownerColumns'> & {
+    alias: string;
+    fn: AggregateFn;
+    value: Slot | null;
+    conds: Prisma.Sql[];
+    slots: Slot[];
+  };
   const rollups: Rollup[] = [];
   q.rollups.forEach((r, i) => {
     const path = `rollups.${i}`;
@@ -317,6 +343,9 @@ export function plan(
     if (r.field) {
       f = byRel.get(r.field);
       if (!f) return issue(`${path}.field`, 'UNKNOWN_FIELD');
+      // P11-B181: a position over other records has no meaning as a sum or minimum, for anybody (and needs no log)
+      if (f.sensitivity === 'LOCATION' || rd.location)
+        return issue(`${path}.field`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
       if (!fieldOpen(f, viewer)) return closed(refusedName(f));
       if (!aggregatesOf(f).includes(r.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
       // §4.2d: no rollup of a limited distance over other records (its rows are not in the answer to be limited)
@@ -357,6 +386,7 @@ export function plan(
     outputs.push(out);
     if (grouped) aggs.push({ s: null, fn: r.fn, out, rollup: alias });
     rollups.push({
+      index: i,
       rel,
       ds: rd,
       used: [...own.values()].map((x) => x.f),
@@ -448,17 +478,8 @@ export function plan(
   const persons = ds.owner.parts.flatMap((x) => ('person' in x ? [x.person] : []));
   for (const c of persons) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
   // whose records a row is: its people, nodes and customers (a customer part names its own id column, if it has one)
-  const ownerParts = ds.owner.parts.flatMap((x): [string, OwnerColumn][] =>
-    'person' in x
-      ? [[x.person, { kind: 'user' }]]
-      : 'node' in x
-        ? [[x.node, { kind: 'node', tree: x.tree }]]
-        : x.customer.id
-          ? [[x.customer.id, { kind: 'customer' }]]
-          : [],
-  );
+  const ownerParts = ownerPartsOf(ds);
   const owners = ownerParts.map(([c]) => c);
-  for (const c of owners) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
   const ownerOut = owners.map((_, i) => Prisma.raw(`b.__o${i}`));
   const filtered = where.length ? Prisma.sql`WHERE ${Prisma.join(where, ' AND ')}` : Prisma.empty;
 
@@ -504,6 +525,39 @@ export function plan(
           )}) o(k, id) ${filtered.sql ? Prisma.sql`${filtered} AND o.id IS NOT NULL` : Prisma.sql`WHERE o.id IS NOT NULL`}`
       : Prisma.sql`SELECT NULL::int AS k, NULL::text AS id WHERE FALSE`;
 
+  const count = (scope: Prisma.Sql, related: readonly Prisma.Sql[] = []) =>
+    grouped
+      ? groupedCount(inner(scope, related), filtered, groups, ctx)
+      : Prisma.sql`SELECT 1 FROM (${inner(scope, related)}) b ${filtered}`;
+  const rollupOwners = (
+    i: number,
+    scope: Prisma.Sql,
+    related: readonly Prisma.Sql[],
+    parents: readonly string[] | null,
+  ) => {
+    const r = rollups[i]!;
+    const parts = ownerPartsOf(r.ds);
+    if (!parts.length) return Prisma.sql`SELECT NULL::int AS k, NULL::text AS id WHERE FALSE`;
+    const parent = r.rel.parentSql ? r.rel.parentSql(Prisma.sql`s`) : Prisma.sql`s.${Prisma.raw(`"${r.rel.parent}"`)}`;
+    const cols = [
+      Prisma.sql`(${parent})::text AS __parent`,
+      ...slotColumns(r.slots, ctx),
+      ...parts.map(([c], j) => Prisma.sql`s.${Prisma.raw(`"${c}"`)} AS ${Prisma.raw(`__o${j}`)}`),
+    ];
+    const rows =
+      parents === null
+        ? Prisma.sql`b.__parent IN (SELECT b.__key::text FROM (${inner(scope, related)}) b ${filtered})`
+        : Prisma.sql`b.__parent = ANY(${[...parents]}::text[])`;
+    const conds = [...r.conds, rows, Prisma.sql`o.id IS NOT NULL`];
+    return Prisma.sql`SELECT DISTINCT o.k, o.id::text AS id
+        FROM (SELECT ${Prisma.join(cols, ', ')} FROM (${r.ds.source(ctx)}) s WHERE ${related[i] ?? Prisma.sql`FALSE`}) b
+        CROSS JOIN LATERAL (VALUES ${Prisma.join(
+          parts.map((_, j) => Prisma.sql`(${j}::int, ${Prisma.raw(`b.__o${j}`)}::uuid)`),
+          ', ',
+        )}) o(k, id)
+       WHERE ${Prisma.join(conds, ' AND ')}`;
+  };
+
   const people = (scope: Prisma.Sql) =>
     persons.length
       ? Prisma.sql`SELECT DISTINCT p::text AS id FROM (${inner(scope)}) b
@@ -527,13 +581,37 @@ export function plan(
     ids,
     location,
     sql,
-    rollups: rollups.map(({ rel, ds: d, used: u, ids: x }) => ({ rel, ds: d, used: u, ids: x })),
+    rollups: rollups.map(({ index, rel, ds: d, used: u, ids: x }) => ({
+      index,
+      rel,
+      ds: d,
+      used: u,
+      ids: x,
+      ownerColumns: ownerPartsOf(d).map(([, k]) => k),
+    })),
     people,
     ownerColumns: ownerParts.map(([, k]) => k),
     owners: ownersOf,
+    rollupOwners,
+    count,
     values,
     chart: q.chart ?? null,
   };
+}
+
+/** Whose records a row of `ds` is: its people, nodes and customers (a customer part names its own id column, if any) */
+function ownerPartsOf(ds: DatasetDef): [string, OwnerColumn][] {
+  const parts = ds.owner.parts.flatMap((x): [string, OwnerColumn][] =>
+    'person' in x
+      ? [[x.person, { kind: 'user' }]]
+      : 'node' in x
+        ? [[x.node, { kind: 'node', tree: x.tree }]]
+        : x.customer.id
+          ? [[x.customer.id, { kind: 'customer' }]]
+          : [],
+  );
+  for (const [c] of parts) if (!/^__[a-z0-9_]+$/.test(c)) throw new Error(`bad owner column: ${c}`);
+  return parts;
 }
 
 type Group = { s: Slot; bucket?: Bucket; out: Output };
@@ -724,6 +802,20 @@ function aggregateSql(a: Agg): Prisma.Sql {
  * value, or by an aggregate of its subtotal row when the sort says so. `__groups` = groups of the finest level, so that
  * more than the limit is refused instead of shown in part.
  */
+/** The rows of a grouped file without their order: the groups of every level (not the totals); aggregates alone: one */
+function groupedCount(inner: Prisma.Sql, filtered: Prisma.Sql, groups: Group[], ctx: SourceContext) {
+  const n = groups.length;
+  if (!n) return Prisma.sql`SELECT 1`;
+  const values = groups.map((g) => Prisma.sql`${groupValue(g, ctx)} AS ${Prisma.raw(g.out.alias)}`);
+  const cols = groups.map((g) => Prisma.sql`b.${Prisma.raw(g.out.alias)}`);
+  return Prisma.sql`SELECT 1 FROM (SELECT b.*, ${Prisma.join(values, ', ')} FROM (${inner}) b ${filtered}) b
+    GROUP BY ROLLUP (${Prisma.join(cols, ', ')})
+    HAVING (${Prisma.join(
+      cols.map((x) => Prisma.sql`(1 - GROUPING(${x}))`),
+      ' + ',
+    )}) > 0`;
+}
+
 function groupedSql(
   inner: Prisma.Sql,
   filtered: Prisma.Sql,

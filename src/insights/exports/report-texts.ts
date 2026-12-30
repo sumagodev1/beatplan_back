@@ -30,6 +30,8 @@ export const FILE_TEXTS = {
   hiddenFields: t('Columns left out', 'छोड़े गए कॉलम', 'वगळलेले कॉलम'),
   note: t('Note', 'टिप्पणी', 'टीप'),
   total: t('Total', 'कुल', 'एकूण'),
+  // a filter value of a shared view that only its owner may read (§5.4, P11-B140)
+  hidden: t('Hidden', 'छिपा हुआ', 'लपवलेले'),
   // §10
   building: t('These figures are still being prepared', 'ये आँकड़े अभी तैयार हो रहे हैं', 'हे आकडे अजून तयार होत आहेत'),
   retention: t(
@@ -110,3 +112,24 @@ export const REASON_TEXT: Record<string, keyof typeof FILE_TEXTS> = {
 
 export const langOf = (locale: string): FileLang => (locale === 'hi' || locale === 'mr' ? locale : 'en');
 export const fileText = (key: keyof typeof FILE_TEXTS, locale: string): string => FILE_TEXTS[key][langOf(locale)];
+
+/** The operators of a filter of the builder (§5.3) as a file names them; `{n}`: the number of `lastDays` */
+export const OPERATOR_TEXTS: Record<string, T> = {
+  eq: t('is', 'है', 'आहे'),
+  neq: t('is not', 'नहीं है', 'नाही'),
+  in: t('is one of', 'इनमें से एक', 'यापैकी एक'),
+  notIn: t('is none of', 'इनमें से कोई नहीं', 'यापैकी एकही नाही'),
+  contains: t('contains', 'में शामिल है', 'मध्ये आहे'),
+  startsWith: t('starts with', 'से शुरू होता है', 'ने सुरू होते'),
+  gt: t('more than', 'से अधिक', 'पेक्षा जास्त'),
+  gte: t('at least', 'कम से कम', 'किमान'),
+  lt: t('less than', 'से कम', 'पेक्षा कमी'),
+  lte: t('at most', 'अधिकतम', 'जास्तीत जास्त'),
+  between: t('between', 'के बीच', 'दरम्यान'),
+  isEmpty: t('is empty', 'खाली है', 'रिकामे आहे'),
+  isNotEmpty: t('is not empty', 'खाली नहीं है', 'रिकामे नाही'),
+  lastDays: t('in the last {n} days', 'पिछले {n} दिनों में', 'मागील {n} दिवसांत'),
+  thisWeek: t('this week', 'इस सप्ताह', 'या आठवड्यात'),
+  thisMonth: t('this month', 'इस महीने', 'या महिन्यात'),
+};
+export const operatorText = (op: string, locale: string): string => OPERATOR_TEXTS[op]?.[langOf(locale)] ?? op;

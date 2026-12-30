@@ -403,6 +403,7 @@ export class BuilderService {
   async relatedScopes(tx: Tx, c: BuilderContext, p: Plan, opener: string, file = false) {
     const scopeOf = this.access.figures.scope;
     const scopes: Prisma.Sql[] = [];
+    const opens: Visible[][] = [];
     let outside = false;
     for (const r of p.rollups) {
       const extra = file ? [PERM.reportExport, ...(r.ds.exportKeys ?? [])] : [];
@@ -411,8 +412,10 @@ export class BuilderService {
       ]);
       for (const f of r.ids) outside ||= (await idsOutside(tx, scopeOf, open, f, c.ctx.today)).length > 0;
       scopes.push(ownerScope(scopeOf, r.ds.owner, open, c.ctx.today));
+      opens.push(open);
     }
-    return { scopes, outside };
+    /** `opens`: the openings of each rollup's records (a file notes their owners against them, §6.6) */
+    return { scopes, opens, outside };
   }
 
   async answer(tx: Tx, c: BuilderContext, d: DatasetDef, q: Query, o: AnswerOptions): Promise<Result> {

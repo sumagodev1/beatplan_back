@@ -537,14 +537,27 @@ export class ViewsService {
     modules: ReadonlySet<string>,
     id: string,
   ): Promise<
-    | { source: 'BUILDER'; name: string; system: boolean; query: z.output<typeof ReportQuery>; d: DatasetDef }
+    | {
+        source: 'BUILDER';
+        name: string;
+        system: boolean;
+        query: z.output<typeof ReportQuery>;
+        /** The query as this person may read it (§5.4): what a file says of its filters */
+        shown: z.output<typeof ReportQuery>;
+        /** The person's own view: free text of others' filters is hidden from everybody else (P11-B140) */
+        mine: boolean;
+        d: DatasetDef;
+      }
     | { source: 'STANDARD'; name: string; report: string; query: Standard; restricted: boolean }
   > {
     const m = await this.me(tx, auth, authz, modules);
     const { row, d } = await this.find(tx, m, id);
     const name = viewName(row, m.language);
-    if (row.source === 'BUILDER')
-      return { source: 'BUILDER', name, system: row.isSystem, query: ReportQuery.parse(row.query), d: d! };
+    if (row.source === 'BUILDER') {
+      const shown = (await this.maskBuilder(tx, m, row, d!)).query;
+      const query = ReportQuery.parse(row.query);
+      return { source: 'BUILDER', name, system: row.isSystem, query, shown, mine: this.mine(m, row), d: d! };
+    }
     const masked = await this.maskStandard(tx, m, row);
     return {
       source: 'STANDARD',
