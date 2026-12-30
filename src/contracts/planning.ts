@@ -1568,6 +1568,8 @@ export const WeekClosuresQuery = z.object({
 const WeekFigures = z.object({
   employees: z.number().int(),
   planned: z.number().int(),
+  /** Phase 11 §2.9: planned visits of the days up to today (all of them for a past or closed week), the base of adherence */
+  plannedToDate: z.number().int(),
   completed: z.number().int(),
   missed: z.number().int(),
   pending: z.number().int(),

@@ -111,6 +111,7 @@ export function weekFigures(t: Record<string, number | null | string>) {
   return {
     employees: g('employees'),
     planned: g('planned'),
+    plannedToDate: t.plannedToDate == null ? g('planned') : g('plannedToDate'),
     completed: g('completed'),
     missed: g('missed'),
     pending: g('pending'),
