@@ -12,6 +12,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { ACTIVE_SUBSCRIPTION } from '../../saas/module-keys.js';
+import { CardGate, personOf } from '../card-gate.js';
 import { MapService } from './map.service.js';
 
 const MAP_SUMMARY =
@@ -31,6 +32,7 @@ export class MapController {
   constructor(
     private readonly maps: MapService,
     private readonly entitlements: EntitlementService,
+    private readonly gate: CardGate,
   ) {}
 
   @Get()
@@ -40,7 +42,7 @@ export class MapController {
   async get(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(MapQuery, query);
     const modules = new Set(await this.entitlements.enabledModules(req.beatplan!.tenant!));
-    return this.maps.map(auth, authzOf(req), modules, q);
+    return this.gate.run(personOf(auth), () => this.maps.map(auth, authzOf(req), modules, q));
   }
 }
 
@@ -55,6 +57,7 @@ export class MobileMapController {
   constructor(
     private readonly maps: MapService,
     private readonly entitlements: EntitlementService,
+    private readonly gate: CardGate,
   ) {}
 
   @Get()
@@ -64,6 +67,6 @@ export class MobileMapController {
   async get(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(MapQuery, query);
     const modules = new Set(await this.entitlements.enabledModules(req.beatplan!.tenant!));
-    return this.maps.map(auth, authzOf(req), modules, q);
+    return this.gate.run(personOf(auth), () => this.maps.map(auth, authzOf(req), modules, q));
   }
 }
