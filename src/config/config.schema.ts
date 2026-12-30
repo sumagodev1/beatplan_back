@@ -76,6 +76,16 @@ export const ConfigSchema = z
     PLATFORM_RESET_TOKEN_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
     /** Validity of the set-password link sent when a Super Admin creates a platform user (close-out E1). */
     PLATFORM_INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+    /**
+     * Cards of dashboards and answers of /kpis, calendar and map calculated at once, per person and on this instance
+     * (never more than half of DB_POOL_MAX). More wait without a connection: how long at most (the web gives a request
+     * up after 15 seconds, the phone after 20: waiting and calculating must fit into that), and how many of one person;
+     * then 429.
+     */
+    CARD_RUNS_PER_PERSON: z.coerce.number().int().min(1).max(50).default(4),
+    CARD_RUNS_MAX: z.coerce.number().int().min(1).max(100).default(8),
+    CARD_WAIT_MS: z.coerce.number().int().min(100).max(60_000).default(8_000),
+    CARD_WAITING_PER_PERSON: z.coerce.number().int().min(1).max(500).default(40),
     /** Maximum rows of one CSV export (close-out E8); above → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
     EXPORT_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(10_000),
     /** Exports as background jobs (Phase 11 §6.4): rows, file size and running time of one job. */

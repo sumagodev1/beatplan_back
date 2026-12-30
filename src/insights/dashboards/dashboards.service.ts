@@ -20,6 +20,7 @@ import { OrgSetupService } from '../../org-setup/org-setup.service.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { CardGate, personOf } from '../card-gate.js';
 import { type LoadedKpi, readMeta, textIn, versionOn } from '../kpi/definitions.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { FigureDays } from '../kpi/figure-period.js';
@@ -88,6 +89,7 @@ export class DashboardsService {
     private readonly figures: FiguresService,
     private readonly work: WorkCards,
     private readonly cards: FigureCards,
+    private readonly gate: CardGate,
   ) {}
 
   // ───────────────────────────── layout ─────────────────────────────
@@ -236,7 +238,11 @@ export class DashboardsService {
    * One card (§8.2). Everything is checked again with every request: the dashboard is still mine, the card is still on
    * it, its keys and module, and every chosen id. Whatever is wrong answers 404, so an id says nothing about itself.
    */
-  async data(c: Caller, id: string, input: Request): Promise<Data> {
+  data(c: Caller, id: string, input: Request): Promise<Data> {
+    return this.gate.run(personOf(c.auth), () => this.one(c, id, input));
+  }
+
+  private async one(c: Caller, id: string, input: Request): Promise<Data> {
     const found = await this.prisma.withTenant(c.auth.tenantId, async (tx) => {
       const [w] = (await tx.dashboardWidget.findMany({ where: { id } })).flatMap(widgetRow);
       const row = w && (await tx.dashboardWidget.findUnique({ where: { id }, select: { template: true } }));
@@ -270,13 +276,19 @@ export class DashboardsService {
     const wanted = layout.widgets.filter((w) => !w.hidden).map((w) => byId.get(w.id)!);
     const period = { preset: q.period ?? layout.period.preset };
     const data: z.output<typeof MobileDashboard>['data'] = [];
+    // the phone waits for the whole page, so its cards share one waiting time
+    const until = this.gate.until();
     let next = 0;
     const worker = async () => {
       for (let i = next++; i < wanted.length; i = next++) {
         const w = wanted[i]!;
         try {
           const ask = { period, page: 1, ...(q.nodeId ? { nodeId: q.nodeId } : {}) };
-          data[i] = { id: w.id, data: await this.card(desk, t, w, ask), error: null };
+          data[i] = {
+            id: w.id,
+            data: await this.gate.run(personOf(c.auth), () => this.card(desk, t, w, ask), until),
+            error: null,
+          };
         } catch (e) {
           if (!(e instanceof AppError)) this.log.error(e instanceof Error ? e.stack : String(e), `card ${w.widget}`);
           data[i] = { id: w.id, data: null, error: e instanceof AppError ? e.code : 'INTERNAL_ERROR' };

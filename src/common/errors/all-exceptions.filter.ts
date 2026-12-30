@@ -15,7 +15,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
     if (res.headersSent) return;
     if (mapped.body.error.code === 'RATE_LIMITED' && !res.getHeader('Retry-After')) {
-      res.setHeader('Retry-After', '60');
+      const { retryAfterSeconds } = (mapped.body.error.details ?? {}) as { retryAfterSeconds?: unknown };
+      const known = typeof retryAfterSeconds === 'number';
+      res.setHeader('Retry-After', known ? String(Math.max(1, Math.ceil(retryAfterSeconds))) : '60');
     }
     if (mapped.retryAfterSeconds) res.setHeader('Retry-After', String(mapped.retryAfterSeconds));
     res.status(mapped.status).json(mapped.body);

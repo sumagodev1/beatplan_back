@@ -27,6 +27,7 @@ import { KpiBreakdownService } from './kpi/breakdown.js';
 import { FigureAccess } from './kpi/figure-access.js';
 import { FigureEngine } from './kpi/figure-engine.js';
 import { FigureReader } from './kpi/figure-reader.js';
+import { CardGate } from './card-gate.js';
 import { FigureTargets } from './kpi/figure-targets.js';
 import { FiguresService } from './kpi/figures.service.js';
 import { KpiValuesService } from './kpi/values.js';
@@ -71,6 +72,7 @@ import { MapService } from './map/map.service.js';
     KpiValuesService,
     KpiBreakdownService,
     FilterOptionsService,
+    CardGate,
     WorkCards,
     FigureCards,
     DashboardsService,
