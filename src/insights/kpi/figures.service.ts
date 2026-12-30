@@ -113,7 +113,10 @@ export type PlanOptions = {
   noPeriods?: string;
   /** … and in a breakdown a target has none either */
   byDay?: string;
-  /** The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject */
+  /**
+   * The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject.
+   * No key is looked at again here, so whoever hands it in must have opened it with ALL keys of the figure and the answer.
+   */
   opening?: Opening;
 };
 
