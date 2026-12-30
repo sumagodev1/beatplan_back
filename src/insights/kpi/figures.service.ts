@@ -60,6 +60,20 @@ const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
 const SETTLED_BY_CLOSURE = 'pending_visits';
 
+/**
+ * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
+ * KPIs that are not definitions of the organization (the layers' measures) known as well.
+ *
+ * `alsoKeys`: keys that every figure needs besides its own (files of RPT-14, 16, 17 and 23: the export keys, §4.2c,
+ * §6.1, P11-C84). They go into the opening of each figure, so their scope narrows everything that follows from it: the
+ * rows, the totals, a node's own figures and `hiddenPeople`. The caller's own figures need no key, as on the screen.
+ */
+export type FigureOptions = {
+  surfaces?: readonly string[];
+  kpis?: readonly LoadedKpi[];
+  alsoKeys?: readonly string[];
+};
+
 export type FigureContext = FigureClock & {
   auth: AuthContext;
   now: Date;
@@ -70,6 +84,8 @@ export type FigureContext = FigureClock & {
   since: FactsSince;
   viewer: Viewer;
   surfaces: string[];
+  /** Keys every figure needs besides its own (`FigureOptions.alsoKeys`); empty for the screens */
+  alsoKeys: string[];
 };
 export type ClosedWeek = { periodId: string; closedAt: Date | null; copied: boolean };
 /** One range of a request with the week it is, when that week is closed. */
@@ -144,8 +160,9 @@ export class FiguresService {
     modules: ReadonlySet<string>,
     make: (tx: Tx, c: FigureContext) => Promise<P>,
     work: (tx: Tx, p: P) => Promise<T>,
+    opts: FigureOptions = {},
   ): Promise<T> {
-    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now));
+    const open = async (tx: Tx, now: Date) => make(tx, await this.context(tx, auth, authz, modules, now, opts));
     const plan = await this.prisma.withTenant(auth.tenantId, (tx) => open(tx, new Date()));
     await this.refresh(plan);
     const now = new Date(); // before the state is taken: `asOf` never claims more than it holds
@@ -172,6 +189,7 @@ export class FiguresService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     now: Date,
+    opts: FigureOptions = {},
   ): Promise<FigureContext> {
     const s = await this.org.settingsOf(tx, auth.tenantId);
     const clock: FigureClock = {
@@ -188,10 +206,12 @@ export class FiguresService {
       weekStart: s.weekStart,
       currency: s.currency,
       language: await this.languageOf(tx, auth),
-      kpis,
+      kpis: [...kpis, ...(opts.kpis ?? [])],
+      // `since` of the organization's own definitions (the layers' measures are facts that are always there)
       since: await this.engine.since(tx, clock, kpis),
       viewer: { permissions: authz.permissions, modules },
-      surfaces: this.access.surfaces(authz.permissions),
+      surfaces: opts.surfaces ? [...opts.surfaces] : this.access.surfaces(authz.permissions),
+      alsoKeys: [...new Set(opts.alsoKeys ?? [])].sort(),
     };
   }
 
@@ -406,18 +426,21 @@ export class FiguresService {
       const refused = used
         .map((u) => kpiAccess(u.formula, u.formulas, { ...c.viewer, own: subject.own }))
         .flatMap((a) => (a.allowed ? [] : [a.reason]));
+      // a key the caller does not hold would count as OWN in the opening: refused instead, own figures too
+      if (c.alsoKeys.some((k) => !c.viewer.permissions.has(k))) refused.push('PERMISSION');
       if (refused.length) {
         omitted.push({ code, reason: refused.includes('MODULE') ? 'MODULE' : 'PERMISSION' });
         continue;
       }
       const requires = [
-        ...new Set(
-          used.flatMap((u) =>
+        ...new Set([
+          ...used.flatMap((u) =>
             u.formula.kind === 'COMPOSITE'
               ? this.scoreKeys(c, u.formula, u.formulas)
               : derive(u.formula, u.formulas).requires,
           ),
-        ),
+          ...c.alsoKeys,
+        ]),
       ].sort();
       asked++;
       const key = requires.join(' ');
@@ -445,7 +468,7 @@ export class FiguresService {
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
     const seen = asked
       ? items.length > 0
-      : (await this.access.open(tx, c.auth, c.surfaces, [], subject, filters, c.today)) !== null;
+      : (await this.access.open(tx, c.auth, c.surfaces, c.alsoKeys, subject, filters, c.today)) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }
@@ -468,11 +491,19 @@ export class FiguresService {
   /**
    * Whose rows a figure with location data counts (§2.8b): the caller's own, and those of people who are open to the
    * caller TODAY with every key of the KPI, on whatever day the work was. With ORG scope on gps.timeline.view everybody
-   * counts, also when a dashboard key has a smaller scope. This is the only place that decides it; every answer that
-   * adds up location data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
+   * counts, also when a dashboard key has a smaller scope — unless a key every figure needs besides (`alsoKeys`, the
+   * export keys of a file) has a smaller one. This is the only place that decides it; every answer that adds up location
+   * data uses it (values, breakdown, preview, targets; later widgets, reports, exports).
    */
-  whoCounts(c: Pick<FigureContext, 'auth' | 'today'>, visible: Visible, own = false): WhoCounts {
-    if (own || this.access.scope.grantOf(PERM.gpsTimelineView).scope === 'ORG') return null;
+  whoCounts(
+    c: Pick<FigureContext, 'auth' | 'today'> & { alsoKeys?: readonly string[] },
+    visible: Visible,
+    own = false,
+  ): WhoCounts {
+    const wide = [PERM.gpsTimelineView, ...(c.alsoKeys ?? [])].every(
+      (k) => this.access.scope.grantOf(k).scope === 'ORG',
+    );
+    if (own || wide) return null;
     return (user) =>
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }
@@ -679,7 +710,17 @@ export class FiguresService {
       const list: KpiValueView[] = [];
       for (const item of items) {
         const pick = (name: string, s: Spot) =>
-          this.pick(p, item, name, s, key, cells, loadedOf.get(item.kpi.code)!, old, late.has(key));
+          this.pick(
+            p,
+            item,
+            name,
+            s,
+            key,
+            cells,
+            loadedOf.get(item.kpi.code)!,
+            old,
+            !!s.closed && late.has(lateKey(key, s.closed.periodId)),
+          );
         const m = pick('main', item.main);
         const cell = m.cell;
         const shown = [cell];
@@ -752,8 +793,12 @@ export class FiguresService {
   }
 
   /**
-   * Keys (rows, or TOTAL for the subject) that are nodes made after the closure of a closed week of the answer: a
-   * back-dated restructure can put a new node into a closed week, but no stored path holds it (§2.7).
+   * Keys (rows, or TOTAL for the subject) with the closed week (`lateKey`) whose closure did not count them, so they have
+   * no closed value there; each closed week of the answer (main, previous, trend, the days of one week) by itself (§2.7, P11-B111): a node made after the closure (a back-dated restructure can put it into the week, but
+   * no stored path holds it), and a person without any frozen fact with a place in that week (created later, placed
+   * later, back-dated). Whoever was counted keeps the closed value, also a real 0. The node's `created_at` (written by
+   * the application's clock: Prisma fills the default) is compared with the moment the CLOSED rows were written (the
+   * database clock); only a node made within the difference of the two clocks around a closure can fall on the wrong side.
    */
   private async madeAfterClosure(
     tx: Tx,
@@ -762,19 +807,52 @@ export class FiguresService {
     keys: readonly string[],
     opts: ValueOptions,
   ): Promise<Set<string>> {
-    const closedAt = items
+    const spots = items
       .flatMap((i) => [i.main, ...(i.previous ? [i.previous.spot] : []), ...i.trend])
-      .flatMap((s) => (s.closed?.copied && s.closed.closedAt ? [s.closed.closedAt] : []));
-    if (!closedAt.length) return new Set();
+      .filter((s) => s.closed?.copied);
+    if (!spots.length) return new Set();
+    // each closed week of the answer by itself: who was counted in one week may be missing in the next (P11-B111)
+    const ids = [...new Set(spots.map((s) => s.closed!.periodId))];
+    const weeks = Prisma.sql`(SELECT w.id, w.start_date, w.end_date FROM planning_periods w WHERE w.id = ANY(${ids}::uuid[])) w`;
     const subject = p.subject.subject;
     const nodes = new Map<string, string>();
+    const people = new Map<string, string[]>();
+    const person = (id: string, key: string) => people.set(id, [...(people.get(id) ?? []), key]);
     if (subject.kind === 'NODE') nodes.set(subject.id, TOTAL);
+    if (subject.kind === 'USER') person(subject.id, TOTAL);
     if (opts.targets?.kind === 'NODE') for (const k of keys) if (k !== TOTAL) nodes.set(k, k);
-    if (!nodes.size) return new Set();
-    const first = new Date(Math.min(...closedAt.map((d) => d.getTime())));
-    const rows = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id::text FROM hierarchy_nodes WHERE id = ANY(${[...nodes.keys()]}::uuid[]) AND created_at > ${first}`;
-    return new Set(rows.map((r) => nodes.get(r.id)!));
+    if (opts.person)
+      for (const k of keys)
+        if (k !== TOTAL) {
+          const id = opts.person(k);
+          if (id) person(id, k);
+        }
+    const out = new Set<string>();
+    type Late = { id: string; week: string };
+    if (nodes.size) {
+      // the moment of each week once, whatever the number of nodes (review of a24b0e4: once per node it read every
+      // closed row of the week again)
+      const rows = await tx.$queryRaw<Late[]>`
+        WITH c AS MATERIALIZED (
+          SELECT w.id, (SELECT min(f.computed_at) FROM kpi_daily_facts f
+                         WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.edition = 'CLOSED'
+                           AND f.date BETWEEN w.start_date AND w.end_date) AS at
+            FROM ${weeks})
+        SELECT n.id::text, c.id::text AS week FROM hierarchy_nodes n JOIN c ON n.created_at > c.at
+         WHERE n.id = ANY(${[...nodes.keys()]}::uuid[])`;
+      for (const r of rows) out.add(lateKey(nodes.get(r.id)!, r.week));
+    }
+    if (people.size) {
+      // one look-up per person and week on (tenant_id, user_id, date)
+      const rows = await tx.$queryRaw<Late[]>`
+        SELECT u::text AS id, w.id::text AS week FROM unnest(${[...people.keys()]}::uuid[]) u CROSS JOIN ${weeks}
+         WHERE NOT EXISTS (SELECT 1 FROM kpi_daily_facts f
+                            WHERE f.tenant_id = ${p.c.tenantId}::uuid AND f.user_id = u
+                              AND f.date BETWEEN w.start_date AND w.end_date AND f.edition = 'CLOSED'
+                              AND (f.org_node_id IS NOT NULL OR f.territory_node_id IS NOT NULL))`;
+      for (const r of rows) for (const k of people.get(r.id)!) out.add(lateKey(k, r.week));
+    }
+    return out;
   }
 
   /** The closed value of a closed week with today's value beside it, else the live value (§2.7). */
@@ -981,3 +1059,6 @@ function sorted(f: KpiFormula | null): unknown {
   const w = (x?: Record<string, number>) => (x ? Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)) : null);
   return [f.kind, w(f.numerator), w(f.denominator), w(f.components), f.scale];
 }
+
+/** A key of `madeAfterClosure`: the row (or TOTAL) in one closed week (also the days of its trend). */
+const lateKey = (key: string, periodId: string) => `${key}|${periodId}`;

@@ -15,7 +15,6 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { writeFactsSql } from '../insights/facts/facts-sql.js';
 import { FactsService } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
 import { MEASURES } from '../insights/kpi/catalogue.js';
@@ -400,7 +399,10 @@ export class WeekClosureService implements OnModuleInit {
       days: people.flatMap(() => days),
     };
     const c = await this.facts.context(tx, tenantId, today);
-    if (pairs.userIds.length) await tx.$executeRaw(writeFactsSql(c, pairs.userIds, pairs.days));
+    // slice by slice, then every pair marked since the first slice once more in one statement (P11-B112): a change of
+    // the week counts for every person it touches or, committed after that statement, for none of them (its mark makes
+    // the live value differ: changed since the closure)
+    await this.facts.writeSourcesSteady(tx, c, pairs, from, to);
     // the closure writes the measures of plans, visits and customers only (§2.7 step 4); a LIVE row it made new has no
     // attendance, task, approval, GPS or claim measures yet, which a figure would read as "not calculated": the job
     // calculates those days in full (a mark of its own), so no figure of the week is left without them (P11-B97)
@@ -443,8 +445,9 @@ export class WeekClosureService implements OnModuleInit {
     pairs: { userIds: string[]; days: IsoDay[] },
   ): Promise<{ days: number; periods: number }> {
     const to = dateToDay(period.endDate);
-    if (pairs.userIds.length)
-      await tx.$executeRaw(writeFactsSql(await this.facts.context(tx, tenantId, today), pairs.userIds, pairs.days));
+    // the carried count of the closed copy is read here again: as one whole, like step 2 (P11-B112)
+    const from = dateToDay(period.startDate);
+    await this.facts.writeSourcesSteady(tx, await this.facts.context(tx, tenantId, today), pairs, from, to);
     const path = pathOn;
     const day = FROZEN_DAY.filter((k) => k !== 'carry_forward_count');
     const days = await tx.$executeRaw`
@@ -681,30 +684,30 @@ export class WeekClosureService implements OnModuleInit {
     await tx.$executeRaw`CREATE TEMP TABLE kpi_daily_facts (LIKE public.kpi_daily_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
     await tx.$executeRaw`CREATE UNIQUE INDEX ON pg_temp.kpi_daily_facts (date, tenant_id, user_id, edition)`;
     await tx.$executeRaw`CREATE TEMP TABLE kpi_period_facts (LIKE public.kpi_period_facts INCLUDING DEFAULTS) ON COMMIT DROP`;
-    try {
-      if (people.length) {
-        const c = await this.facts.context(tx, tenantId, today);
-        await tx.$executeRaw(
-          writeFactsSql(
-            c,
-            people.flatMap((u) => days.map(() => u)),
-            people.flatMap(() => days),
-          ),
-        );
-        const last = to < today ? to : today;
-        await this.periodFacts.blockInto(
-          tx,
-          tenantId,
-          { id: period.id, kind: 'WEEK', start: from, end: to },
-          last,
-          people,
-          'pg_temp.kpi_period_facts',
-        );
-      }
-      await this.freeze(tx, tenantId, randomUUID(), period, 'LIVE', 'week_preview', users);
-    } finally {
-      await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
+    // no `finally`: after an error the transaction is aborted, a DROP there would fail with 25P02 and hide the real cause;
+    // the rollback removes the temporary tables anyway
+    if (people.length) {
+      const c = await this.facts.context(tx, tenantId, today);
+      // in slices and as one whole, as the closure (P11-B112)
+      await this.facts.writeSourcesSteady(
+        tx,
+        c,
+        { userIds: people.flatMap((u) => days.map(() => u)), days: people.flatMap(() => days) },
+        from,
+        to,
+      );
+      const last = to < today ? to : today;
+      await this.periodFacts.blockInto(
+        tx,
+        tenantId,
+        { id: period.id, kind: 'WEEK', start: from, end: to },
+        last,
+        people,
+        'pg_temp.kpi_period_facts',
+      );
     }
+    await this.freeze(tx, tenantId, randomUUID(), period, 'LIVE', 'week_preview', users);
+    await tx.$executeRaw`DROP TABLE IF EXISTS pg_temp.kpi_daily_facts, pg_temp.kpi_period_facts`;
   }
 
   private async row(tx: Tx, w: WeekClosure) {

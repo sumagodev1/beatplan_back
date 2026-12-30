@@ -50,6 +50,8 @@ export type TargetAsk = FigureCaller & {
   types: readonly { code: string; kpiKey: string | null; draftValue?: number }[];
   /** Also the list of KPIs of the subject (achievement route) */
   kpis: boolean;
+  /** Keys every figure needs besides its own (`FigureOptions.alsoKeys`: the export keys of the RPT-23 file) */
+  alsoKeys?: readonly string[];
 };
 /** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
 export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[] } | null;
@@ -119,45 +121,52 @@ export class TargetFigures {
       return f.plan(tx, c, { codes: a.kpis ? listed(c) : [], subject, filters: {}, period }, {});
     };
     try {
-      return await f.answer(a.auth, a.authz, a.modules, make, async (tx, p0) => {
-        const e0 = await f.evaluate(tx, p0, null);
-        const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
-        const items = new Map<string, TargetFigure>();
-        const codes = new Set(p0.c.kpis.map((k) => k.code));
-        for (const { code: type, kpiKey, draftValue } of a.types) {
-          const draft = draftValue !== undefined;
-          const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
-          if (draft && !(kpiKey && codes.has(kpiKey))) {
-            items.set(type, { ...EMPTY, target: draftValue });
-            continue;
+      return await f.answer(
+        a.auth,
+        a.authz,
+        a.modules,
+        make,
+        async (tx, p0) => {
+          const e0 = await f.evaluate(tx, p0, null);
+          const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+          const items = new Map<string, TargetFigure>();
+          const codes = new Set(p0.c.kpis.map((k) => k.code));
+          for (const { code: type, kpiKey, draftValue } of a.types) {
+            const draft = draftValue !== undefined;
+            const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
+            if (draft && !(kpiKey && codes.has(kpiKey))) {
+              items.set(type, { ...EMPTY, target: draftValue });
+              continue;
+            }
+            const asked = draft ? [kpiKey!, ...plan] : [PCT, GAP, ...plan];
+            let p;
+            try {
+              const which = draft ? {} : { targetType: type };
+              p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
+            } catch (err) {
+              // nothing of it is open to the caller: NOT_OPEN
+              if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());
+              if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
+              throw err;
+            }
+            const e = await f.evaluate(tx, p, null);
+            const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+            for (const who of e.seen) e0.seen.add(who);
+            const planned = vals.get(plannedCode(type));
+            const own = plan.length ? { ownPlanned: true as const } : {};
+            if (draft) {
+              // a node figure with a depth is never the whole node (§2.8, P11-K70)
+              const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
+              const actual = { code: kpiKey!, value: vals.get(kpiKey!) };
+              items.set(type, { ...this.draft(draftValue, p.omitted, actual, planned, cut), ...own });
+            } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
           }
-          const asked = draft ? [kpiKey!, ...plan] : [PCT, GAP, ...plan];
-          let p;
-          try {
-            const which = draft ? {} : { targetType: type };
-            p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
-          } catch (err) {
-            // nothing of it is open to the caller: NOT_OPEN
-            if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());
-            if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
-            throw err;
-          }
-          const e = await f.evaluate(tx, p, null);
-          const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
-          for (const who of e.seen) e0.seen.add(who);
-          const planned = vals.get(plannedCode(type));
-          const own = plan.length ? { ownPlanned: true as const } : {};
-          if (draft) {
-            // a node figure with a depth is never the whole node (§2.8, P11-K70)
-            const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
-            const actual = { code: kpiKey!, value: vals.get(kpiKey!) };
-            items.set(type, { ...this.draft(draftValue, p.omitted, actual, planned, cut), ...own });
-          } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
-        }
-        const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
-        await f.logLocation(tx, p0, e0);
-        return { items, kpis };
-      });
+          const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
+          await f.logLocation(tx, p0, e0);
+          return { items, kpis };
+        },
+        { alsoKeys: a.alsoKeys },
+      );
     } catch (err) {
       if (err instanceof AppError && err.code === 'NOT_FOUND') return null;
       throw err;
@@ -282,6 +291,8 @@ export class TargetFigures {
       formula ? !kpiAccess(formula, formulas, viewer).allowed : !(viewer.own || viewer.permissions.has(PERM.targetView))
     )
       return null;
+    // the keys every figure needs besides (the export keys of a file): without one, no figure at all
+    if (p.c.alsoKeys.some((k) => !viewer.permissions.has(k))) return null;
     const requires = formula ? derive(formula, formulas).requires : [];
     const gps = requires.includes(PERM.gpsTimelineView);
     const subject = p.subject.subject as { kind: 'NODE' | 'USER'; id: string };
@@ -289,14 +300,16 @@ export class TargetFigures {
     // the person or node must be open by the scope of every key the KPI needs, as for its live value (§2.8): holding
     // the keys is not enough (visit.record.view OWN does not open another person's visits)
     const opening =
-      items.get(code)?.opening ?? (await f.access.open(tx, p.c.auth, p.c.surfaces, requires, p.subject, {}, p.c.today));
+      items.get(code)?.opening ??
+      (await f.access.open(tx, p.c.auth, p.c.surfaces, [...requires, ...p.c.alsoKeys], p.subject, {}, p.c.today));
     if (!opening) return null;
     if (subject.kind === 'USER') {
       if (gps && value !== null && subject.id !== p.c.auth.userId) seen.add(subject.id);
       return value;
     }
-    // the frozen GPS value of a node: only with ORG scope on gps.timeline.view, and with no depth (§2.8b)
-    if (gps && f.access.scope.grantOf(PERM.gpsTimelineView).scope !== 'ORG') return live;
+    // the frozen GPS value of a node: only where everybody counts (§2.8b, the one rule of FiguresService.whoCounts: ORG
+    // scope on gps.timeline.view and on every key a file needs besides), and with no depth
+    if (gps && f.whoCounts(p.c, opening.visible) !== null) return live;
     return opening.limit === null ? value : live;
   }
 }

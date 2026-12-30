@@ -9,12 +9,19 @@ import {
   MyAttendanceController,
 } from './attendance.controller.js';
 import { AttendanceService } from './attendance.service.js';
+import { DayCloseService } from './day-close.service.js';
 
 /** Phase 9 module 3 (PHASE9_CONTRACT §3): attendance days, events, status, corrections, register. */
 @Module({
   imports: [ApprovalsModule],
   controllers: [MobileAttendanceController, AttendanceAdminController, MyAttendanceController],
-  providers: [AttendanceContext, AttendanceService, AttendanceCorrectionsService, AttendanceAdminService],
+  providers: [
+    AttendanceContext,
+    AttendanceService,
+    DayCloseService,
+    AttendanceCorrectionsService,
+    AttendanceAdminService,
+  ],
   exports: [AttendanceContext, AttendanceService, AttendanceCorrectionsService],
 })
 export class AttendanceModule {}

@@ -29,6 +29,7 @@ import {
   FiguresService,
   type KpiValueView,
   type Planned,
+  type FigureOptions,
   type ValueOptions,
 } from './figures.service.js';
 
@@ -63,6 +64,7 @@ export class KpiBreakdownService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     input: Input,
+    opts: FigureOptions = {},
   ): Promise<Answer> {
     this.combination(input);
     return this.figures.answer(
@@ -71,6 +73,7 @@ export class KpiBreakdownService {
       modules,
       (tx, c) => this.make(tx, c, input),
       (tx, plan) => this.work(tx, plan, input),
+      opts,
     );
   }
 
@@ -124,6 +127,35 @@ export class KpiBreakdownService {
       pagination: { page: input.page, pageSize: input.pageSize, total: rows.list.length },
       ...(hidden ? { hiddenPeople: true as const } : {}),
     };
+  }
+
+  /**
+   * Only `hiddenPeople` of the PEOPLE breakdown of `input` (§2.8a): whether people out of scope today worked in the
+   * subject's period, without calculating any figure or row. Stops at the first such person; false at once for figures
+   * the caller sees for the whole organization. For callers that need the yes/no only (the calendar of a node, B9).
+   */
+  async hasHiddenPeople(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+    opts: FigureOptions = {},
+  ): Promise<boolean> {
+    const f = this.figures;
+    const asked = { ...input, by: 'PEOPLE' as const, page: 1, pageSize: 1 };
+    this.combination(asked);
+    return f.answer(
+      auth,
+      authz,
+      modules,
+      (tx, c) => f.plan(tx, c, asked, {}),
+      (tx, plan) => {
+        // the asks of each figure, as evaluate() makes them (no figure is read or calculated here)
+        for (const i of plan.items) i.asks ??= f.asksOf(plan, i);
+        return this.hiddenPeople(tx, plan);
+      },
+      opts,
+    );
   }
 
   private combination(input: Input): void {

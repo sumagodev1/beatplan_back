@@ -3,6 +3,10 @@ import { AttendanceModule } from '../attendance/attendance.module.js';
 import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
+import { CalendarItems } from './calendar/calendar-items.js';
+import { CalendarDaysOff } from './calendar/calendar-off.js';
+import { CalendarService } from './calendar/calendar.service.js';
 import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
@@ -22,6 +26,8 @@ import { FiguresService } from './kpi/figures.service.js';
 import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
+import { MapController, MobileMapController } from './map/map.controller.js';
+import { MapService } from './map/map.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
 import { ApprovalReports } from './reports/datasets/approvals.js';
@@ -56,6 +62,10 @@ import { ReportsService } from './reports/reports.service.js';
     MobileFilterOptionsController,
     ReportsController,
     ReportSettingsController,
+    CalendarController,
+    MobileCalendarController,
+    MapController,
+    MobileMapController,
   ],
   providers: [
     KpiDefinitionsService,
@@ -92,6 +102,10 @@ import { ReportsService } from './reports/reports.service.js';
     AuditReports,
     ClaimReports,
     PerformanceReports,
+    CalendarItems,
+    CalendarDaysOff,
+    CalendarService,
+    MapService,
     FactsBackfill,
     FactsRetention,
   ],

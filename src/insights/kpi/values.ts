@@ -15,7 +15,7 @@ import {
   trendDays,
 } from './figure-period.js';
 import { TOTAL } from './figure-reader.js';
-import { type FigureContext, type FigurePlan, FiguresService } from './figures.service.js';
+import { type FigureContext, type FigureOptions, type FigurePlan, FiguresService } from './figures.service.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 
 type Input = z.output<typeof KpiValuesRequest>;
@@ -32,8 +32,15 @@ export class KpiValuesService {
     private readonly definitions: KpiDefinitionsService,
   ) {}
 
-  values(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>, input: Input): Promise<Answer> {
-    return this.answer(auth, authz, modules, () => Promise.resolve(input));
+  /** `opts`: as for the breakdown (`FigureOptions`), e.g. the export keys of a file */
+  values(
+    auth: AuthContext,
+    authz: EffectiveAuthz,
+    modules: ReadonlySet<string>,
+    input: Input,
+    opts: FigureOptions = {},
+  ): Promise<Answer> {
+    return this.answer(auth, authz, modules, () => Promise.resolve(input), opts);
   }
 
   /** A definition that is not saved: the same calculation with it in the place of the saved one (§2.3). */
@@ -56,6 +63,7 @@ export class KpiValuesService {
     authz: EffectiveAuthz,
     modules: ReadonlySet<string>,
     ask: (tx: Tx, c: FigureContext) => Promise<Input>,
+    opts: FigureOptions = {},
   ): Promise<Answer> {
     const f = this.figures;
     const make = async (tx: Tx, c: FigureContext) => {
@@ -72,17 +80,24 @@ export class KpiValuesService {
       if (bucket && bucket !== 'DAY') await this.notTooMany(tx, plan, bucket);
       return plan;
     };
-    return f.answer(auth, authz, modules, make, async (tx, plan) => {
-      const e = await f.evaluate(tx, plan, null);
-      const items = (await f.values(tx, plan, e, [TOTAL])).get(TOTAL)!;
-      await f.logLocation(tx, plan, e);
-      return {
-        ...(await f.head(tx, plan, e, items)),
-        items,
-        omitted: plan.omitted,
-        ...(items.some((v) => v.hiddenPeople) ? { hiddenPeople: true as const } : {}),
-      };
-    });
+    return f.answer(
+      auth,
+      authz,
+      modules,
+      make,
+      async (tx, plan) => {
+        const e = await f.evaluate(tx, plan, null);
+        const items = (await f.values(tx, plan, e, [TOTAL])).get(TOTAL)!;
+        await f.logLocation(tx, plan, e);
+        return {
+          ...(await f.head(tx, plan, e, items)),
+          items,
+          omitted: plan.omitted,
+          ...(items.some((v) => v.hiddenPeople) ? { hiddenPeople: true as const } : {}),
+        };
+      },
+      opts,
+    );
   }
 
   /** After the scope: whoever may not see the subject learns nothing else about the request. */

@@ -415,6 +415,7 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
     );
     const again = await job.runTenant(A.tenantId, { only: ['dayClose'] });
     expect(again.daysClosed ?? 0).toBe(0);
+    // a day of 3 days ago: no message now (Phase 11 B3e, §2.6; the message for yesterday: phase11-day-close)
     expect(
       await h.owner.outboxEvent.count({
         where: {
@@ -423,7 +424,7 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
           payload: { path: ['templateKey'], equals: 'attendance.auto_checkout' },
         },
       }),
-    ).toBe(1);
+    ).toBe(0);
   });
 
   it('review H1 / SEC9-L3: date must match the recorded time, closed past days refused, NO_DEVICE_TIME flag', async () => {
