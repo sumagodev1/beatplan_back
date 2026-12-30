@@ -523,7 +523,9 @@ describeDb('Phase 11 B5 — dashboards', () => {
       await issue(Uma, { resolvedAt: now });
       await issue(Omar);
       const alert = (userId: string, endedAt: Date | null) =>
-        owner.trackingAlert.create({ data: { tenantId, userId, kind: 'NO_SIGNAL', startedAt: minutes(-90), endedAt } });
+        owner.trackingAlert.create({
+          data: { tenantId, userId, kind: 'MOCK_LOCATION', startedAt: minutes(-90), endedAt },
+        });
       await alert(Uma, null);
       await alert(Tina, now);
       await alert(Omar, null);
@@ -547,7 +549,9 @@ describeDb('Phase 11 B5 — dashboards', () => {
         ['Uma', 'NOT_CHECKED_IN'],
         ['Tina', 'ATTENDED'],
       ]);
-      expect(await of('head', 'BUSINESS_HEAD', 'attendance_today')).toMatchObject({ people: 3, attended: 2 });
+      // the head of the organization can ask for Omar, the manager cannot
+      const omar = { userId: o.p.Omar };
+      expect(await of('head', 'BUSINESS_HEAD', 'attendance_today', omar)).toMatchObject({ people: 1, attended: 1 });
       expect(await of('manager', 'MANAGER', 'attendance_today', { teamId: team.Alpha })).toMatchObject({ people: 1 });
       expect(await of('leader', 'TEAM_LEADER', 'absent_today')).toMatchObject({ people: 1, attended: 1, list: [] });
     });
@@ -581,31 +585,36 @@ describeDb('Phase 11 B5 — dashboards', () => {
         tasks: await add('tasks_open'),
         issues: await add('open_issues'),
       };
-      const read = async (who: string, x: keyof typeof ids) => (await data(who, ids[x])).data;
+      // the organization of KPI-FIX has work of its own: the head asks for Omar, whose rows the manager must not count
+      const omar = { userId: o.p.Omar };
+      const read = async (who: string, x: keyof typeof ids) =>
+        (await data(who, ids[x], who === 'head' ? omar : {})).data;
       expect(await read('manager', 'missed')).toMatchObject({
         total: 1,
         items: [{ userName: 'Uma', customerName: 'Cust Tina', date: FIX.today }],
       });
-      expect(await read('head', 'missed')).toMatchObject({ total: 2 });
+      expect(await read('head', 'missed')).toMatchObject({ total: 1, items: [{ userName: 'Omar' }] });
       expect(await read('manager', 'open')).toMatchObject({ total: 2, escalated: 1 });
-      expect(await read('head', 'open')).toMatchObject({ total: 3 });
+      expect(await read('head', 'open')).toMatchObject({ total: 1 });
       expect(await read('manager', 'tasks')).toEqual({ open: 3, dueToday: 2, overdue: 1 });
-      expect(await read('head', 'tasks')).toEqual({ open: 4, dueToday: 3, overdue: 2 });
+      expect(await read('head', 'tasks')).toEqual({ open: 1, dueToday: 1, overdue: 1 });
       expect(await read('manager', 'issues')).toMatchObject({
         open: 2,
         overdue: 1,
         byState: [{ code: 'OPEN', count: 2 }],
       });
-      expect(await read('head', 'issues')).toMatchObject({ open: 3 });
+      expect(await read('head', 'issues')).toMatchObject({ open: 1 });
       await h.owner.dashboardWidget.deleteMany({ where: { id: { in: Object.values(ids) } } });
 
       const alerts = async (who: string) => {
-        const { items } = (await of(who, 'MANAGER', 'alerts')) as { items: { alert: string; count: number }[] };
+        const { items } = (await of(who, 'MANAGER', 'alerts', who === 'head' ? omar : {})) as {
+          items: { alert: string; count: number }[];
+        };
         return Object.fromEntries(items.map((i) => [i.alert, i.count]));
       };
       const mine = { TASKS_OVERDUE: 1, GPS_SILENT: 1, DEVICES_TO_CHECK: 1, VISITS_MISSED: 1, VISITS_FLAGGED: 1 };
       expect(await alerts('manager')).toMatchObject(mine);
-      expect(await alerts('head')).toMatchObject(Object.fromEntries(Object.keys(mine).map((k) => [k, 2])));
+      expect(await alerts('head')).toEqual(mine);
       // without the key of an alert there is no line, not a zero
       expect(Object.keys(await alerts('narrow'))).toEqual(['VISITS_FLAGGED']);
     });

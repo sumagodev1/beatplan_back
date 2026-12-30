@@ -328,7 +328,7 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       expect([v.status, v.body.data?.items ?? []], who).toEqual([who === 'noScreen' ? 403 : 200, []]);
     }
     const bad: [Record<string, string>, string][] = [
-      [{ kind: 'NODE', for: 'DASHBOARD' }, 'for'],
+      [{ kind: 'NODE', for: 'DATASET' }, 'for'],
       [{ kind: 'NODE', key: 'no_such_kpi' }, 'key'],
       [{ kind: 'NODE', key: Array.from({ length: 31 }, (_, i) => `k${i}`).join(',') }, 'key'],
       [{ kind: 'NODE', pageSize: '51' }, 'pageSize'],
