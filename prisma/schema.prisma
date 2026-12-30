@@ -1364,6 +1364,10 @@ model Visit {
   clientCheckOutAt           DateTime? @map("client_check_out_at") @db.Timestamptz(3)
   durationMin                Int?      @map("duration_min")
   productive                 Boolean   @default(false)
+  /// B3d review: productive without any task, decided at the completion (NULL = from before: decided once later)
+  productiveBase             Boolean?  @map("productive_base")
+  /// B3d review: visit.productiveRule at the completion
+  productiveRule             String?   @map("productive_rule")
   formSubmissionId           String?   @map("form_submission_id") @db.Uuid
   customData                 Json      @default("{}") @map("custom_data")
   flags                      String[]  @default([])
@@ -4148,6 +4152,8 @@ model LocationDailySummary {
   mockCount     Int       @default(0) @map("mock_count")
   gaps          Json      @default("[]")
   computedAt    DateTime  @default(now()) @map("computed_at") @db.Timestamptz(3)
+  /// set by retention with the deletion of raw positions of this day: the row is final (B3d, P11-B74)
+  rawDeletedAt  DateTime? @map("raw_deleted_at") @db.Timestamptz(3)
 
   @@unique([tenantId, userId, date])
   @@map("location_daily_summaries")
@@ -4715,16 +4721,70 @@ model KpiPeriodFact {
 
 /// Phase 11 B3b: progress of the insights.facts steps per organization.
 model KpiFactState {
-  tenantId    String    @id @map("tenant_id") @db.Uuid
-  rolloverDay DateTime? @map("rollover_day") @db.Date
-  periodAt    DateTime? @map("period_at") @db.Timestamptz(3)
+  tenantId              String    @id @map("tenant_id") @db.Uuid
+  rolloverDay           DateTime? @map("rollover_day") @db.Date
+  periodAt              DateTime? @map("period_at") @db.Timestamptz(3)
   /// last run of the step `today` (tracking, distance and due tasks of today, every 15 minutes)
-  todayAt     DateTime? @map("today_at") @db.Timestamptz(3)
+  todayAt               DateTime? @map("today_at") @db.Timestamptz(3)
   /// own measures (`field:` / `outcome:`) the stored facts hold; a new one queues every stored day
-  dynKeys     String[]  @default([]) @map("dyn_keys")
-  updatedAt   DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+  dynKeys               String[]  @default([]) @map("dyn_keys")
+  /// B3d backfill: every day from here to today holds facts (NULL = not begun; older days answer BUILDING)
+  backfillFrom          DateTime? @map("backfill_from") @db.Date
+  /// B3d backfill: the oldest day it fills (400 days before its start, not before the organization's first day)
+  backfillUntil         DateTime? @map("backfill_until") @db.Date
+  /// B3d backfill: last person done of the day before backfill_from (a stop goes on after them)
+  backfillUser          String?   @map("backfill_user") @db.Uuid
+  backfillDoneAt        DateTime? @map("backfill_done_at") @db.Timestamptz(3)
+  /// B3d review: person-days the backfill could not write even alone (set aside as failed marks)
+  backfillSetAside      Int       @default(0) @map("backfill_set_aside")
+  /// B3d: visits completed before this moment get visits.productive once (by id, after productive_after)
+  productiveBefore      DateTime? @map("productive_before") @db.Timestamptz(3)
+  productiveAfter       String?   @map("productive_after") @db.Uuid
+  productiveDoneAt      DateTime? @map("productive_done_at") @db.Timestamptz(3)
+  /// B3d: organization day whose night retention is done
+  retentionDay          DateTime? @map("retention_day") @db.Date
+  /// B3d: first day of the newest month whose node sums were written (or found not writable)
+  nodeMonthsThrough     DateTime? @map("node_months_through") @db.Date
+  /// B3d: GPS cut of the last retention and the KPI codes that use a GPS measure (guard of kpi_snapshots, §2.7 v2.5)
+  gpsCut                DateTime? @map("gps_cut") @db.Date
+  gpsCodes              String[]  @default([]) @map("gps_codes")
+  /// B3d security review: the organization day from which retention waits for node sums it cannot make yet
+  retentionWaitingSince DateTime? @map("retention_waiting_since") @db.Date
+  updatedAt             DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@map("kpi_fact_state")
+}
+
+/// B3d code review M1: a person-day whose facts could not be written (set aside): how often it failed and the first
+/// organization day it is given back again. Deleted when its facts are written.
+model KpiSetAsideDay {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  date      DateTime @db.Date
+  tries     Int      @default(1)
+  retryOn   DateTime @map("retry_on") @db.Date
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@id([tenantId, userId, date])
+  @@map("kpi_set_aside_days")
+}
+
+/// GPS sums of a whole month per reporting node (whole subtree, no person), kept after the person-days lose them
+/// (PHASE11_CONTRACT §2.6 v2.5, B3d): only nodes that stood still with at least 5 people and no NULL day; a measure is
+/// NULL when its rest has 1 to 4 people. Read only with ORG scope on gps.timeline.view (reader not in B3d).
+model KpiNodeMonth {
+  tenantId        String   @map("tenant_id") @db.Uuid
+  treeKey         String   @map("tree_key")
+  nodeId          String   @map("node_id") @db.Uuid
+  month           DateTime @db.Date
+  people          Int
+  distanceKm      Decimal? @map("distance_km") @db.Decimal(18, 3)
+  expectedMinutes BigInt?  @map("expected_minutes")
+  trackedMinutes  BigInt?  @map("tracked_minutes")
+  computedAt      DateTime @default(now()) @map("computed_at") @db.Timestamptz(3)
+
+  @@id([tenantId, treeKey, nodeId, month])
+  @@map("kpi_node_months")
 }
 
 /// Phase 11 B3b review: many people × days to calculate again, expanded by the job into kpi_dirty_marks (newest first).

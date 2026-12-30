@@ -104,6 +104,18 @@ export class PolicyService {
     }));
   }
 
+  /**
+   * Effective policy of the organization layer alone (defaults of the fields + the organization's own values) inside the
+   * caller's transaction: settings that only the organization holds (orgOnly), read by jobs. `field` gives the field's
+   * row (limits), or null when the field is not active.
+   */
+  async orgEffectiveIn(tx: Tx, tenantId: string) {
+    const fields = await this.fields();
+    const t = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { policyDefaults: true } });
+    const { effective } = resolvePolicy(fields, { org: orgLayer(fields, t.policyDefaults), roles: [], user: {} });
+    return { effective, field: (path: string) => fields.find((f) => f.path === path) ?? null };
+  }
+
   /** Effective policy of a user inside the caller's transaction (bootstrap, sync, effective-policy endpoint). */
   async effectiveFor(tx: Tx, tenantId: string, userId: string) {
     const fields = await this.fields();

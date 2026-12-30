@@ -12,7 +12,9 @@ import { ExportsModule } from './exports/exports.module.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
+import { FactsBackfill } from './facts/backfill.js';
 import { FactsService } from './facts/facts.service.js';
+import { FactsRetention } from './facts/retention.js';
 import { PeriodFactsService } from './facts/period-facts.service.js';
 import { FilterOptionsService } from './filters/filter-options.service.js';
 import { FilterOptionsController, MobileFilterOptionsController } from './filters/filters.controller.js';
@@ -48,6 +50,8 @@ import { WorkCards } from './widgets/work-cards.js';
     FactsReader,
     AttendanceFacts,
     TrackingFacts,
+    FactsBackfill,
+    FactsRetention,
     FigureReader,
     FigureEngine,
     FigureAccess,
