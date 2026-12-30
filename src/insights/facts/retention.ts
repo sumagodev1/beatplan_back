@@ -111,7 +111,9 @@ export class FactsRetention implements OnModuleInit {
   onModuleInit(): void {
     this.job.addStep({
       key: 'retention',
-      order: 40,
+      // before the backfill in the late pass (third look M1): an organization whose backfill throws after the budget is
+      // spent can then never keep the deletion of every organization waiting
+      order: 24,
       retention: true,
       // second review: after today's figures of every organization, with the budget of the whole round (the first night
       // of deletion would otherwise take up to the budget per organization before the figures of the next one)
@@ -177,37 +179,42 @@ export class FactsRetention implements OnModuleInit {
     const add = (k: string, n: number) => {
       if (n) out[k] = (out[k] ?? 0) + n;
     };
-    const clock = new WaitClock(inTx, tenantId, today, plan.since, this.limits.deletes);
-    // deletion off: the nights do not count, so the first night with it on begins to wait afresh (second review S1)
-    if (!this.limits.deletes) await clock.reset();
-    let complete = await this.nodeMonths(inTx, tenantId, today, plan, clock, over, add);
-    // deletion switched off (RETENTION.deletes): the night stays open, so the first night with it on does every part
-    if (!this.limits.deletes) {
-      if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
-      return this.stop(round, tenantId, out, over);
+    // third look M1: where the round stopped is recorded also when a part throws, so the next round goes on after it
+    try {
+      const clock = new WaitClock(inTx, tenantId, today, plan.since, this.limits.deletes);
+      // deletion off: the nights do not count, so the first night with it on begins to wait afresh (second review S1)
+      if (!this.limits.deletes) await clock.reset();
+      let complete = await this.nodeMonths(inTx, tenantId, today, plan, clock, over, add);
+      // deletion switched off (RETENTION.deletes): the night stays open, so the first night with it on does every part
+      if (!this.limits.deletes) {
+        if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
+        return out;
+      }
+      if (complete) complete = await this.gpsNull(inTx, plan.gpsCut, over, add);
+      if (complete) complete = await this.snapshots(inTx, tenantId, plan.gpsCut, clock, over, add);
+      if (complete && plan.factsCut) complete = await this.purge(inTx, plan.factsCut, over, add);
+      if (complete && plan.dropBefore) {
+        const r = await inTx(async (tx) => {
+          const [x] = await tx.$queryRaw<{ dropped: number; busy: number }[]>`
+            SELECT dropped, busy FROM drop_kpi_fact_partitions_before(${plan.dropBefore}::date)`;
+          return x;
+        });
+        add('factPartitionsDropped', Number(r?.dropped ?? 0));
+        // second look: a partition in use is left for the next night — in the summary, so one left every night is seen
+        add('factPartitionsBusy', Number(r?.busy ?? 0));
+      }
+      // the night is done: nothing waits any more
+      if (complete)
+        await inTx(
+          (tx) => tx.$executeRaw`
+            UPDATE kpi_fact_state SET retention_day = ${today}::date, retention_waiting_since = NULL, updated_at = now()
+             WHERE tenant_id = ${tenantId}::uuid`,
+        );
+      if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention');
+      return out;
+    } finally {
+      this.stop(round, tenantId, out, over);
     }
-    if (complete) complete = await this.gpsNull(inTx, plan.gpsCut, over, add);
-    if (complete) complete = await this.snapshots(inTx, tenantId, plan.gpsCut, clock, over, add);
-    if (complete && plan.factsCut) complete = await this.purge(inTx, plan.factsCut, over, add);
-    if (complete && plan.dropBefore) {
-      const r = await inTx(async (tx) => {
-        const [x] = await tx.$queryRaw<{ dropped: number; busy: number }[]>`
-          SELECT dropped, busy FROM drop_kpi_fact_partitions_before(${plan.dropBefore}::date)`;
-        return x;
-      });
-      add('factPartitionsDropped', Number(r?.dropped ?? 0));
-      // second look: a partition in use is left for the next night — in the summary, so one left every night is seen
-      add('factPartitionsBusy', Number(r?.busy ?? 0));
-    }
-    // the night is done: nothing waits any more
-    if (complete)
-      await inTx(
-        (tx) => tx.$executeRaw`
-          UPDATE kpi_fact_state SET retention_day = ${today}::date, retention_waiting_since = NULL, updated_at = now()
-           WHERE tenant_id = ${tenantId}::uuid`,
-      );
-    if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention');
-    return this.stop(round, tenantId, out, over);
   }
 
   /** The budget ran out in this organization: the next round goes on after it (it worked in this round). */
@@ -417,6 +424,13 @@ export class FactsRetention implements OnModuleInit {
       'setAsideDaysPurged',
       await inTx((tx) => tx.$executeRaw`DELETE FROM kpi_set_aside_days WHERE date < ${factsCut}::date`),
     );
+    // third look: and its mark, which the rollover would otherwise give back every night for a day that is gone
+    add(
+      'setAsideMarksPurged',
+      await inTx(
+        (tx) => tx.$executeRaw`DELETE FROM kpi_dirty_marks WHERE reason LIKE 'failed:%' AND date < ${factsCut}::date`,
+      ),
+    );
     const old = await inTx(
       (tx) =>
         tx.$queryRaw<{ id: string }[]>`
@@ -465,7 +479,9 @@ class WaitClock {
   /** true = waited long enough, go on without; false = wait (the clock starts now if it does not run yet). */
   async waited(): Promise<boolean> {
     if (!this.deletes) return false;
-    if (this.since) return daysBetween(this.since, this.today) >= RETENTION.waitDays;
+    // third look: a start after today (a clock moved back, a hand edit) counts as "starts today" and is stored so, or
+    // the wait would last until that day plus the nights of the rule
+    if (this.since && this.since <= this.today) return daysBetween(this.since, this.today) >= RETENTION.waitDays;
     this.since = this.today;
     await this.inTx(
       (t) => t.$executeRaw`

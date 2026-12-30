@@ -97,11 +97,16 @@ export class FactsBackfill implements OnModuleInit {
       if (!round.stoppedAt) Object.assign(round, { stoppedAt: tenantId, stoppedWorked: true });
       return true;
     };
-    const p = await this.productive(inTx, tenantId, over);
-    const out: Record<string, number> = p.checked ? { productiveChecked: p.checked } : {};
-    // the facts read visits.productive: they wait until the filling is complete
-    if (!p.done) return out;
-    return { ...out, ...(await this.days(inTx, tenantId, today, now, over)) };
+    try {
+      const p = await this.productive(inTx, tenantId, over);
+      const out: Record<string, number> = p.checked ? { productiveChecked: p.checked } : {};
+      // the facts read visits.productive: they wait until the filling is complete
+      if (!p.done) return out;
+      return { ...out, ...(await this.days(inTx, tenantId, today, now, over)) };
+    } finally {
+      // third look M1: a part that throws after the budget is spent still records where the round stopped
+      over();
+    }
   }
 
   /** The one-time filling of `visits.productive`, in chunks of visits by id until done or the budget is spent. */

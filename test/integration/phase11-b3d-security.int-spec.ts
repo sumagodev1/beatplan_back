@@ -3,6 +3,7 @@ import pg from 'pg';
 import { inject, vi } from 'vitest';
 import { addDays, type IsoDay, todayIn } from '../../src/common/dates.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
+import { FactsBackfill } from '../../src/insights/facts/backfill.js';
 import { FactsService, setAsideSql } from '../../src/insights/facts/facts.service.js';
 import { FactsRetention, monthsBefore, RETENTION } from '../../src/insights/facts/retention.js';
 import { InProcessJobScheduler } from '../../src/jobs/in-process-scheduler.js';
@@ -445,7 +446,8 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       expect(runs.some((r) => (r.summary?.setAsideOpen ?? 0) === bad)).toBe(true);
       if (bad > 10) expect(runs.some((r) => r.summary?.setAsideStopped)).toBe(true);
       // the same bad day waits longer each time it was due and failed again: 1, 2, 4 … days (second look: a try counts
-      // once the day is due, the next organization day here)
+      // once the day is due, the next organization day here); the day tried again is the one with the most tries,
+      // whichever mark the step takes first (third look)
       await c.query(
         `UPDATE kpi_dirty_marks SET reason = 'range:retry:backfill' WHERE tenant_id = $1 AND reason LIKE 'failed:%'`,
         [T],
@@ -454,7 +456,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       await h.app.get(PrismaService).withTenant(T, (tx) => f.setAsideOldest(tx, T, next));
       const [y] = (
         await c.query(
-          `SELECT tries, (retry_on - $2::date)::int AS wait FROM kpi_set_aside_days WHERE tenant_id = $1 ORDER BY date DESC LIMIT 1`,
+          `SELECT tries, (retry_on - $2::date)::int AS wait FROM kpi_set_aside_days WHERE tenant_id = $1 ORDER BY tries DESC, date LIMIT 1`,
           [T, next],
         )
       ).rows;
@@ -687,6 +689,11 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       `INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, retry_on) VALUES ($1, $2, $3, $4), ($1, $2, $5, $4)`,
       [T, X.managerId, old, addDays(today, 30), addDays(today, -2)],
     );
+    // third look: the marks of both days, as the step that set them aside left them
+    await c.query(
+      `INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason) VALUES ($1, $2, $3, 'failed:visits'), ($1, $2, $4, 'failed:visits')`,
+      [T, X.managerId, old, addDays(today, -2)],
+    );
     const ret = h.app.get(FactsRetention);
     ret.limits.deletes = true;
     try {
@@ -699,10 +706,78 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     }
     const left = await c.query(`SELECT date::text AS d FROM kpi_set_aside_days WHERE tenant_id = $1`, [T]);
     expect(left.rows).toEqual([{ d: addDays(today, -2) }]);
+    // … and its mark with it: the rollover would give the purged day back every night (third look)
+    const marks = await c.query(
+      `SELECT date::text AS d FROM kpi_dirty_marks WHERE tenant_id = $1 AND reason LIKE 'failed:%'`,
+      [T],
+    );
+    expect(marks.rows).toEqual([{ d: addDays(today, -2) }]);
     // a round whose budget is spent: the organization waits for the next round, which begins with it
     const round = { startedMs: performance.now() - 10 * RETENTION.budgetMs, worked: true };
     const none = () => Promise.reject(new Error('no transaction expected'));
     expect(await ret.run(none as never, T, today, '03:00', round)).toEqual({});
     expect(round).toMatchObject({ stoppedAt: T, stoppedWorked: false });
+  }, 240_000);
+
+  it('M1 (third look) a part that throws after the budget is spent still records where the round stopped; retention before backfill', async () => {
+    const steps = (h.app.get(InsightsFactsJob) as unknown as { steps: { key: string; order: number }[] }).steps;
+    const order = (k: string) => steps.find((x) => x.key === k)!.order;
+    expect(order('retention')).toBeLessThan(order('backfill'));
+    const X = await seedTestTenant(h, 'B3TM');
+    const T = X.tenantId;
+    const back = h.app.get(FactsBackfill);
+    const ret = h.app.get(FactsRetention);
+    const was = [back.limits.budgetMs, ret.limits.budgetMs] as const;
+    const fresh = () => ({ startedMs: performance.now(), worked: false as boolean });
+    const tx = <R>(fn: (t: never) => Promise<R>) => h.app.get(PrismaService).withTenant(T, fn as never) as Promise<R>;
+    try {
+      back.limits.budgetMs = 50;
+      ret.limits.budgetMs = 50;
+      ret.limits.deletes = true;
+      // the slow error: the part uses the budget up, then throws
+      const slow = async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        throw new Error('slow and wrong');
+      };
+      vi.spyOn(back as unknown as { productive: () => Promise<unknown> }, 'productive').mockImplementation(slow);
+      const r1 = fresh();
+      await expect(back.run(tx as never, T, today, new Date(), r1)).rejects.toThrow('slow and wrong');
+      expect(r1).toMatchObject({ stoppedAt: T, stoppedWorked: true });
+
+      await c.query(`UPDATE kpi_fact_state SET retention_day = NULL WHERE tenant_id = $1`, [T]);
+      vi.spyOn(ret as unknown as { nodeMonths: () => Promise<unknown> }, 'nodeMonths').mockImplementation(slow);
+      const r2 = fresh();
+      await expect(ret.run(tx as never, T, today, '03:00', r2)).rejects.toThrow('slow and wrong');
+      expect(r2).toMatchObject({ stoppedAt: T, stoppedWorked: true });
+    } finally {
+      vi.restoreAllMocks();
+      [back.limits.budgetMs, ret.limits.budgetMs] = was;
+      ret.limits.deletes = false;
+    }
+  }, 120_000);
+
+  it('S2 (third look) a wait that would start after today starts today, and is stored so', async () => {
+    const { X } = await oldGps('B3TW', 16);
+    const T = X.tenantId;
+    const ret = h.app.get(FactsRetention);
+    vi.spyOn(ret, 'writeNodeMonths').mockRejectedValue(new Error('cannot be calculated'));
+    ret.limits.deletes = true;
+    try {
+      await c.query(
+        `UPDATE kpi_fact_state SET retention_day = NULL, retention_waiting_since = $2::date WHERE tenant_id = $1`,
+        [T, addDays(today, 20)],
+      );
+      expect(await night(T, 1)).toMatchObject({ nodeMonthsWaiting: 1 });
+      const [s] = (
+        await c.query(`SELECT retention_waiting_since::text AS d FROM kpi_fact_state WHERE tenant_id = $1`, [T])
+      ).rows;
+      expect(s).toEqual({ d: today });
+      // so the rule's nights count from today: the night after them passes the month
+      for (let n = 2; n <= RETENTION.waitDays; n++) await night(T, n);
+      expect(await night(T, RETENTION.waitDays + 1)).toMatchObject({ nodeMonthsSkipped: expect.any(Number) });
+    } finally {
+      vi.restoreAllMocks();
+      ret.limits.deletes = false;
+    }
   }, 240_000);
 });
