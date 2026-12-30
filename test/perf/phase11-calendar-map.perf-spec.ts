@@ -168,16 +168,16 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
     await sql(
       `WITH w AS ${state('plan', "'IN_PROGRESS', 'DONE'")}
        INSERT INTO plans (id, tenant_id, period_id, kind, status, workflow_version, owner_user_id, origin)
-       SELECT gen_random_uuid(), '${t}'::uuid, '${period.id}'::uuid, 'WEEK', w.code, w.version, u.id, 'OWN'
+       SELECT md5(u.id::text || '${period.id}')::uuid, '${t}'::uuid, '${period.id}'::uuid, 'WEEK', w.code, w.version, u.id, 'OWN'
          FROM users u CROSS JOIN w WHERE u.tenant_id = '${t}'::uuid AND u.employee_code LIKE 'CM-%'`,
     );
     await sql(
-      `WITH c AS (${people}), pl AS (SELECT id, owner_user_id FROM plans WHERE tenant_id = '${t}'::uuid AND period_id = '${period.id}'::uuid)
+      // the plan's id follows from the person: no join that needs statistics (the raw tables get none before measuring)
+      `WITH c AS (${people})
        INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, date, sequence, state)
-       SELECT gen_random_uuid(), '${t}'::uuid, pl.id, 'VISIT', c.assigned_user_id, c.id, d::date, c.k,
+       SELECT gen_random_uuid(), '${t}'::uuid, md5(c.assigned_user_id::text || '${period.id}')::uuid, 'VISIT', c.assigned_user_id, c.id, d::date, c.k,
               CASE WHEN d::date >= current_date THEN 'PLANNED' WHEN c.k <= 8 THEN 'EXECUTED' WHEN c.k = 9 THEN 'MISSED' ELSE 'PENDING' END
-         FROM c JOIN pl ON pl.owner_user_id = c.assigned_user_id
-        CROSS JOIN generate_series(current_date - ${HISTORY}, current_date + 6, interval '1 day') d`,
+         FROM c CROSS JOIN generate_series(current_date - ${HISTORY}, current_date + 6, interval '1 day') d`,
     );
     // 5 tasks a day per person, done before today, open from today on
     await sql(
@@ -213,7 +213,7 @@ describeDb(`Phase 11 stress — calendar and map of ${N} people`, () => {
     await sql(
       `INSERT INTO beat_customers (id, tenant_id, beat_id, customer_id, sequence)
        SELECT gen_random_uuid(), '${t}'::uuid, ba.beat_id, c.id, row_number() OVER (PARTITION BY ba.beat_id ORDER BY c.code)
-         FROM beat_assignments ba JOIN customers c ON c.assigned_user_id = ba.user_id
+         FROM beat_assignments ba JOIN customers c ON c.tenant_id = '${t}'::uuid AND c.assigned_user_id = ba.user_id
         WHERE ba.tenant_id = '${t}'::uuid`,
     );
     await sql(
