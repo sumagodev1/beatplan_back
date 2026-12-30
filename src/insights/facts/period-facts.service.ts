@@ -307,18 +307,20 @@ export class PeriodFactsService {
            ELSE LEAST(${p.start}::date - 1, ${p.end}::date - cc.every) END`;
     return Prisma.sql`
       WITH e AS (SELECT ((${last}::date + 1)::timestamp AT TIME ZONE ${tz}) AS at, ((${p.end}::date + 1)::timestamp AT TIME ZONE ${tz}) AS end_at),
-      freq AS (
+      -- short lists, read once: put into the joins they were read again for every customer when the tables had no
+      -- statistics (5.5 of 7.3 s for 50 000 customers of a finished period)
+      freq AS MATERIALIZED (
         SELECT mv.code, (mv.metadata ->> 'everyNDays')::int AS days FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
          WHERE ml.key = 'visit_frequency' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
            AND (mv.metadata ->> 'everyNDays') ~ '^[0-9]+$'),
-      cls AS (
+      cls AS MATERIALIZED (
         SELECT mv.code, mv.metadata ->> 'visitFrequency' AS freq FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
          WHERE ml.key = 'customer_class' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL),
-      active AS (
+      active AS MATERIALIZED (
         SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
          WHERE ml.key = 'customer_status' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
            AND (mv.metadata ->> 'active')::boolean IS TRUE),
-      done AS (
+      done AS MATERIALIZED (
         SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
          WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'),
       a AS (${this.assignedSql(tenantId, Prisma.sql`(SELECT at FROM e)`, people === 'ALL' ? null : people, slice)}),

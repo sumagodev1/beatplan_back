@@ -138,6 +138,19 @@ describeDb('Phase 11 — coverage of many people without statistics', () => {
     expect(n).toBeLessThanOrEqual(2 * PEOPLE);
   });
 
+  it('the short lists of classes, frequencies and states are read once, not per customer', async () => {
+    const { plan } = await rows();
+    const lists = [
+      ['master_values', 3, await h.owner.masterValue.count()],
+      ['workflow_definitions', 1, await h.owner.workflowDefinition.count()],
+    ] as const;
+    for (const [table, times, all] of lists) {
+      expect(all, table).toBeGreaterThan(0);
+      expect(read(plan, table), table).toBeLessThanOrEqual(times * all);
+    }
+    expect(read(plan, 'master_values')).toBeGreaterThan(0);
+  });
+
   it('a block of people reads its customers by their ids, also without statistics', async () => {
     const block = [...place.keys()].slice(0, 100);
     const svc = h.app.get<unknown, { blockCte: (...a: unknown[]) => Promise<Prisma.Sql> }>(PeriodFactsService);
