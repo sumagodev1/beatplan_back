@@ -3,6 +3,8 @@ import { vi } from 'vitest';
 import { addDays } from '../../src/common/dates.js';
 import { MAX_CALCULATED } from '../../src/insights/kpi/figure-period.js';
 import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
+import { FiguresService } from '../../src/insights/kpi/figures.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { D, figureOrg, type FigureOrg, show } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX, FIX_MANAGER_KEYS } from '../fixtures/kpi-fix.js';
 import {
@@ -642,6 +644,73 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
         (await o.values(admin, { codes: ['x_restated'], subject: node('Closed'), period })).items[0]!;
       expect(await one(week)).toMatchObject({ value: '4.00', current: '5.00', definitionVersion: 1 });
       expect(await one({ from: MON, to: '2027-01-09' })).toMatchObject({ value: '500.00', definitionVersion: 2 });
+    });
+
+    it('for the closure itself: whole nodes from the closed facts, without a viewer', async () => {
+      await o.kpi('x_kept', 'COUNT', [
+        { formula: done(1), from: '2000-01-01' },
+        { formula: done(100), from: '2027-01-01', saved: '2027-01-12' },
+      ]);
+      await o.kpi('x_mix', 'PERCENT', [
+        { formula: { kind: 'COMPOSITE', components: { [ADHERENCE]: 1, x_done_pct: 1 }, scale: 1 }, from: '2000-01-01' },
+      ]);
+      const share: KpiFormula = {
+        kind: 'RATIO',
+        numerator: { completed_visits: 1 },
+        denominator: { completed_visits: 2 },
+        scale: 100,
+      };
+      await o.kpi('x_done_pct', 'PERCENT', [{ formula: share, from: '2000-01-01' }]);
+      const { id: periodId } = await h.owner.planningPeriod.findFirstOrThrow({
+        where: { tenantId: o.tenantId, kind: 'WEEK', startDate: D(MON) },
+      });
+      const closed = async (codes: string[], nodes: string[], modules = ['visits', 'beat_planning'], id = periodId) => {
+        const values = await h.app.get(PrismaService).withTenant(o.tenantId, (tx) =>
+          h.app.get(FiguresService).closedNodeValues(
+            tx,
+            o.tenantId,
+            id,
+            nodes.map((x) => n[x]!),
+            codes,
+            new Set(modules),
+          ),
+        );
+        return nodes.map((x) => codes.map((code) => values.get(`${n[x]}|${code}`)));
+      };
+      // the closed 4 of 6, not the present 5; the definition of the closure; the node above has the same people
+      const codes = [DONE, ADHERENCE, 'x_kept'];
+      expect(await closed(codes, ['Closed', 'Root', 'Q'])).toEqual([
+        ['4.00', '66.67', '4.00'],
+        ['4.00', '66.67', '4.00'],
+        ['0.00', null, '0.00'],
+      ]);
+      // the closure keeps no copy of these: the live value, of everybody; a day without a distance makes it unknown
+      const travelled = async (name: string, day: string, set: object) =>
+        h.owner.kpiDailyFact.updateMany({
+          where: { tenantId: o.tenantId, userId: o.p[name]!, date: D(day), edition: 'LIVE' },
+          data: set,
+        });
+      const live = () => closed(['new_customers', 'distance_travelled'], ['Closed'], ['customers', 'gps_tracking']);
+      await travelled('c2', TUE, { newCustomers: 2, distanceKm: 7.5 });
+      expect(await live()).toEqual([['2.00', null]]);
+      await travelled('c1', MON, { distanceKm: 1.25 });
+      expect(await live()).toEqual([['2.00', '8.75']]);
+      // no value: a key the copy lacks, a module that is off, a target, an unknown code, no stored coverage
+      const without = ['x_order', 'distance_travelled', 'target_achievement_pct', 'nothing', COVERAGE];
+      expect(await closed(without, ['Closed'])).toEqual([without.map(() => null)]);
+      // (4 ÷ 6 + 4 ÷ 8) ÷ 2; a component whose module is off is left out with its weight
+      expect(await closed(['x_mix'], ['Closed'])).toEqual([['58.33']]);
+      expect(await closed(['x_mix', ADHERENCE], ['Closed'], ['visits'])).toEqual([['50.00', null]]);
+      // coverage as the closure stored it
+      const key = { tenantId: o.tenantId, periodId };
+      const data = { ...key, edition: 'CLOSED', userId: o.p.c1!, orgNodeId: n.Closed! };
+      await h.owner.kpiPeriodFact.create({ data: { ...data, coverageDue: 8, coverageVisited: 2 } });
+      expect(await closed([COVERAGE], ['Closed', 'Root'], ['visits', 'customers'])).toEqual([['25.00'], ['25.00']]);
+      // only a week that is closed
+      const open = await h.owner.planningPeriod.findFirstOrThrow({
+        where: { tenantId: o.tenantId, kind: 'MONTH' },
+      });
+      await expect(closed(codes, ['Closed'], undefined, open.id)).rejects.toThrow('Not a closed week');
     });
 
     it('closed before Phase 11: a person from the summary of the week, everything else the present value', async () => {

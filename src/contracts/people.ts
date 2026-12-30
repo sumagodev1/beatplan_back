@@ -384,6 +384,39 @@ const Snapshot = z.object({
   calendarId: z.uuid().nullable(),
 });
 
+/** P11-C51: the person's phones and what may still be on them. Numbers only. Never a reason to refuse the move. */
+export const PhoneContact = z
+  .object({
+    /** the phone's last contact with the server; null = never */
+    lastContactAt: z.string().nullable(),
+    /** the last work that was accepted from the phone */
+    lastWorkReceivedAt: z.string().nullable(),
+    /** as named in the request, else the newest working day before today by the person's calendar */
+    lastWorkingDay: IsoDate.nullable(),
+    /** newest contact first; devices whose access has ended are listed, but do not count in the warning UNSENT_WORK */
+    devices: z.array(
+      z.object({
+        id: z.uuid(),
+        platform: z.string(),
+        model: z.string().nullable(),
+        status: z.string(),
+        lastSeenAt: z.string().nullable(),
+        /** as the phone reported it at `reportedAt`; null = not known (older app). Drafts that were never queued are not in it */
+        unsent: z
+          .object({
+            operations: z.number().int(),
+            files: z.number().int(),
+            oldestAt: z.string().nullable(),
+            reportedAt: z.string(),
+          })
+          .nullable(),
+      }),
+    ),
+    /** what happens to unsent work once this is saved: by whether the person can still use the app then */
+    unsentAfter: z.enum(['CANNOT_BE_SENT', 'STILL_ACCEPTED']),
+  })
+  .meta({ id: 'PhoneContact' });
+
 export const EmployeeMoveResult = z
   .object({
     userId: z.uuid(),
@@ -401,6 +434,8 @@ export const EmployeeMoveResult = z
     revokedSessions: z.number().int(),
     revokedDevices: z.number().int(),
     warnings: z.array(z.object({ code: z.string(), params: z.record(z.string(), z.unknown()) })),
+    /** P11-C51: as it was before the move; missing on older servers */
+    contact: PhoneContact.optional(),
     /** employee_transfer_history row (null in preview) */
     historyId: z.uuid().nullable(),
   })

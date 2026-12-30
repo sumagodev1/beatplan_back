@@ -4,6 +4,7 @@ import type { AuthContext } from '../common/decorators/auth-context.js';
 import { dateToDay } from '../common/dates.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import type {
+  PlanLoadWarning,
   PlanChangeCancelRequest,
   PlanChangeDecisionRequest,
   PlanChangeRequestCreate,
@@ -16,7 +17,7 @@ import { PERM } from '../rbac/permission-keys.js';
 import { type Authz, type PlanCtx, PlanStore, type PlanWithPeriod, versionConflict } from './plan-store.js';
 import { periodLabel, planDisplayTitle, type PeriodKind } from './period-math.js';
 import { PLAN_CHANGE_DISPLAY } from './planning-defaults.js';
-import { PlansService } from './plans.service.js';
+import { PlansService, workHandedOver } from './plans.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type Diff = {
@@ -320,6 +321,8 @@ export class PlanChangesService implements OnModuleInit {
       if (u.patch.date && u.patch.date < c.today) issues.push({ path: `update.${i}.patch.date`, code: 'PAST_DAY' });
     });
     if (issues.length) throw invalid('The change is invalid', issues);
+    const gone = rows.filter((r) => r.state === 'REASSIGNED');
+    if (gone.length) throw workHandedOver(gone.map((r) => r.id));
     await this.plans.checkItems(
       tx,
       c,
@@ -340,6 +343,7 @@ export class PlanChangesService implements OnModuleInit {
     await tx.$queryRaw`SELECT id FROM plans WHERE id = ${cr.planId}::uuid FOR UPDATE`;
     const plan = (await this.plans.withPeriods(tx, [cr.planId]))[0]!;
     const d = cr.diff as unknown as Diff;
+    let warnings: PlanLoadWarning[] = [];
     try {
       const before = await this.plans.loadOf(tx, plan);
       if (d.remove.length) await this.plans.removeItemsIn(tx, c, plan, d.remove);
@@ -351,12 +355,13 @@ export class PlanChangesService implements OnModuleInit {
           plan,
           (d.add as never[]).map((a: Record<string, unknown>) => ({ itemType: 'VISIT', ...a })) as never,
           'MANUAL',
-          { skipCheck: true },
+          // who asked for the visit placed it, not who approved it (P11-C50)
+          { skipCheck: true, createdBy: cr.requestedBy },
         );
       if (plan.kind !== 'MONTH') await this.plans.checkLoad(tx, c, plan, before);
-      // SEC8-M2: added work of a submitted / approved week still fits the approved monthly commitments
+      // SEC8-M2: added work of a submitted / approved week still fits the approved commitments of its month(s)
       if (plan.kind === 'WEEK' && (plan.submittedAt || plan.approvedAt))
-        await this.plans.checkWithinCommitments(tx, plan);
+        warnings = await this.plans.checkWithinCommitments(tx, plan, [cr.requestedBy], before);
     } catch (e) {
       if (e instanceof AppError && (e.code === 'VALIDATION_FAILED' || e.code === 'CONFLICT'))
         throw new AppError('CONFLICT', 'The plan changed since the request; it cannot be applied as is', {
@@ -368,7 +373,10 @@ export class PlanChangesService implements OnModuleInit {
     }
     const saved = await this.store.bump(tx, plan, plan.version, { updatedBy: decidedBy });
     const withPeriod = { ...saved, period: plan.period };
-    await this.store.trail(tx, decidedBy, saved, 'CHANGE_APPLIED', cr.reason, null, { changeRequestId: cr.id });
+    await this.store.trail(tx, decidedBy, saved, 'CHANGE_APPLIED', cr.reason, null, {
+      changeRequestId: cr.id,
+      ...(warnings.length ? { warnings } : {}),
+    });
     await this.plans.notify(tx, c, withPeriod, 'change_applied');
     return tx.planChangeRequest.update({
       where: { id: cr.id },

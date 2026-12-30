@@ -239,8 +239,8 @@ describeDb('Phase 11 — P11-C48: random hand-over chains', () => {
             if (i.userId !== v.userId || iso(i.date) !== iso(v.plannedDate))
               bad.push(`${name}: item ${nm(i.userId)} ${mmdd(i.date)} ≠ visit ${nm(v.userId)} ${mmdd(v.plannedDate)}`);
           for (const x of byRec)
-            // work that waits again after its week was cancelled keeps the day it was due; the visit, the day of that plan
-            if (x.newUserId !== v.userId || iso(x.newDate) > iso(v.plannedDate))
+            // also after its week was cancelled: it waits under the day it was planned for last (review K4)
+            if (x.newUserId !== v.userId || iso(x.newDate) !== iso(v.plannedDate))
               bad.push(
                 `${name}: record ${nm(x.newUserId)} ${mmdd(x.newDate)} ≠ visit ${nm(v.userId)} ${mmdd(v.plannedDate)}`,
               );

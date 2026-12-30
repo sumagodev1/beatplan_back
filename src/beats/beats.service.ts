@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { reasonOf } from '../contracts/system-reason.js';
 import { AppError, invalid, type FieldIssue } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import {
@@ -266,7 +267,8 @@ export class BeatsService implements OnModuleInit {
       name: (a.kind === 'TEAM' ? names.team.get(targetId) : names.user.get(targetId)) ?? null,
       effectiveFrom: day(a.effectiveFrom)!,
       effectiveTo: day(a.effectiveTo),
-      reason: a.reason,
+      reason: reasonOf(a.reason).text,
+      ...reasonOf(a.reason).system,
     };
   }
 
@@ -383,7 +385,8 @@ export class BeatsService implements OnModuleInit {
         version: h.version,
         action: h.action,
         changes: (h.changes ?? {}) as Record<string, unknown>,
-        reason: h.reason,
+        reason: reasonOf(h.reason).text,
+        ...reasonOf(h.reason).system,
         actorUserId: h.actorUserId,
         actorName: h.actorUserId ? (names.user.get(h.actorUserId) ?? null) : null,
       })),

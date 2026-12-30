@@ -492,7 +492,7 @@ describeDb('Consent and profile confirmation sent more than once', () => {
 
     it('bootstrap says what this server accepts', async () => {
       const r = await h.http().get(`${api}/mobile/bootstrap`).set(s.headers).expect(200);
-      expect(r.body.data.capabilities).toEqual(['CLIENT_IDS', 'DEVICE_CONSENT_TIME']);
+      expect(r.body.data.capabilities).toEqual(['CLIENT_IDS', 'DEVICE_CONSENT_TIME', 'UNSENT_COUNTS']);
     });
 
     it('only a comment with an id may be sent again without its key', () => {

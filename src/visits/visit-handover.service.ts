@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
+import { dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
@@ -23,9 +23,15 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import type { VisitRow } from '../sync/sync.types.js';
-import { HandedOverOutcome, type HandOverCause, type VisitHandOver, type VisitHookCtx } from '../sync/visit-hooks.js';
+import {
+  HandedOverOutcome,
+  type HandOverCause,
+  type StoredConflict,
+  type VisitHandOver,
+  type VisitHookCtx,
+} from '../sync/visit-hooks.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
-import { trackPolicyOf } from '../tracking/tracking-policy.js';
+import { retentionCuts, trackPolicyOf } from '../tracking/tracking-policy.js';
 import { fileIds, formVersionOf, type KeptField, type KeptPayload, keptPayload, storable } from './refused-work.js';
 import { VisitsAdminService } from './visits-admin.service.js';
 
@@ -175,9 +181,7 @@ export class VisitHandoverService implements OnModuleInit {
   ): Promise<void> {
     const { tx, op } = c;
     const visitId = op.entityId;
-    // visit, then its records: the order of a hand-over
-    await tx.$queryRaw`SELECT 1 FROM visits WHERE id = ${visitId}::uuid FOR UPDATE`;
-    await this.exceptions.lockHandOvers(tx, visitId);
+    await this.exceptions.lockWork(tx, visitId);
     // as it is under the lock: whoever checked in at the same moment has won
     const v = await tx.visit.findUniqueOrThrow({ where: { id: visitId } });
     const held = { ...h, holderId: v.userId };
@@ -190,12 +194,18 @@ export class VisitHandoverService implements OnModuleInit {
     if (now !== 'OPEN') stop('NOT_ACCEPTED', { code: 'INVALID_TRANSITION', reason: 'VISIT_CLOSED' });
     if (!workedAt) stop('TIME_REFUSED');
     if (workedAt! >= h.at) stop('AFTER_HANDOVER');
-    // whoever has sent work of after this hand-over knows of it: another time does not bring the visit back
-    const after = await tx.visitHandoverConflict.findFirst({
-      where: { visitId, submittedBy: c.actor.userId, handedOverAt: h.at, cause: 'AFTER_HANDOVER' },
-      select: { id: true },
+    // whoever got one of these answers knows of the hand-over: the same work with another time does not bring the visit back
+    const told = await tx.visitHandoverConflict.findFirst({
+      where: {
+        visitId,
+        submittedBy: c.actor.userId,
+        handedOverAt: h.at,
+        cause: { in: ['AFTER_HANDOVER', 'TIME_REFUSED'] },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { cause: true },
     });
-    if (after) stop('AFTER_HANDOVER');
+    if (told) stop(told.cause as HandOverCause);
     const since = await this.heldSince(tx, visitId, c.actor.userId, h);
     if (workedAt!.getTime() < since.getTime() - toleranceMs) stop('TIME_REFUSED');
     const t = op.op === 'ACTION' ? wf.transitions.find((x) => x.from === v.status && x.action === op.action) : null;
@@ -300,6 +310,8 @@ export class VisitHandoverService implements OnModuleInit {
         workedAt: o.workedAt && instant(o.workedAt),
         payload: payload as Prisma.InputJsonObject,
         otherFiles: elsewhere,
+        notStored,
+        contentHash: c.contentHash ?? null,
         createdAt: c.now,
       },
     });
@@ -341,9 +353,11 @@ export class VisitHandoverService implements OnModuleInit {
     return this.answer(tx, row);
   }
 
-  async stored(tx: Tx, operationId: string): Promise<{ submittedBy: string; result: SyncPushResult } | null> {
+  async stored(tx: Tx, operationId: string): Promise<StoredConflict | null> {
     const row = await tx.visitHandoverConflict.findFirst({ where: { operationId } });
-    return row ? { submittedBy: row.submittedBy, result: await this.answer(tx, row) } : null;
+    return row
+      ? { submittedBy: row.submittedBy, contentHash: row.contentHash, result: await this.answer(tx, row) }
+      : null;
   }
 
   private async answer(tx: Tx, k: VisitHandoverConflict): Promise<SyncPushResult> {
@@ -508,11 +522,15 @@ export class VisitHandoverService implements OnModuleInit {
       PARENT,
       open.map((k) => k.id),
     );
+    // in what was sent, or in the data of a photo
+    const shows = (k: VisitHandoverConflict) =>
+      hasPosition(k.payload) ||
+      (!k.positionsRemovedAt && (files.get(k.id) ?? []).some((f) => f.exif?.lat != null || f.exif?.lng != null));
     // positions of an employee are shown here as in the visit detail, and noted the same way
     if (auditReads)
-      for (const userId of new Set(open.filter((k) => hasPosition(k.payload)).map((k) => k.submittedBy))) {
+      for (const userId of new Set(open.filter(shows).map((k) => k.submittedBy))) {
         const days = open
-          .filter((k) => k.submittedBy === userId && hasPosition(k.payload))
+          .filter((k) => k.submittedBy === userId && shows(k))
           .map((k) => dateToDay(k.plannedDate))
           .sort();
         await this.tracking.access(tx, auth, 'VISIT_DETAIL', userId, { from: days[0], to: days[days.length - 1] });
@@ -544,6 +562,7 @@ export class VisitHandoverService implements OnModuleInit {
           k.positionsRemovedAt && f.exif ? { ...f, exif: { ...f.exif, lat: null, lng: null } } : f,
         ),
         otherFiles: hidden(k) ? [] : (k.otherFiles as OtherFile[]),
+        notStored: hidden(k) ? [] : (k.notStored as string[]),
       };
     });
     return paged(rows, q.page, q.pageSize, n?.n ?? 0);
@@ -560,7 +579,8 @@ export class VisitHandoverService implements OnModuleInit {
       where: { id: tenantId },
       select: { policyDefaults: true, timezone: true },
     });
-    const cut = startOfDayIn(addDays(day, -trackPolicyOf(obj(t.policyDefaults)).rawRetentionDays), t.timezone);
+    // the same raw cut as the positions and the KPI facts (tracking-policy retentionCuts)
+    const cut = startOfDayIn(retentionCuts(day, trackPolicyOf(obj(t.policyDefaults))).rawFrom, t.timezone);
     const old = await tx.$queryRaw<{ id: string; payload: unknown }[]>`
       SELECT k.id::text, k.payload FROM visit_handover_conflicts k
        WHERE LEAST(k.worked_at, k.created_at) < ${cut}

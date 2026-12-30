@@ -264,9 +264,14 @@ export async function webOtpLogin(h: Harness, orgCode: string, mobile: string): 
   return { accessToken, refreshToken, headers: { ...WEB, Authorization: `Bearer ${accessToken}` } };
 }
 
+/** The test's own timeout is shorter for most tests; this one only ends a wait that will never end. */
+const JOB_WAIT_MS = 120_000;
+
 /**
  * Manual job runs are asynchronous (D4): POST /platform/jobs/:key/run returns the claimed run (RUNNING); this helper
  * polls GET /platform/jobs/runs/:id until the run has finished and returns it in the same `{status, body}` shape.
+ * Give `tenantId` where the job knows it: the organizations of every earlier spec are in the database as well (measured:
+ * usage.metering 0.1 s for one, 20 s for 600).
  */
 export async function runJobAndWait(
   h: Harness,
@@ -284,11 +289,12 @@ export async function runJobAndWait(
   const r = await h.http().post(`/api/v1/platform/jobs/${key}/run`).set(headers).send(body);
   if (r.status !== 200) return r;
   const id = (r.body as { data: { id: string } }).data.id;
-  for (let i = 0; i < 600; i++) {
+  const started = performance.now();
+  while (performance.now() - started < JOB_WAIT_MS) {
     const g = await h.http().get(`/api/v1/platform/jobs/runs/${id}`).set(headers);
     if (g.status !== 200) return g;
     if ((g.body as { data: { status: string } }).data.status !== 'RUNNING') return g;
     await new Promise((res) => setTimeout(res, 25));
   }
-  throw new Error(`job run ${id} did not finish`);
+  throw new Error(`job run ${id} (${key}) did not finish within ${JOB_WAIT_MS / 1000} s`);
 }
