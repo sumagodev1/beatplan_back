@@ -15,6 +15,8 @@ const good: ExportSource<{ a: 1 }, { scope: string }, number> = {
     mayDownload: () => Promise.resolve(true),
   },
   prepare: () => Promise.resolve({ definition: { a: 1 }, title: 'T', columns: [] }),
+  // its keys are those of its screen
+  narrower: () => false,
   countQuery: () => Prisma.sql`SELECT 1`,
   batch: () => Promise.resolve({ rows: [], next: null, subjects: { userIds: [], customerIds: [], nodeIds: [] } }),
 };

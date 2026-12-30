@@ -26,6 +26,7 @@ import {
   RUNNING_PER_PERSON,
   storedOf,
 } from './export-job.js';
+import { narrowerLine } from './narrower.js';
 import { type ExportBatch, ExportSources, type ExportViewer, SubjectSet } from './source.js';
 import { SinkFull, SpoolFile } from './spool.js';
 import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
@@ -400,18 +401,6 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     const format = writerOf(j.format as ExportFormat);
     const maxRows = maxRowsOf(format, this.config);
     const deadline = run.startedAt.getTime() + this.config.EXPORT_JOB_MAX_MINUTES * 60_000;
-    const writer = format.create(spool, {
-      title: stored.title,
-      columns: stored.columns,
-      timeZone: stored.timeZone,
-      dateFormat: stored.dateFormat,
-      timeFormat: stored.timeFormat ?? ORG_SETTINGS_DEFAULTS.timeFormat,
-      organization: stored.organization ?? '',
-      person: stored.person ?? '',
-      locale: job.locale,
-      info: stored.info,
-      startedAt: run.startedAt,
-    });
     /**
      * One step for the person as they are now: a lost key, module or account ends the job before anything is read. Steps
      * that read the rows are read-only transactions: they get no transaction id, so however long they take, they do not
@@ -436,6 +425,26 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         ),
       );
 
+    // P11-C84: whether the file can hold fewer records than the screen is said as it is when the file is made, not as it
+    // was when it was asked for (the scopes may have changed in between)
+    const narrow = await step('READ', (tx, _grant, read, viewer) =>
+      read(() => Promise.resolve(source.narrower(viewer, job.definition))),
+    );
+    const line = narrowerLine(job.locale);
+    const said = (x: { label: string; value: string }) => x.label === line.label && x.value === line.value;
+    const info = [...stored.info.filter((x) => !said(x)), ...(narrow ? [line] : [])];
+    const writer = format.create(spool, {
+      title: stored.title,
+      columns: stored.columns,
+      timeZone: stored.timeZone,
+      dateFormat: stored.dateFormat,
+      timeFormat: stored.timeFormat ?? ORG_SETTINGS_DEFAULTS.timeFormat,
+      organization: stored.organization ?? '',
+      person: stored.person ?? '',
+      locale: job.locale,
+      info,
+      startedAt: run.startedAt,
+    });
     await writer.begin();
     // the scope the file begins with: a file about too many people for a list is held against its hash
     const scopeOf = async (tx: Tx, viewer: Viewer, grant: unknown) => ({
@@ -531,6 +540,10 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
         busyUntil: null,
         finishedAt: new Date(),
         expiresAt: retainUntil,
+        // the job's list says what the file says
+        ...(info.some(said) !== stored.info.some(said)
+          ? { definition: { ...stored, info } as unknown as Prisma.InputJsonObject }
+          : {}),
       });
       const scopeHash = hashed ? scope.hash : null;
       await tx.exportJobSubject.create({

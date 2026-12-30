@@ -241,6 +241,25 @@ describeDb('Phase 11 B7b — customer files of the export center need the scope 
       }
     });
 
+  it('the sentence is said as the scopes are when the file is made, not when it was asked for', async () => {
+    const info = async (id: string) =>
+      ((await get(`/reports/exports/${id}`).expect(200)).body.data as { info: { label: string; value: string }[] })
+        .info;
+    // asked with equal scopes, made after report.export.run became the team's
+    await set(['ORG', 'ORG', 'ORG']);
+    const later = await ask();
+    expect(later.info).not.toContainEqual(narrowerLine('en'));
+    await set(['ORG', 'ORG', 'REPORTING_SUBTREE']);
+    expect(await file(later.id)).toEqual(alone.get('REPORTING_SUBTREE')!);
+    expect(await info(later.id)).toContainEqual(narrowerLine('en'));
+    // and the other way round: asked narrower, made with equal scopes
+    const wider = await ask();
+    expect(wider.info).toContainEqual(narrowerLine('en'));
+    await set(['ORG', 'ORG', 'ORG']);
+    expect(await file(wider.id)).toEqual(alone.get('ORG')!);
+    expect(await info(wider.id)).not.toContainEqual(narrowerLine('en'));
+  });
+
   it('the sentence in the language of the job', async () => {
     await set(['ORG', 'ORG', 'REPORTING_SUBTREE']);
     for (const locale of ['hi', 'mr'] as const) {

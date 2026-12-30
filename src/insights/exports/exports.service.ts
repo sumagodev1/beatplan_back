@@ -86,7 +86,7 @@ export class ExportsService {
         const c = s && (await this.access.check(tx, auth.userId, auth.tenantId, s, definition));
         if (!s || !c?.allowed) continue;
         lists.push(list);
-        if (await this.access.as(c.viewer, () => Promise.resolve(s.narrower?.(c.viewer, definition) === true)))
+        if (await this.access.as(c.viewer, () => Promise.resolve(s.narrower(c.viewer, definition))))
           narrower.push(list);
       }
       return {

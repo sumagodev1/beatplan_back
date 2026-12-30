@@ -27,6 +27,7 @@ import {
   WAITING_PER_PERSON,
 } from './export-job.js';
 import { ExportRunner } from './export-runner.js';
+import { narrowerLine } from './narrower.js';
 import { type ExportSource, ExportSources } from './source.js';
 import { exportFileName } from './table.js';
 import { type ExportFormat, maxRowsOf, writerOf } from './writers.js';
@@ -84,7 +85,12 @@ export class ExportQueue {
       const prepared = await this.access.as(viewer, () => source.prepare(tx, viewer, input.source, input.locale));
       const c = await this.access.check(tx, auth.userId, auth.tenantId, source, prepared.definition);
       if (!c.allowed) return no(c);
-      return { prepared, grant: c.grant, formats: await this.formats(tx, auth) };
+      // P11-C84: said in the job when the file can hold fewer records than the screen (again when it is made)
+      const narrow = await this.access.as(c.viewer, () =>
+        Promise.resolve(source.narrower(c.viewer, prepared.definition)),
+      );
+      const info = [...(prepared.info ?? []), ...(narrow ? [narrowerLine(input.locale)] : [])];
+      return { prepared: { ...prepared, info }, grant: c.grant, formats: await this.formats(tx, auth) };
     });
     if (p instanceof AppError) throw p;
     const { rows, estimated } = await this.count(auth.tenantId, source.countQuery(p.grant, p.prepared.definition));

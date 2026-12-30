@@ -89373,6 +89373,15 @@
               ]
             }
           },
+          "narrower": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "CUSTOMERS"
+              ]
+            }
+          },
           "formats": {
             "type": "array",
             "items": {
