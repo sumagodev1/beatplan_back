@@ -247,7 +247,10 @@ export class FigureReader {
         const kept = Prisma.sql`EXISTS (SELECT 1 FROM node_user_assignments la
            WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', today)}
              AND la.node_id = ANY(${p}) AND cardinality(${p}) - array_position(${p}, la.node_id) <= ${l.maxDepth})`;
-        parts.push(byPath(p, kept, history));
+        // P11-C91: within the depth along the stored path OR by the structure history of the row's day, so a back-dated
+        // correction counts as for a live row and a move of today changes nothing; which rows belong to the asked node
+        // stays the stored path alone (above), and what may be opened stays today's rule
+        parts.push(byPath(p, Prisma.sql`(${kept} OR ${history})`, history));
       } else parts.push(history);
     }
     return andAll(parts);
