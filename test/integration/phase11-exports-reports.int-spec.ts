@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 import { parseCsv } from '../../src/common/export/csv-parse.js';
 import { ExportJob } from '../../src/contracts/insights.js';
 import { ExportRunner } from '../../src/insights/exports/export-runner.js';
 import { narrowerLine } from '../../src/insights/exports/narrower.js';
+import { ReportsService } from '../../src/insights/reports/reports.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -247,5 +249,36 @@ describeDb('Phase 11 B7b — a standard report as a file', () => {
       format: 'CSV',
     });
     expect(both.status).toBe(400);
+  });
+
+  it('a report with a figure column has no file while its figures do not follow the export keys (P11-C84)', async () => {
+    const svc = h.app.get(ReportsService);
+    const real = svc.prepare.bind(svc);
+    let also: string[] | undefined;
+    // the run of RPT-01 as one of RPT-14, 16, 17 or 23 would be: one column is a figure of FiguresService
+    const spy = vi.spyOn(svc, 'prepare').mockImplementation(async (...a: Parameters<typeof real>) => {
+      const r = await real(...a);
+      const [first, ...rest] = r.run.columns;
+      return {
+        ...r,
+        run: {
+          ...r.run,
+          columns: [{ ...first!, kpi: 'completed_visits' }, ...rest],
+          c: { ...r.run.c, alsoKeys: also },
+        },
+      } as typeof r;
+    });
+    try {
+      const body = { source: { report: 'RPT-01' }, filters: { period: WEEK }, format: 'CSV', locale: 'en' };
+      const refused = await post('admin', '/reports/exports', body);
+      expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+      expect(refused.body.error).toMatchObject({ code: 'VALIDATION_FAILED' });
+      expect(JSON.stringify(refused.body.error)).toContain('NOT_EXPORTABLE');
+      // with the export keys in the figure context it is a file like any other
+      also = ['report.export.run'];
+      expect((await post('admin', '/reports/exports', body)).status).toBe(202);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

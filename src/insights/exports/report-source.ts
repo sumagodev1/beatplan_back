@@ -59,6 +59,21 @@ type Row = { key: string; cells: Record<string, unknown>; reasons?: Record<strin
 /** Errors of a run that mean "not for this person any more": the job ends, nothing more is read. */
 const REFUSED = new Set(['FORBIDDEN', 'NOT_FOUND', 'MODULE_NOT_ENABLED', 'VALIDATION_FAILED']);
 
+/**
+ * P11-C84: a column that is a figure (`kpi`, calculated by FiguresService) is only as wide as the export keys when the
+ * figures are asked for with them (`alsoKeys` in the figure context of the run). Until the report service passes them, a
+ * report with such a column has no file: otherwise it would hold the figures of the screen's wider scope.
+ */
+export function figuresFollowExportKeys(report: PreparedRun): boolean {
+  if (!report.run.columns.some((col) => col.kpi)) return true;
+  const also = (report.run.c as { alsoKeys?: unknown }).alsoKeys;
+  return Array.isArray(also) && also.length > 0;
+}
+const notExportable = () =>
+  new AppError('VALIDATION_FAILED', 'This report has no file yet: its figures do not follow the export keys', [
+    { path: 'source.report', code: 'NOT_EXPORTABLE' },
+  ]);
+
 /** Report columns → the types of a file (§6.3). */
 const FILE_TYPE: Record<string, Pick<ExportColumn, 'type' | 'decimals'>> = {
   COUNT: { type: 'NUMBER', decimals: 0 },
@@ -250,7 +265,9 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   ): Promise<PreparedRun> {
     const c = await this.figures.context(tx, viewer.auth, viewer.authz, viewer.modules, new Date());
     // the texts of the file in the language of the job, not in the person's
-    return this.reports.prepare(tx, { ...c, language: locale }, code, run, 'EXPORT');
+    const report = await this.reports.prepare(tx, { ...c, language: locale }, code, run, 'EXPORT');
+    if (!figuresFollowExportKeys(report)) throw notExportable();
+    return report;
   }
 
   private async grantOf(tx: Tx, viewer: ExportViewer, d: Definition): Promise<Grant | null> {
