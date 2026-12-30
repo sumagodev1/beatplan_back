@@ -9,7 +9,7 @@ import { LOCATION } from './fields.js';
  * entity's records (PHASE11_CONTRACT §5.2). The key of the field is a parameter of the SQL, never a name in it; a value
  * that does not have the form of its type reads as empty instead of failing the whole answer.
  *
- * Sensitivity (P11-B113, the stricter reading): the form engine has no marker yet. A field with `sensitive: true` is
+ * Sensitivity (P11-B130, the stricter reading): the form engine has no marker yet. A field with `sensitive: true` is
  * RESTRICTED and needs its `permission`; without one it is not offered at all. Geo fields are LOCATION. Files, photos,
  * signatures, lists and repeats are not offered. Free text of the organization counts as personal: in the filters of a
  * shared view only its owner reads it.
