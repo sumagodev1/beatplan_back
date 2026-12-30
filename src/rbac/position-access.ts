@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { Prisma } from '../generated/prisma/client.js';
@@ -100,6 +101,18 @@ export class PositionAccess {
     return { on: true, limitM, exact: (u) => !!u && seen.has(u) };
   }
 
+  /** The view of a request that has no AuthContext of its own (the phone's sync: tenant and person) */
+  viewFor(tx: Tx, tenantId: string, userId: string, people: Iterable<string | null | undefined>) {
+    return this.view(tx, { tenantId, userId } as AuthContext, people);
+  }
+
+  /** Since when the phones reload once (`RELOAD_SETTING`); null = not yet */
+  async reloadSince(tx: Tx): Promise<Date | null> {
+    const row = await tx.platformSetting.findUnique({ where: { key: RELOAD_SETTING } });
+    const v = typeof row?.value === 'string' ? new Date(row.value) : null;
+    return v && !Number.isNaN(v.getTime()) ? v : null;
+  }
+
   /**
    * The same rule in SQL, for answers that filter and order by the distance (RPT-12, the report builder): the value as it
    * is sent, so a filter or the order never tells the real one. `exact` is null while the module is off.
@@ -163,4 +176,61 @@ export function fileMetaFor<
   if (!m.exif || pos.exact(m.ownerUserId) || (m.exif.lat === null && m.exif.lng === null))
     return { meta: m, hidden: false };
   return { meta: { ...m, exif: { ...m.exif, lat: null, lng: null } }, hidden: true };
+}
+
+/**
+ * §4.2d, attendance: the distance of a geofence result (`checkInGeofence`, `checkOutGeofence`, `geofence` of an event)
+ * as for a visit when the result is OUTSIDE, with `distanceRounded` / `distanceOver`; the result, `radiusM` and the
+ * anchor stay.
+ */
+export function limitGeofence(g: unknown, limitM: number): unknown {
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return g;
+  const r = g as Record<string, unknown>;
+  if (r.result !== 'OUTSIDE' || typeof r.distanceM !== 'number') return g;
+  const d = limitDistance(r.distanceM, 'OUTSIDE', limitM);
+  return {
+    ...r,
+    distanceM: d.value,
+    ...(d.rounded ? { distanceRounded: true } : {}),
+    ...(d.over ? { distanceOver: true } : {}),
+  };
+}
+
+/**
+ * A visit or attendance record as the phone gets it (pull, push answers) for this caller: positions anywhere in it null,
+ * the distance limited with its markers, `positionsHidden` when a stored position was left out. The person's own and
+ * those of people the caller sees with `gps.timeline.view` stay as stored.
+ */
+export function limitRecord<R extends Record<string, unknown>>(
+  rec: R,
+  ownerId: string | null | undefined,
+  pos: PositionView,
+  kind: 'visit' | 'attendance',
+): R {
+  if (pos.exact(ownerId)) return rec;
+  const { value, hidden } = hidePositions(rec);
+  const out: Record<string, unknown> = { ...value };
+  if (kind === 'visit' && 'checkInDistanceM' in rec) {
+    const d = limitDistance(rec.checkInDistanceM as number | null, rec.radiusResult as string | null, pos.limitM);
+    out.checkInDistanceM = d.value;
+    if (d.rounded) out.checkInDistanceRounded = true;
+    if (d.over) out.checkInDistanceOver = true;
+  }
+  if (kind === 'attendance')
+    for (const k of ['checkInGeofence', 'checkOutGeofence'])
+      if (k in out) out[k] = limitGeofence(out[k], pos.limitM);
+  if (hidden) out.positionsHidden = true;
+  return out as R;
+}
+
+/** Platform setting: since when the phones reload visits and attendance once, for the rule of §4.2d (the migration) */
+export const RELOAD_SETTING = 'sync.positionsReloadFrom';
+const DAY_MS = 86_400_000;
+/** Where in the day after `since` the reload of this person falls: the same place for the same person, spread evenly */
+export function reloadSlotMs(userId: string): number {
+  return createHash('sha256').update(userId).digest().readUInt32BE(0) % DAY_MS;
+}
+/** Has this person's phone to reload visits and attendance (§4.2d, spread over a day)? */
+export function reloadDue(userId: string, since: Date | null, now: number): boolean {
+  return !!since && now >= since.getTime() + reloadSlotMs(userId);
 }
