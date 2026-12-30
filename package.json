@@ -31,7 +31,7 @@
     "db:embedded": "node scripts/dev-db.mjs",
     "openapi:breaking": "node scripts/openapi-breaking.mjs phase-10",
     "openapi": "node scripts/sync-form-engine.mjs && nest build && node dist/openapi/generate.js && tsx scripts/gen-authz-seed.ts",
-    "kpi-fixture": "UPDATE_KPI_FIX=1 vitest run --config ./vitest.config.int.ts test/integration/phase11-kpi-fix-file.int-spec.ts",
+    "kpi-fixture": "UPDATE_KPI_FIX=1 vitest run --config ./vitest.config.int.ts test/integration/phase11-kpi-fix-file.int-spec.ts test/integration/phase11-kpi-fix-2b.int-spec.ts --maxWorkers=1",
     "gen:engine": "node scripts/sync-form-engine.mjs"
   },
   "dependencies": {

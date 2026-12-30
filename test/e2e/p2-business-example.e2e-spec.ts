@@ -88,7 +88,14 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
         policyDefaults: {
           planning: { maxVisitsPerDay: 40 },
           // harness defaults of the Phase 9 visit rules (kept when the policy document is replaced)
-          visit: { requireAttendance: false, photoRequired: false, minDurationMin: 0 },
+          visit: {
+            requireAttendance: false,
+            photoRequired: false,
+            minDurationMin: 0,
+            // Phase 11 B4b (§2.9): productive by the outcome only, as this example was written (a new organization
+            // starts with OUTCOME_OR_FORM_OR_TASK, under which a visit with a completed form is productive too)
+            productiveRule: 'OUTCOME',
+          },
         },
       },
     });
@@ -159,12 +166,17 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
     sm1 = await webOtpLogin(h, T.code, '9822400003');
     tl1 = await webOtpLogin(h, T.code, '9822400005');
     execA = await login(h, T.code);
-    // fixture: 20 customers per executive (customer ownership)
-    for (const [i, x] of ['A', 'B', 'C', 'D'].entries())
+    // fixture: 20 customers per executive (customer ownership); Phase 11 B4b (§2.9, coverage rule): every one to be
+    // visited weekly, so every one of them is due in the week (none was visited before: the visits below are cancelled)
+    for (const [i, x] of ['A', 'B', 'C', 'D'].entries()) {
+      const own = T.customerIds.slice(i * 20, i * 20 + 20);
       await h.owner.customer.updateMany({
-        where: { id: { in: T.customerIds.slice(i * 20, i * 20 + 20) } },
-        data: { assignedUserId: ids[x] },
+        where: { id: { in: own } },
+        data: { assignedUserId: ids[x], visitFrequency: 'WEEKLY' },
       });
+      // the history says the same: the coverage rule reads who was responsible at the end of the week from it
+      await h.owner.customerAssignment.updateMany({ where: { customerId: { in: own } }, data: { userId: ids[x] } });
+    }
     await h.owner.visit.updateMany({ where: { tenantId: T.tenantId }, data: { status: 'CANCELLED' } });
 
     const weekStart = shift(today, -1);
@@ -665,12 +677,15 @@ describeDb('E2E: P.2 business example — targets → weekly plans → execution
       carriedForward: 5,
       sales: 50_000,
       collection: 10_000,
+      // Phase 11 B4b (§2.4 coverage rule, by hand): A's 20 customers are visited weekly and were never visited
+      // before, so all 20 are due by the end of the week; 15 of them were visited → 15 ÷ 20 = 75.00
       coveragePct: 75,
       adherencePct: 75,
       target: 20,
       achievementPct: 75,
       gap: 5,
     });
+    // by hand: 10 of the 15 completed visits have the outcome ORDER (productive by the policy OUTCOME) → 66.67
     expect(a.productivePct).toBeCloseTo(66.67, 1);
 
     // A's next week: the 3 missed + 2 pending visits, original history visible

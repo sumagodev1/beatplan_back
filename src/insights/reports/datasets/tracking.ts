@@ -331,7 +331,8 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                  CROSS JOIN LATERAL (SELECT LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
                          ((p.day + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS e) w
                   JOIN tracking_alerts al ON al.user_id = p.user_id AND al.kind = 'GPS_OFF' AND al.started_at < w.e
-                   AND (al.ended_at IS NULL OR al.ended_at > a.check_in_at)
+                   -- an old upload could end an alert before it began: such a range does not exist
+                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, a.check_in_at)
                  WHERE w.e > a.check_in_at
                  GROUP BY p.user_id, p.day) x GROUP BY 1, 2`;
       const gapOf = new Map(gaps.map((g) => [keyOf(g.user_id, g.day), g]));

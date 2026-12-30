@@ -3,6 +3,7 @@ import { vi } from 'vitest';
 import { FIX } from '../fixtures/kpi-fix.js';
 import { D } from '../fixtures/figure-org.js';
 import { ist, RPT, rptFix } from '../fixtures/rpt-fix.js';
+import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
@@ -171,6 +172,33 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await stored('P2', day)).toEqual(kept);
   });
 
+  it('days written in slices have their gaps too, in every slice', async () => {
+    const service = h.app.get(FactsService);
+    const was = service.sliceSize;
+    const past = { expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } };
+    const gaps = async () =>
+      (await facts(past)).map((f) => [f.userId, f.date.toISOString(), JSON.stringify(f.trackingGaps)].join(' ')).sort();
+    const before = await gaps();
+    expect(before.length).toBeGreaterThan(5);
+    await forget();
+    await h.owner.kpiDirtyMark.createMany({
+      data: (await facts(past)).map((f) => ({
+        tenantId: org.tenantId,
+        userId: f.userId,
+        date: f.date,
+        reason: 'test',
+      })),
+      skipDuplicates: true,
+    });
+    try {
+      service.sliceSize = 1;
+      await night(['marks']);
+    } finally {
+      service.sliceSize = was;
+    }
+    expect(await gaps()).toEqual(before);
+  });
+
   it('today is calculated when it is asked for, up to now', async () => {
     await attend('P3', FIX.today, ist(FIX.today, '08:00'), null);
     await same('an open day');
@@ -178,6 +206,37 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(FIX.today)).toEqual([`${FIX.today.slice(5)} P3 1 120 NO_DATA`]);
     expect(await lines(FIX.today, ['NO_DATA'])).toHaveLength(1);
     expect(await lines(FIX.today, ['OFFLINE'])).toEqual([]);
+  });
+
+  it('an alert that ends before it begins, or begins after now, is no time without location and breaks nothing', async () => {
+    const day = '2026-12-10';
+    await attend('P3', day, ist(day, '09:00'), ist(day, '12:00'));
+    const alert = (startedAt: Date, endedAt: Date | null) =>
+      h.owner.trackingAlert.create({
+        data: { tenantId: org.tenantId, userId: org.p.P3!, kind: 'GPS_OFF', startedAt, endedAt },
+      });
+    const made = [await alert(ist(day, '10:40'), ist(day, '10:20')), await alert(ist(day, '10:50'), ist(day, '10:50'))];
+    const period = { from: day, to: day };
+    const columns = ['day', 'person', 'gaps', 'gps_off'];
+    const off = async (d = period) => {
+      const r = await run({ period: d, userId: org.p.P3 }, columns);
+      return r.rows.map((x) => x.cells.gps_off);
+    };
+    await night(['marks']);
+    expect(await off()).toEqual(['0']);
+    // a proper one beside them still counts
+    made.push(await alert(ist(day, '11:00'), ist(day, '11:30')));
+    expect(await off()).toEqual(['30']);
+    // the clock of a phone runs ahead: checked out and without location later than now
+    const { id } = await h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: org.tenantId, userId: org.p.P3!, date: D(FIX.today) },
+    });
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: ist(FIX.today, '20:00') } });
+    made.push(await alert(ist(FIX.today, '19:00'), null));
+    expect(await off({ from: FIX.today, to: FIX.today })).toEqual(['0']);
+    await h.owner.attendanceDay.update({ where: { id }, data: { checkOutAt: null } });
+    await h.owner.trackingAlert.deleteMany({ where: { id: { in: made.map((x) => x.id) } } });
+    await night(['marks']);
   });
 
   it('a closed week shows the gaps of the living row: the closed one has none', async () => {
@@ -256,8 +315,12 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       Object.assign(fill.limits, { budgetMs: 0, chunk: 2 });
       expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 2 });
       expect(await waiting()).toEqual(all.slice(0, -2));
+      // the people of a transaction are locked: after `holdMs` it begins no further statement and leaves the rest
+      Object.assign(fill.limits, { chunk: 100, slice: 1, holdMs: 0 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+      expect(await waiting()).toEqual(all.slice(0, -3));
       Object.assign(fill.limits, was, { chunk: 2 });
-      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 2 });
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: all.length - 3 });
       expect(await waiting()).toEqual([]);
       expect(await night(['gaps'])).not.toHaveProperty('gapDaysFilled');
     } finally {
@@ -299,6 +362,8 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       ...['carry_forward_count', 'rescheduled_visits', 'reassigned_visits', 'planned_activities', 'activities_done'],
       ...['new_customers', 'tasks_due', 'tasks_closed', 'tasks_on_time', 'approvals_decided', 'approval_minutes'],
       'expense_approved',
+      // the place in the structure that a closed week keeps, no position
+      ...['org_path', 'territory_path'],
     ];
     const cols = await h.owner.$queryRaw<{ c: string }[]>`
       SELECT attname AS c FROM pg_attribute WHERE attrelid = 'kpi_daily_facts'::regclass AND attnum > 0 AND NOT attisdropped`;

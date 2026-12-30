@@ -133,17 +133,36 @@ export class TrackingFacts {
   /**
    * P11-C89: the gaps of up to `size` past days that have none yet although their positions are kept, newest day first:
    * the days from before the column. A day that has lost positions gets JSON null, so it isn't asked for again. The index
-   * of these days is the progress: a stop goes on where it was. Returns how many days it filled, 0 = none is left.
+   * of these days is the progress: a stop goes on where it was. The people are locked until the transaction ends, and a
+   * check-in of theirs waits for it, so no further `slice` of days is begun after `holdMs`; the rest is of the next
+   * transaction. Returns how many days it filled, and whether any can be left.
    */
-  async fillGaps(tx: Tx, c: FactContext, size: number, lock: (users: string[]) => Promise<void>): Promise<number> {
+  async fillGaps(
+    tx: Tx,
+    c: FactContext,
+    o: { chunk: number; slice: number; holdMs: number },
+    lock: (users: string[]) => Promise<void>,
+  ): Promise<{ filled: number; more: boolean }> {
     const { rawFrom } = await this.cuts(tx, c);
     const due = await tx.$queryRaw<Pair[]>`
       SELECT f.user_id::text, f.date::text FROM kpi_daily_facts f
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE' AND f.tracking_gaps IS NULL
          AND f.expected_minutes > 0 AND f.date >= ${rawFrom}::date AND f.date < ${c.today}::date
-       ORDER BY f.date DESC, f.user_id LIMIT ${size}`;
-    if (!due.length) return 0;
+       ORDER BY f.date DESC, f.user_id LIMIT ${o.chunk}`;
+    if (!due.length) return { filled: 0, more: false };
+    const since = performance.now();
     await lock([...new Set(due.map((d) => d.user_id))]);
+    let filled = 0;
+    while (filled < due.length && (!filled || performance.now() - since < o.holdMs)) {
+      const part = due.slice(filled, filled + o.slice);
+      await this.fillDays(tx, c, part);
+      filled += part.length;
+    }
+    return { filled, more: filled < due.length || due.length === o.chunk };
+  }
+
+  /** The gaps of these person-days, whose people are locked. */
+  private async fillDays(tx: Tx, c: FactContext, due: Pair[]): Promise<void> {
     const lost = await tx.$queryRaw<(Pair & { lost: boolean })[]>`
       SELECT f.user_id::text, f.date::text, ${LOST} AS lost
         FROM kpi_daily_facts f
@@ -163,6 +182,5 @@ export class TrackingFacts {
         UPDATE kpi_daily_facts f SET tracking_gaps = 'null'::jsonb
           FROM unnest(${gone}::uuid[], ${on}::date[]) AS x(user_id, date)
          WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'`;
-    return due.length;
   }
 }
