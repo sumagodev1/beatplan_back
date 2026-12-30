@@ -1,7 +1,7 @@
 /**
- * Prints migration 20270220100000_phase11_dashboards (PHASE11_CONTRACT §3, module B5). The templates come from
+ * Prints migration 20270220200000_phase11_dashboards (PHASE11_CONTRACT §3, module B5). The templates come from
  * src/insights/dashboards/defaults.ts; every statement that writes rows is safe to run twice:
- *   npx tsx scripts/gen-phase11-dashboards-sql.ts > prisma/migrations/20270220100000_phase11_dashboards/migration.sql
+ *   npx tsx scripts/gen-phase11-dashboards-sql.ts > prisma/migrations/20270220200000_phase11_dashboards/migration.sql
  */
 import { DASHBOARD_TEMPLATES, widgetRows } from '../src/insights/dashboards/defaults.js';
 
