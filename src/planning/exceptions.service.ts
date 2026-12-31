@@ -1,6 +1,6 @@
 import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { type MoveWarning, TransferService, VISITS_GROUP } from '../people/transfer.service.js';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -188,6 +188,7 @@ export function crossesWeek(from: IsoDay, to: IsoDay, weekStart: number): boolea
 @Injectable()
 export class ExceptionsService implements OnModuleInit {
   private readonly escalations: EscalationListener[] = [];
+  private readonly log = new Logger(ExceptionsService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -1231,8 +1232,14 @@ export class ExceptionsService implements OnModuleInit {
     const record = await tx.carryForwardRecord.findUnique({ where: { id } });
     if (!visit) return { record, begun: false };
     const category = (await visitMeanings(tx, [visit.id])).get(visit.id)?.category;
+    if (!category) this.unreadable([visit.id]);
     // a state nobody knows counts as begun: the work ends with its visit instead of being done twice
     return { record, begun: category !== 'OPEN' && category !== 'CANCELLED' };
+  }
+
+  /** Waiting work of such a visit is neither planned nor given to somebody else: the log says which visits to repair. */
+  private unreadable(visitIds: string[]) {
+    this.log.warn(`waiting work is held back: no workflow version knows the state of visits ${visitIds.join(', ')}`);
   }
 
   /** `r` as locked by `lockWaiting`, still waiting and not begun. */
@@ -2726,6 +2733,8 @@ export class ExceptionsService implements OnModuleInit {
       tx,
       locked.map((v) => v.id),
     );
+    const unknown = locked.flatMap((v) => (means.get(v.id)?.category ? [] : [v.id]));
+    if (unknown.length) this.unreadable(unknown);
     // a record can have been closed or given to somebody else since it was read; one that is being changed right now
     // waits for the next round. Locked until the plan is saved, so nobody reassigns work that gets its item here
     const still = new Set(
