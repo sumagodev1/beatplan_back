@@ -95,7 +95,15 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
 
     farShop = (
       await o.customer.create({
-        data: { id: randomUUID(), tenantId, code: 'SF-FAR', name: 'Far shop', assignedUserId: A.p.P3!, lat: 10.1, lng: 70.5 },
+        data: {
+          id: randomUUID(),
+          tenantId,
+          code: 'SF-FAR',
+          name: 'Far shop',
+          assignedUserId: A.p.P3!,
+          lat: 10.1,
+          lng: 70.5,
+        },
       })
     ).id;
     farBeat = (await o.beat.create({ data: { tenantId, code: 'SF-BEAT', name: 'Far beat' } })).id;
@@ -124,7 +132,10 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
         data: { tenantId, target, version: (last?.version ?? 0) + 1, reason: 'sec-fix', schema: schema(target) },
       });
     }
-    await o.expenseClaim.updateMany({ where: { tenantId }, data: { customData: { lat: geo.lat, checkInLat: geo.lat } } });
+    await o.expenseClaim.updateMany({
+      where: { tenantId },
+      data: { customData: { lat: geo.lat, checkInLat: geo.lat } },
+    });
   }, 400_000);
   afterAll(async () => h?.close());
 
@@ -138,7 +149,14 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
   type Meta = { fields: { key: string; sensitivity: string }[] };
   const fieldsOf = async (who: string, ds: string) =>
     new Map(((await get(who, `/reports/datasets/${ds}`).expect(200)).body.data as Meta).fields.map((f) => [f.key, f]));
-  const PLACES = ['custom.lat', 'custom.latitude', 'custom.checkInLat', 'custom.long', 'custom.spot.lat', 'custom.spot.lng'];
+  const PLACES = [
+    'custom.lat',
+    'custom.latitude',
+    'custom.checkInLat',
+    'custom.long',
+    'custom.spot.lat',
+    'custom.spot.lng',
+  ];
 
   it('M1: places under names of their own in custom fields of visits and claims are LOCATION; tasks offer none', async () => {
     const period = { period: { from: '2026-01-01', to: '2026-12-31' } };
@@ -148,7 +166,9 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
       for (const k of PLACES) expect(closed.has(k), `${ds} ${k}`).toBe(false);
       expect(closed.get('custom.note')?.sensitivity).toBe('NONE');
       for (const k of ['custom.lat', 'custom.latitude', 'custom.checkInLat', 'custom.long']) {
-        const col = await post('nogps', '/reports/query', { query: { dataset: ds, ...period, columns: [{ field: k }] } });
+        const col = await post('nogps', '/reports/query', {
+          query: { dataset: ds, ...period, columns: [{ field: k }] },
+        });
         expect(col.status, `${ds} column ${k}`).toBe(403);
         expect(col.body.error.details.reason).toBe('FIELD_NOT_ALLOWED');
         const max = await post('nogps', '/reports/query', {
@@ -156,7 +176,12 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
         });
         expect(max.status, `${ds} MAX ${k}`).toBe(403);
         const filter = await post('nogps', '/reports/query', {
-          query: { dataset: ds, ...period, columns: [{ field: 'custom.note' }], filters: [{ field: k, op: 'gt', value: 19 }] },
+          query: {
+            dataset: ds,
+            ...period,
+            columns: [{ field: 'custom.note' }],
+            filters: [{ field: k, op: 'gt', value: 19 }],
+          },
         });
         expect(filter.status, `${ds} filter ${k}`).toBe(403);
         const values = await get('nogps', `/reports/datasets/${ds}/values?field=${k}`);
@@ -222,8 +247,9 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
   it('S1: a NUL character answers 400, never 500', async () => {
     const N = 'a\u0000b';
     const q = { dataset: 'visit', columns: [{ field: 'employee' }] };
-    const ok = (await post('nogps', '/reports/views', { view: { source: 'BUILDER', name: `ok ${randomUUID()}`, query: q } }))
-      .body.data.id as string;
+    const ok = (
+      await post('nogps', '/reports/views', { view: { source: 'BUILDER', name: `ok ${randomUUID()}`, query: q } })
+    ).body.data.id as string;
     const calls: [string, () => Promise<{ status: number }>][] = [
       ['view name', () => post('nogps', '/reports/views', { view: { source: 'BUILDER', name: N, query: q } })],
       ['copy name', () => post('nogps', `/reports/views/${ok}/copy`, { name: N })],
@@ -246,10 +272,14 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
       ['definition', () => get('nogps', '/reports/RPT%00')],
       ['dataset', () => get('nogps', '/reports/datasets/a%00b')],
       ['options q', () => get('nogps', '/insights/filter-options?for=REPORT&key=RPT-10&kind=CUSTOMER&q=a%00b')],
+      // older modules: the database refuses the character (22021 / 22P05), the exception filter answers 400 (F2)
+      ['customer name', () => post('nogps', '/admin/customers', { name: `Shop ${N}`, reason: 'x' })],
+      ['customer search', () => get('nogps', '/admin/customers?search=a%00b')],
     ];
     for (const [l, call] of calls) {
-      const r = await call();
-      expect(r.status, l).toBe(400);
+      const r = (await call()) as { status: number; body?: unknown };
+      expect(r.status, `${l} ${JSON.stringify(r.body)}`).toBe(400);
+      expect(JSON.stringify(r.body ?? {}), l).not.toContain('a\\u0000b');
     }
   }, 60_000);
 
@@ -278,7 +308,10 @@ describeDb('P11-B192 security fixes (builder, views, NUL, workflow evidence)', (
     expect(run.status).toBe(200);
     expect(run.body.data.builder.hiddenFields.length).toBe(1);
 
-    const agg = { groupBy: [{ field: 'employee' }], aggregates: [{ fn: 'COUNT' }, { fn: 'MAX', field: 'check_in_lat' }] };
+    const agg = {
+      groupBy: [{ field: 'employee' }],
+      aggregates: [{ fn: 'COUNT' }, { fn: 'MAX', field: 'check_in_lat' }],
+    };
     const cases = {
       chart: { ...agg, chart: { kind: 'BAR', x: 'employee', y: ['aggregate:1'] } },
       chartBoth: { ...agg, chart: { kind: 'BAR', x: 'employee', y: ['aggregate:0', 'aggregate:1'] } },
