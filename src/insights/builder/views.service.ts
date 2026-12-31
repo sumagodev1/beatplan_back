@@ -15,6 +15,7 @@ import {
   type SavedViewResult,
   type SavedViewRun,
   type SavedViewShare,
+  type SavedViewShareRoles,
   type SavedViewUpdate,
   StandardViewQuery,
 } from '../../contracts/builder.js';
@@ -212,6 +213,20 @@ export class ViewsService {
     });
   }
 
+  /**
+   * P11-B201: the roles a view may be shared with, for the share dialog — the same rule as share() (active, live roles
+   * of this organization), id and name only. The route needs report.view.share; no permissions or scopes of the roles.
+   */
+  async shareRoles(auth: AuthContext): Promise<z.input<typeof SavedViewShareRoles>> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => ({
+      roles: await tx.role.findMany({
+        where: { tenantId: auth.tenantId, status: 'ACTIVE', deletedAt: null },
+        select: { id: true, name: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      }),
+    }));
+  }
+
   /** Shared and system views of others for the catalogue of reports (`GET /reports`). */
   async catalogue(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>) {
     const { views } = await this.list(auth, authz, modules);
@@ -269,7 +284,9 @@ export class ViewsService {
       if (!rd) dropped.push('a field');
       rollups.push({ ...r, filters: f });
     }
-    const shown = owner ? { ...q, filters, rollups } : withoutClosed({ ...q, filters, rollups }, d, rds, m, texts, dropped);
+    const shown = owner
+      ? { ...q, filters, rollups }
+      : withoutClosed({ ...q, filters, rollups }, d, rds, m, texts, dropped);
     return { query: shown, dropped };
   }
 
@@ -400,7 +417,7 @@ export class ViewsService {
     const roleIds = [...new Set(s.roleIds)];
     if (roleIds.length) {
       const live = await tx.role.findMany({
-        where: { id: { in: roleIds }, status: 'ACTIVE', deletedAt: null },
+        where: { tenantId: m.auth.tenantId, id: { in: roleIds }, status: 'ACTIVE', deletedAt: null },
         select: { id: true },
       });
       const ok = new Set(live.map((r) => r.id));

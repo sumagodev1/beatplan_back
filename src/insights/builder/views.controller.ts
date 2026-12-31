@@ -41,6 +41,18 @@ export class ViewsController {
     return this.views.list(auth, authzOf(req), await modulesOf(this.entitlements, req));
   }
 
+  /** Before `:id`, which would take this address. */
+  @Get('share-roles')
+  @RequirePermissions(PERM.reportViewShare)
+  @ApiOperation({
+    summary:
+      'Roles a view may be shared with: active roles of the organization, id and name (report.view.share; P11-B201)',
+  })
+  @ApiEnvelope('SavedViewShareRoles')
+  async shareRoles(@Auth() auth: AuthContext) {
+    return this.views.shareRoles(auth);
+  }
+
   @Post()
   @HttpCode(201)
   @Idempotent()

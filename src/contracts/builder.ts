@@ -341,6 +341,13 @@ export const SavedView = z
   })
   .meta({ id: 'SavedView' });
 export const SavedViewList = z.object({ views: z.array(SavedView) }).meta({ id: 'SavedViewList' });
+/**
+ * The roles a view may be shared with (P11-B201): active roles of the organization, id and name only, for the share
+ * dialog of a holder of report.view.share who may not read the roles (role.record.view), e.g. the Business Head.
+ */
+export const SavedViewShareRoles = z
+  .object({ roles: z.array(z.object({ id: z.string(), name: z.string() })) })
+  .meta({ id: 'SavedViewShareRoles' });
 export const SavedViewCopied = z
   .object({
     view: SavedView,
