@@ -120,6 +120,17 @@ describe('standard success envelope', () => {
     expect(toErrorEnvelope(Object.assign(new Error('x'), { code: '22003' }), 'r').status).toBe(500);
   });
 
+  it('a NUL character after a part of the request was saved is no "nothing happened" 400 (P11-B204)', () => {
+    const nul = Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00 secret-value'), {
+      code: '22021',
+    });
+    const m = toErrorEnvelope(nul, 'r', { saved: true });
+    expect([m.status, m.body.error.code, m.unexpected]).toEqual([500, 'INTERNAL_ERROR', true]);
+    expect(JSON.stringify(m)).not.toContain('secret-value');
+    // before anything was saved it stays the 400
+    expect(toErrorEnvelope(nul, 'r', { saved: false }).status).toBe(400);
+  });
+
   it('busy database → 503 with Retry-After; a transaction used after its end stays an unexpected 500', () => {
     const e = (o: object) => toErrorEnvelope(Object.assign(new Error((o as { m?: string }).m ?? 'x'), o), 'r');
     for (const busy of [

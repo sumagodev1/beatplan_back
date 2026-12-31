@@ -87,8 +87,9 @@ export function toErrorEnvelope(
     };
   }
   // A NUL character the database cannot store (P11-B197 review F2): the request is wrong, not the server. The message
-  // and the details name no value.
-  if (isInvalidText(exception)) {
+  // and the details name no value. Not when a part of the request is saved already (P11-B204): a 400 would say that
+  // nothing happened
+  if (!request.saved && isInvalidText(exception)) {
     return {
       ...build('VALIDATION_FAILED', 'The request contains a character that cannot be stored', {
         reason: 'INVALID_CHARACTER',
