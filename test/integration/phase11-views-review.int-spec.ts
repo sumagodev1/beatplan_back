@@ -347,6 +347,57 @@ describeDb('P11-B197 review — saving shared views back, chart series, closed p
     const sc = await post('nogps', `/reports/views/${sorted}/copy`, {});
     expect([sc.status, sc.body.data.dropped]).toEqual([201, ['Distance']]);
   });
+  const std = async (query: object) => {
+    const r = await post('gps', '/reports/views', {
+      view: {
+        source: 'STANDARD',
+        name: `S ${randomUUID()}`,
+        report: 'RPT-05',
+        query: { filters: { period: PERIOD }, ...query },
+      },
+      share: { visibility: 'SHARED', roleIds: [] },
+    });
+    expect(r.status, JSON.stringify(r.body.error)).toBe(201);
+    return r.body.data.id as string;
+  };
+
+  it('P11-B207 (1): a standard view with only closed columns is refused like a builder view, run and copy', async () => {
+    const id = await std({ columns: ['distance', 'stops'] });
+    const r = await post('nogps', `/reports/views/${id}/run`, {});
+    expect([r.status, r.body.error?.details?.reason, r.body.error?.details?.label]).toEqual([
+      403,
+      'FIELD_NOT_ALLOWED',
+      'Distance',
+    ]);
+    const c = await post('nogps', `/reports/views/${id}/copy`, {});
+    expect([c.status, c.body.error?.details?.reason, c.body.error?.details?.label]).toEqual([
+      403,
+      'FIELD_NOT_ALLOWED',
+      'Distance',
+    ]);
+    // the detail keeps its shape: withheld, the columns left out
+    const d = (await get('nogps', `/reports/views/${id}`)).body.data;
+    expect([d.withheld, d.query.columns]).toEqual([true, []]);
+    // one open column left: the run answers with it
+    const one = await std({ columns: ['distance', 'done'] });
+    const ok = await post('nogps', `/reports/views/${one}/run`, {});
+    expect([ok.status, ok.body.data?.restricted]).toEqual([200, false]);
+    expect(ok.body.data.report.columns.map((x: { key: string }) => x.key)).toEqual(['done']);
+  });
+
+  it('P11-B207 (2): a closed sort of a standard view is left out of the run too and named', async () => {
+    const id = await std({ columns: ['day', 'person', 'done'], sort: { key: 'distance', dir: 'DESC' } });
+    const r = await post('nogps', `/reports/views/${id}/run`, {});
+    expect([r.status, r.body.data?.restricted], JSON.stringify(r.body.error)).toEqual([200, false]);
+    expect(r.body.data.report.hiddenFields).toEqual(['Distance']);
+    const d = (await get('nogps', `/reports/views/${id}`)).body.data;
+    expect([d.withheld, d.query.sort]).toEqual([true, undefined]);
+    // whoever may see it runs it as saved
+    const g = await post('gps', `/reports/views/${id}/run`, {});
+    // (an answer without hidden columns has no hiddenFields)
+    expect([g.status, g.body.data.report.hiddenFields ?? []]).toEqual([200, []]);
+  });
+
   it('P11-B207 (4): an own view whose owner lost a key, saved unchanged, says what is closed; it stays whole', async () => {
     const r = await post('lost', '/reports/views', {
       view: {
