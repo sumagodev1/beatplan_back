@@ -5,7 +5,6 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { type BreakdownMore, KpiBreakdownService } from '../kpi/breakdown.js';
 import { textIn } from '../kpi/definitions.js';
-import type { FigureContext } from '../kpi/figures.service.js';
 import type { ColumnDef, RawRow, ReportRun } from './report-types.js';
 import type { PreparedRun } from './reports.service.js';
 
@@ -69,9 +68,8 @@ export class ReportFigureRows {
       page: o.page,
       pageSize: o.pageSize,
     };
-    // a file: every figure also needs the export keys, each with its scope (the narrowest one counts)
-    const c = { ...run.c, alsoKeys: [...run.fileKeys] } as FigureContext;
-    const a = await this.breakdown.inside(tx, c, input, this.more(run, b));
+    // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
+    const a = await this.breakdown.inside(tx, run.c, input, this.more(run, b));
 
     const nodeIds = [
       ...(b.by === 'CHILD_NODES' ? a.rows.flatMap((r) => (r.key.kind === 'NODE' ? [r.key.id] : [])) : []),

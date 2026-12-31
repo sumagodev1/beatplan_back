@@ -293,6 +293,16 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
           { scope: 'REPORTING_SUBTREE', keys: ['audit.log.export'] },
         ],
       },
+      // sees the whole trail and every shop, may export only that of Work: a file names only the shops of Work
+      shops: {
+        name: 'Viewer shops',
+        mobile: '9000007838',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [
+          { scope: 'ORG', keys: [...AUDIT, 'customer.record.view', 'report.export.run'] },
+          { scope: 'REPORTING_SUBTREE', keys: ['audit.log.export'] },
+        ],
+      },
       // report.data.view never opens the audit trail
       data: {
         name: 'Viewer data',
@@ -537,6 +547,26 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       const named = (list: string[]) => list.map((k) => JSON.stringify(actionOf.get(k) ?? null)).sort();
       expect(named(file.rows.map((x) => x.key))).toEqual(named(await listed('work')));
       expect(JSON.stringify(file.rows)).not.toContain('18.5204');
+    });
+
+    it('a file names a customer only inside the scope of the export keys too (review of c47bf95)', async () => {
+      const input = { filters: { period: OWN }, columns: ['object', 'object_name'] };
+      const shown = (rows: { cells: Record<string, unknown> }[]) =>
+        rows
+          .filter((x) => x.cells.object === 'customer')
+          .map((x) => `${x.cells.object as string} ${String(x.cells.object_name)}`)
+          .sort();
+      // on the screen the whole organization: both shops by name
+      expect(shown((await run('RPT-21', input, 'shops')).rows)).toEqual(['customer Shop One', 'customer Shop Two']);
+      // the file holds Tia's two changes (Work), but Shop Two belongs to Person C of South: no name
+      const file = await reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids['viewer.shops']! },
+        'RPT-21',
+        input as object,
+        1,
+      );
+      expect(shown(file.rows)).toEqual(['customer Shop One', 'customer null']);
     });
 
     it('report.data.view never opens it; another organization sees none of it', async () => {

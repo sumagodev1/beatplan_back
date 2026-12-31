@@ -44,6 +44,17 @@ const allOf = (parts: Prisma.Sql[]): Prisma.Sql =>
  * closure table + effective-dated node assignments (PHASE5_CONTRACT §4), embedded as a SQL subquery in the caller's
  * query, so it is never loaded into memory nor sent back as an IN list (no bind-parameter limit, one plan).
  */
+/** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
+export const treeOfScope = (scope: DataScope): string =>
+  scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
+
+/**
+ * Does an opening with these grants open nodes of this tree at all (figureNodeSql, PHASE11_CONTRACT §4.1)? Every grant
+ * must: ORG, or a subtree scope of this tree. One grant of the other tree, or OWN, opens no node of it.
+ */
+export const opensNodesOf = (v: Pick<Visible, 'grants'>, treeKey: string): boolean =>
+  v.grants.every((g) => g.scope === 'ORG' || (isSubtree(g.scope) && treeOfScope(g.scope) === treeKey));
+
 @Injectable()
 export class ScopeService {
   /** Scope of the current request's actor for ONE permission. */
@@ -80,7 +91,7 @@ export class ScopeService {
 
   /** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
   treeOf(scope: DataScope): string {
-    return scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
+    return treeOfScope(scope);
   }
 
   private users(actorId: string, g: ScopeGrant): Prisma.Sql {
@@ -117,7 +128,7 @@ export class ScopeService {
     return allOf(
       v.grants.map((g) => {
         if (g.scope === 'ORG') return Prisma.sql`TRUE`;
-        if (!isSubtree(g.scope) || this.treeOf(g.scope) !== treeKey) return Prisma.sql`FALSE`;
+        if (!opensNodesOf({ grants: [g] }, treeKey)) return Prisma.sql`FALSE`;
         return Prisma.sql`${column} IN (
           SELECT c.descendant_id FROM node_user_assignments a JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
            WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', today)}

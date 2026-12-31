@@ -48,9 +48,12 @@ async function people(scope: ScopeService, tx: Tx, run: ReportRun, tree: Tree, i
   return new Map(rows.map((r) => [r.id, r.n]));
 }
 
-/** Customers of the territory subtree of the node that the caller may see (`customer.record.view`). */
+/**
+ * Customers of the territory subtree of the node that the caller may see (`customer.record.view`); in a file also within
+ * the scope of every export key (§6.1, review of c47bf95).
+ */
 async function customers(scope: ScopeService, tx: Tx, run: ReportRun, ids: string[]) {
-  const see = scope.visible(run.c.auth, CUSTOMER_VIEW);
+  const see = scope.visible(run.c.auth, [CUSTOMER_VIEW, ...run.fileKeys]);
   const rows = await tx.$queryRaw<{ id: string; n: number }[]>`
     SELECT c.ancestor_id::text AS id, count(*)::int AS n
       FROM hierarchy_closure c JOIN customers x ON x.territory_node_id = c.descendant_id AND x.deleted_at IS NULL

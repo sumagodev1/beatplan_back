@@ -108,7 +108,8 @@ async function names(scope: ScopeService, run: ReportRun, tx: Tx, rows: RawRow[]
   const v = run.c.viewer;
   const see =
     shops.length && v.modules.has('customers') && v.permissions.has(CUSTOMER_VIEW)
-      ? scope.visible(run.c.auth, CUSTOMER_VIEW)
+      ? // in a file also within the scope of every export key (§6.1, review of c47bf95)
+        scope.visible(run.c.auth, [CUSTOMER_VIEW, ...run.fileKeys])
       : null;
   const customers = see
     ? await tx.$queryRaw<{ id: string; name: string }[]>`

@@ -116,7 +116,7 @@ export class ReportsService {
     const v: Viewer = { permissions: authz.permissions, modules };
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const open = (await this.definitions.load(tx)).filter(
-        (r) => !r.hidden && reportSets(r.def, v, 'VIEW').sets.length > 0,
+        (r) => !r.hidden && reportSets(r.def, v, 'VIEW', r.nodeTree).sets.length > 0,
       );
       const texts = await this.texts(tx, auth, open);
       return { reports: open.map((r) => this.head(r.def, texts)), views: [] };
@@ -136,7 +136,7 @@ export class ReportsService {
       const ds = this.datasets.get(report.def.dataset);
       const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
       const texts = await this.texts(tx, auth, [report]);
-      const narrower = this.access.narrower(auth, report.def, v);
+      const narrower = this.access.narrower(auth, report, v);
       const shape = (d: ReportDef, defaults: readonly string[]) => {
         const columns = d.columns.filter((c) => columnOpen(c, v));
         const has = new Set(columns.map((c) => c.key));
@@ -196,7 +196,7 @@ export class ReportsService {
   ): Promise<{ report: LoadedReport; open: Visible[] }> {
     const [report] = await this.definitions.load(tx, code);
     if (!report || report.hidden) throw notFound();
-    const { sets, refusal } = reportSets(report.def, v, purpose);
+    const { sets, refusal } = reportSets(report.def, v, purpose, report.nodeTree);
     if (refusal) throw refuseReport(refusal);
     return { report, open: this.access.visible(auth, sets) };
   }
@@ -335,7 +335,7 @@ export class ReportsService {
     const labelled = def.columns.filter((x) => x.type === 'LABEL' || x.type === 'LABELS');
     return {
       purpose,
-      narrower: purpose === 'EXPORT' && this.access.narrower(c.auth, report.def, c.viewer) === true,
+      narrower: purpose === 'EXPORT' && this.access.narrower(c.auth, report, c.viewer) === true,
       run: {
         def,
         c,

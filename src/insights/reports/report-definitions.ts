@@ -14,6 +14,8 @@ export type LoadedReport = {
   defaultPeriod: Preset;
   changed: boolean;
   version: number;
+  /** Its rows are nodes of this tree (a breakdown by child nodes, RPT-16 / RPT-17): an opening must open nodes of it (§4.1) */
+  nodeTree: string | null;
 };
 
 /** The catalogue of reports with the settings of the organization, and all texts in one language. */
@@ -58,6 +60,7 @@ export class ReportDefinitions {
           defaultPeriod: (s?.defaultPeriod as Preset | null | undefined) ?? def.defaultPeriod,
           changed: !!s && (s.hidden || columns.length > 0 || s.defaultPeriod !== null),
           version: s?.version ?? 0,
+          nodeTree: this.datasets.nodeTree(def.dataset),
         },
       ];
     });

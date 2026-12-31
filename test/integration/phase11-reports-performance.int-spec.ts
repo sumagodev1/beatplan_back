@@ -90,6 +90,31 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
           { scope: 'REPORTING_SUBTREE', keys: ['report.export.run'] },
         ],
       },
+      // §4.1: a scope of the territory only, of the reporting line only, and one role of each with the same keys
+      territorial: {
+        name: 'Viewer territory',
+        mobile: '9000007846',
+        places: [['TERRITORY', f.nodes.area]],
+        grants: [{ scope: 'TERRITORY_SUBTREE', keys: [...STANDARD, ...VIEW, 'report.export.run'] }],
+      },
+      lined: {
+        name: 'Viewer line',
+        mobile: '9000007847',
+        places: [['ORG_REPORTING', f.nodes.north]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW, 'report.export.run'] }],
+      },
+      twofold: {
+        name: 'Viewer twofold',
+        mobile: '9000007848',
+        places: [
+          ['ORG_REPORTING', f.nodes.north],
+          ['TERRITORY', f.nodes.area],
+        ],
+        grants: [
+          { scope: 'REPORTING_SUBTREE', keys: [...STANDARD, ...VIEW, 'report.export.run'] },
+          { scope: 'TERRITORY_SUBTREE', keys: [...STANDARD, ...VIEW, 'report.export.run'] },
+        ],
+      },
     };
     for (const [k, v] of Object.entries(viewers)) ids[k] = await addFixViewer(h, f, v);
     // a node of the third level below North, without people: the levels may lie in each other
@@ -582,6 +607,94 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
       const r = await post('RPT-17', { columns, sort: { key: 'due', dir: 'ASC' } });
       expect(r.status).toBe(400);
       expect(r.body.error.details).toEqual([expect.objectContaining({ path: 'sort.key' })]);
+    });
+  });
+
+  it('a search finds nobody outside the scope: the rows come from the breakdown of the caller (review of c47bf95)', async () => {
+    const c = await h.owner.user.findUniqueOrThrow({ where: { id: org.f.users.C } });
+    const named = (r: { rows: { cells: Record<string, Cell> }[] }) =>
+      r.rows.map((x) => (x.cells.person as { name: string }).name);
+    expect(named(await run('RPT-14', { columns: ['person'], q: c.name }))).toContain(c.name);
+    // C belongs to South: north sees neither the row nor, in a file, anything of it
+    expect(named(await run('RPT-14', { columns: ['person'], q: c.name }, 'north'))).toEqual([]);
+    expect(named(await run('RPT-16', { columns: ['node'], q: 'South' }, 'north'))).toEqual([]);
+    const file = await reportFile(h, { tenantId: org.tenantId, userId: ids.exporter! }, 'RPT-14', {
+      filters: { period: WEEK },
+      columns: ['person'],
+      q: c.name,
+    } as object, 25);
+    expect(file.rows).toEqual([]);
+    // a NUL character is a wrong request, never a failing statement
+    const nul = await post('RPT-14', { columns: ['person'], q: 'a\u0000b' });
+    expect(nul.status, JSON.stringify(nul.body)).toBe(400);
+  });
+
+  describe('§4.1 a report of nodes needs a scope that opens nodes of its tree', () => {
+    const NODE_REPORTS = { 'RPT-16': 'ORG_REPORTING', 'RPT-17': 'TERRITORY' } as const;
+    const PICKER = { 'RPT-16': 'NODE', 'RPT-17': 'TERRITORY_NODE' } as const;
+    /** What the caller gets of the report: listed, its definition, a run, a file and the options of its filters */
+    const ways = async (code: keyof typeof NODE_REPORTS, who: string) => {
+      const http = h.http();
+      const listed = (await http.get('/api/v1/reports').set(s[who]!.headers)).body.data.reports.some(
+        (r: { code: string }) => r.code === code,
+      );
+      const def = await h.http().get(`/api/v1/reports/${code}`).set(s[who]!.headers);
+      const ran = await post(code, { columns: ['node', 'completed_visits'] }, who);
+      const options = await h
+        .http()
+        .get('/api/v1/insights/filter-options')
+        .query({ for: 'REPORT', key: code, kind: PICKER[code], pageSize: '50' })
+        .set(s[who]!.headers);
+      const file = await reportFile(h, { tenantId: org.tenantId, userId: ids[who]! }, code, {
+        filters: { period: WEEK },
+        columns: ['node', 'completed_visits'],
+      } as object, 25).then(
+        () => 'file',
+        (e: { code?: string; details?: unknown }) => `${e.code} ${JSON.stringify(e.details)}`,
+      );
+      return { listed, def: def.status, ran: ran.status, options: options.status, file, body: ran.body };
+    };
+    const shut = (tree: string) => ({
+      listed: false,
+      def: 403,
+      ran: 403,
+      options: 403,
+      file: `FORBIDDEN ${JSON.stringify({ tree })}`,
+    });
+    const open = { listed: true, def: 200, ran: 200, options: 200, file: 'file' };
+
+    it('a scope of one tree opens the report of that tree only; the refusal names the tree', async () => {
+      for (const [who, opens] of [
+        ['territorial', 'RPT-17'],
+        ['lined', 'RPT-16'],
+      ] as const)
+        for (const code of ['RPT-16', 'RPT-17'] as const) {
+          const { body, ...got } = await ways(code, who);
+          expect(got, `${who} ${code}`).toEqual(code === opens ? open : shut(NODE_REPORTS[code]));
+          if (code !== opens)
+            expect(body.error, who).toMatchObject({ code: 'FORBIDDEN', details: { tree: NODE_REPORTS[code] } });
+        }
+    });
+
+    it('one role of each tree with the same keys: the broader grant counts, and the figures agree', async () => {
+      // authz keeps the broadest grant of a key (TERRITORY_SUBTREE before REPORTING_SUBTREE)
+      const { body: _b, ...line } = await ways('RPT-16', 'twofold');
+      expect(line).toEqual(shut('ORG_REPORTING'));
+      const { body: _c, ...territory } = await ways('RPT-17', 'twofold');
+      expect(territory).toEqual(open);
+      const r = await run('RPT-17', { columns: ['node', 'completed_visits'] }, 'twofold');
+      const p = await parts({ by: 'CHILD_NODES', tree: 'TERRITORY', codes: ['completed_visits'] }, 'twofold');
+      expect(r.rows.map((x) => [(x.cells.node as { name: string }).name, x.cells.completed_visits])).toEqual(
+        p.rows.map((x) => [x.key.name, x.values[0]!.value]),
+      );
+      expect(r.rows.length).toBeGreaterThan(0);
+      // the breakdown of the reporting tree refuses them as well: the report says what the figures say
+      const b = await h
+        .http()
+        .post('/api/v1/kpis/breakdown')
+        .set(s.twofold!.headers)
+        .send({ codes: ['completed_visits'], period: WEEK, by: 'CHILD_NODES', nodeId: org.f.nodes.north });
+      expect(b.status, JSON.stringify(b.body)).not.toBe(200);
     });
   });
 

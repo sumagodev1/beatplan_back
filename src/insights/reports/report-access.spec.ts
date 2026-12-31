@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { RequestContext } from '../../common/context/request-context.js';
+import type { DataScope } from '../../generated/prisma/client.js';
 import { columnOpen, refuseReport, reportSets } from './report-access.js';
 
 const viewer = (keys: string[], modules = ['attendance']) => ({
@@ -40,6 +42,40 @@ describe('who opens a report', () => {
       const r = sets([S, 'att.record.view', DATA, ...X.filter((x) => x !== k)]);
       expect([r.sets, r.refusal]).toEqual([[], { missing: [k] }]);
     }
+  });
+
+  it('rows that are nodes of a tree need an opening whose every grant opens nodes of that tree (§4.1)', () => {
+    const keys = [S, 'att.record.view'];
+    const as = (scopes: Record<string, DataScope>, tree: string) =>
+      RequestContext.run(
+        {
+          requestId: 'r',
+          scopes: new Map(Object.entries(scopes).map(([k, scope]) => [k, { scope, maxDepth: null }])),
+        },
+        () => reportSets(def, viewer(keys), 'VIEW', tree),
+      );
+    const both = (scope: DataScope) => ({ [S]: scope, 'att.record.view': scope });
+    expect(as(both('ORG'), 'ORG_REPORTING').sets).toEqual([keys]);
+    expect(as(both('REPORTING_SUBTREE'), 'ORG_REPORTING').sets).toEqual([keys]);
+    expect(as(both('TERRITORY_SUBTREE'), 'TERRITORY').sets).toEqual([keys]);
+    // ORG on one key and the tree's own subtree on the other: the subtree is the opening, still of this tree
+    expect(as({ [S]: 'ORG', 'att.record.view': 'TERRITORY_SUBTREE' }, 'TERRITORY').sets).toEqual([keys]);
+    for (const [scopes, tree] of [
+      [both('TERRITORY_SUBTREE'), 'ORG_REPORTING'],
+      [both('REPORTING_SUBTREE'), 'TERRITORY'],
+      [both('OWN'), 'ORG_REPORTING'],
+      // one key of each tree: figureNodeSql opens no node of either
+      [{ [S]: 'REPORTING_SUBTREE', 'att.record.view': 'TERRITORY_SUBTREE' }, 'ORG_REPORTING'],
+      [{ [S]: 'REPORTING_SUBTREE', 'att.record.view': 'TERRITORY_SUBTREE' }, 'TERRITORY'],
+    ] as const) {
+      const r = as(scopes, tree);
+      expect([r.sets, r.refusal], JSON.stringify(scopes)).toEqual([[], { tree }]);
+      expect(refuseReport(r.refusal!)).toMatchObject({ code: 'FORBIDDEN', details: { tree } });
+    }
+    // a missing key is said first, and a report without node rows has no such rule
+    expect(as(both('OWN'), 'ORG_REPORTING').refusal).toEqual({ tree: 'ORG_REPORTING' });
+    expect(reportSets(def, viewer([S]), 'VIEW', 'TERRITORY').refusal).toEqual({ missing: ['att.record.view'] });
+    expect(RequestContext.run({ requestId: 'r' }, () => reportSets(def, viewer(keys), 'VIEW').sets)).toEqual([keys]);
   });
 
   it('a module that is off is named before any key', () => {

@@ -94,7 +94,8 @@ export class KpiBreakdownService {
   /**
    * The same answer inside a transaction and context that the caller already has (the standard reports RPT-14, 16 and
    * 17, §4.2c: their rows ARE this breakdown). The caller is a figure answer itself, so the facts are refreshed and the
-   * state is that of its transaction.
+   * state is that of its transaction. The context must be the report frame's (`ReportsService.prepare`): its `alsoKeys`
+   * hold the further keys of a file, and `more` is never taken from a request (review of c47bf95).
    */
   async inside(tx: Tx, c: FigureContext, input: Input, more: BreakdownMore = {}): Promise<InsideAnswer> {
     this.combination(input);

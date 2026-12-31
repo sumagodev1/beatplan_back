@@ -91,9 +91,10 @@ export class TargetReports implements OnModuleInit {
     const asked =
       whose && !subjects.some((s) => s.kind === 'NODE' && s.id === whose.id) ? [...subjects, whose] : subjects;
     const t = this.targets();
-    // a file: every figure also needs the export keys, each with its scope (the narrowest one counts, §6.1)
-    const c = { ...run.c, alsoKeys: [...new Set(run.fileKeys)].sort() };
-    const values: Values = asked.length ? await t.reportItems(tx, c, period, asked, types) : new Map<string, never>();
+    // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
+    const values: Values = asked.length
+      ? await t.reportItems(tx, run.c, period, asked, types)
+      : new Map<string, never>();
     const names = await this.names(tx, run, asked);
     const lists = run.lists.get('target_type');
     const unitText = run.lists.get('unit');
