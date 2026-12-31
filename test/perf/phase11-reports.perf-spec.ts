@@ -55,7 +55,10 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   const times: Record<string, number> = {};
   const log = (s: string) => process.stdout.write(`[perf] phase11 reports ${s}\n`);
 
-  const PLAN_TABLES = ['plans', 'plan_items', 'exception_events', 'carry_forward_records', 'customers', 'visits'];
+  const PLAN_TABLES = [
+    ...['plans', 'plan_items', 'exception_events', 'carry_forward_records'],
+    ...['customers', 'customer_assignments', 'visits'],
+  ];
   /**
    * The planned work of the visits of the last 200 days, in weekly plans: of 8 visits 7 were planned, and 1 more item of
    * 16 was missed, with its exception and the decision to carry it forward. Then an organization with 6 people whose
@@ -79,9 +82,23 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         (x) => x.category === 'IN_PROGRESS',
       )!.code;
       await h.owner.$executeRaw`
-        INSERT INTO customers (id, tenant_id, code, name, updated_at)
-        SELECT gen_random_uuid(), ${t}::uuid, 'RPC-' || g, 'Customer ' || g, now()
+        INSERT INTO customers (id, tenant_id, code, name, visit_every_days, created_at, updated_at)
+        SELECT gen_random_uuid(), ${t}::uuid, 'RPC-' || g, 'Customer ' || g, (ARRAY[7, 14, 30])[1 + g % 3],
+               ${since}::date - 200, now()
           FROM generate_series(1, ${t === large ? 50_000 : 50}::int) g`;
+      // each of these belongs to a person, who made the visits of the last 60 days to them (RPT-10)
+      await h.owner.$executeRaw`
+        INSERT INTO customer_assignments (id, tenant_id, customer_id, user_id, valid_from)
+        SELECT gen_random_uuid(), c.tenant_id, c.id, u.id, c.created_at
+          FROM (SELECT x.*, row_number() OVER (ORDER BY x.code) AS n FROM customers x
+                 WHERE x.tenant_id = ${t}::uuid AND x.code LIKE 'RPC-%') c
+          JOIN (SELECT x.id, row_number() OVER (ORDER BY x.id) AS n, count(*) OVER () AS people FROM users x
+                 WHERE x.tenant_id = ${t}::uuid) u ON u.n = 1 + c.n % u.people`;
+      await h.owner.$executeRaw`
+        UPDATE visits v SET customer_id = o.ids[1 + (hashtext(v.id::text) & 1023) % cardinality(o.ids)]
+          FROM (SELECT user_id, array_agg(customer_id) AS ids FROM customer_assignments
+                 WHERE tenant_id = ${t}::uuid AND valid_to IS NULL AND user_id IS NOT NULL GROUP BY user_id) o
+         WHERE v.tenant_id = ${t}::uuid AND v.user_id = o.user_id AND v.planned_date >= ${addDays(S.today, -60)}::date`;
       await h.owner.$executeRaw`
         INSERT INTO planning_periods (id, tenant_id, kind, start_date, end_date)
         SELECT gen_random_uuid(), ${t}::uuid, 'WEEK', d, d + interval '6 days'
@@ -567,6 +584,11 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
             );
             log(`${code} ${name}: ${page?.pagination.total} rows`);
           }
+        // the values of a visit, otherwise read for the rows of the page only, are then needed of every row
+        if ((process.env.PERF_CODES ?? ALL_REPORTS).includes('RPT-09'))
+          await measure(`RPT-09 ${how} statistics, everybody by check-in`, LARGE_MS, LONG_RUNS, () =>
+            run(admin, 'RPT-09', { filters: { period: month }, sort: { key: 'check_in', dir: 'DESC' } }),
+          );
       };
       await (how === 'with' ? all() : withoutStatistics(all));
       expect(slow).toEqual([]);
