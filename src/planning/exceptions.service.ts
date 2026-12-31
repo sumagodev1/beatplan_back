@@ -789,6 +789,9 @@ export class ExceptionsService implements OnModuleInit {
     const remark = 'Week closure';
     const pol = await this.store.policyOf(tx, tenantId, null);
     const limit = escalateAfterOf(pol);
+    // In a step of its own, in the order of their ids: the statement below takes them in the order in which its plan finds
+    // them, and two such transactions could wait for each other. It looks at them again afterwards
+    await tx.$executeRaw`SELECT 1 FROM exception_events WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
     // One statement, driven by the week's open exceptions (rows with planner statistics) — never by rows written
     // earlier in this transaction: record ids and new item ids are generated up front, the new items go into the live
     // weekly plan of the target week (sequence appended per day; none → the record waits for that week's generation).

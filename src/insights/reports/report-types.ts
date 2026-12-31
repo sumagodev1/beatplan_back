@@ -161,7 +161,7 @@ export type ReportRun = {
   areas?: Areas;
   /**
    * Columns that the statement itself needs of every row, not only of those it shows: they order the rows, are added up,
-   * or draw the chart (`neededBy`). A column of `lateColumns` that is not among them may be left out by `source`
+   * or draw the chart (`orderedBy`, `addedUp`). A column of `lateColumns` that is not among them may be left out by `source`
    */
   needs: ReadonlySet<string>;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */

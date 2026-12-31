@@ -338,6 +338,22 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
       spy.mockRestore();
     }
     expect((await notices()).sort()).toEqual(['P:km:P', 'Q:km:Q']);
+
+    // a statement over its time would take as long again: not once more
+    await reset();
+    calls = 0;
+    spy = vi.spyOn(TargetFigures.prototype, 'read').mockImplementation(function (this: TargetFigures, a) {
+      if (a.auth.userId !== ids.M) return real.call(this, a);
+      calls++;
+      const over = 'canceling statement due to statement timeout';
+      return Promise.reject(Object.assign(new Error(over), { code: '57014' }));
+    });
+    try {
+      expect(await look('2027-01-08')).toMatchObject({ shortfallFailed: 4 });
+      expect(calls).toBe(4);
+    } finally {
+      spy.mockRestore();
+    }
     expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } })).shortfallDay).toEqual(
       D('2027-01-08'),
     );

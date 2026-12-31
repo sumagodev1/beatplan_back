@@ -3,7 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
-import { isDatabaseBusy, isSerializationFailure } from '../common/prisma-errors.js';
+import { isDatabaseBusy, isOverTime, isSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -34,6 +34,8 @@ export const SHORTFALL = { budgetMs: 60_000 };
 const ALL = '~';
 const TARGETS_MODULE = 'targets';
 const TEMPLATE = 'target.shortfall';
+/** Before a recipient is tried once more, and up to twice as long: what kept the database busy may be over */
+const RETRY_AFTER_MS = 250;
 
 type Subject = { kind: 'NODE' | 'USER'; id: string };
 type Period = { id: string; kind: string; startDate: Date; endDate: Date };
@@ -281,11 +283,12 @@ export class TargetShortfall implements OnModuleInit {
       if (stop()) return { ...out, stoppedAfter: last };
       last = r.id;
       try {
-        out.sent += await this.tell(inTx, tenantId, today, w, cache, r, prep).catch((err: unknown) => {
-          // a busy database or a lost serialization: this recipient once more (the notice row keeps it single)
-          if (isDatabaseBusy(err) || isSerializationFailure(err))
-            return this.tell(inTx, tenantId, today, w, cache, r, prep);
-          throw err;
+        out.sent += await this.tell(inTx, tenantId, today, w, cache, r, prep).catch(async (err: unknown) => {
+          // a busy database or a lost serialization: this recipient once more (the notice row keeps it single); a figure
+          // that ran out of time would take as long again
+          if (!(isDatabaseBusy(err) && !isOverTime(err)) && !isSerializationFailure(err)) throw err;
+          await new Promise((done) => setTimeout(done, RETRY_AFTER_MS * (1 + Math.random())));
+          return this.tell(inTx, tenantId, today, w, cache, r, prep);
         });
       } catch (err) {
         // one person's figure that fails stops nobody else's notice, nor the look (it is tried again tomorrow)
