@@ -15,6 +15,7 @@ import {
   type SavedViewResult,
   type SavedViewRun,
   type SavedViewShare,
+  type SavedViewShareRoles,
   type SavedViewUpdate,
   StandardViewQuery,
 } from '../../contracts/builder.js';
@@ -23,7 +24,7 @@ import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { ReportAccess } from '../reports/report-access.js';
+import { PICKER_OF, ReportAccess } from '../reports/report-access.js';
 import { ReportsService } from '../reports/reports.service.js';
 import { idsOutside } from './builder-scope.js';
 import { BuilderTexts } from './builder-texts.js';
@@ -38,8 +39,11 @@ type Standard = z.output<typeof StandardViewQuery>;
 type Share = z.output<typeof SavedViewShare>;
 type Row = SavedReportView;
 
-/** The id filters of a standard report (§8.2): values a shared view may not show to a viewer outside them */
-const STANDARD_IDS = ['nodeId', 'territoryNodeId', 'teamId', 'userId'] as const;
+/**
+ * The id filters of a standard report (§8.2): values a shared view may not show to a viewer outside them. Every common
+ * filter of the reports (`PICKER_OF`), so that a new one cannot be forgotten here (P11-B192).
+ */
+export const STANDARD_IDS = Object.keys(PICKER_OF) as (keyof typeof PICKER_OF)[];
 const ORGANIZATION: Record<string, string> = { en: 'Organization', hi: 'संगठन', mr: 'संस्था' };
 const notFound = () => new AppError('NOT_FOUND', 'Not found');
 const RESTRICTED = { restricted: true } as const;
@@ -209,6 +213,20 @@ export class ViewsService {
     });
   }
 
+  /**
+   * P11-B201: the roles a view may be shared with, for the share dialog — the same rule as share() (active, live roles
+   * of this organization), id and name only. The route needs report.view.share; no permissions or scopes of the roles.
+   */
+  async shareRoles(auth: AuthContext): Promise<z.input<typeof SavedViewShareRoles>> {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => ({
+      roles: await tx.role.findMany({
+        where: { tenantId: auth.tenantId, status: 'ACTIVE', deletedAt: null },
+        select: { id: true, name: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      }),
+    }));
+  }
+
   /** Shared and system views of others for the catalogue of reports (`GET /reports`). */
   async catalogue(auth: AuthContext, authz: EffectiveAuthz, modules: ReadonlySet<string>) {
     const { views } = await this.list(auth, authz, modules);
@@ -266,7 +284,11 @@ export class ViewsService {
       if (!rd) dropped.push('a field');
       rollups.push({ ...r, filters: f });
     }
-    return { query: { ...q, filters, rollups }, dropped };
+    const shown = owner
+      ? { ...q, filters, rollups }
+      : withoutClosed({ ...q, filters, rollups }, d, rds, m, texts, dropped);
+    // each name once (two aggregates of one field, a sort on a column that is left out too)
+    return { query: shown, dropped: [...new Set(dropped)] };
   }
 
   /**
@@ -396,7 +418,7 @@ export class ViewsService {
     const roleIds = [...new Set(s.roleIds)];
     if (roleIds.length) {
       const live = await tx.role.findMany({
-        where: { id: { in: roleIds }, status: 'ACTIVE', deletedAt: null },
+        where: { tenantId: m.auth.tenantId, id: { in: roleIds }, status: 'ACTIVE', deletedAt: null },
         select: { id: true },
       });
       const ok = new Set(live.map((r) => r.id));
@@ -469,8 +491,19 @@ export class ViewsService {
     return this.saved(() =>
       this.prisma.withTenant(auth.tenantId, async (tx) => {
         const m = await this.me(tx, auth, authz, modules);
-        const { row } = await this.find(tx, m, id);
+        const { row, d } = await this.find(tx, m, id);
         this.mayEdit(m, row);
+        // P11-B197 (review): somebody else's view is shown without the parts the editor may not see (a column, group,
+        // aggregate or sort of a closed field; a filter value outside their access). Its query sent back would drop
+        // them for the owner and everybody it is shared with, or widen it: only its name and sharing may change then
+        if (input.query !== undefined && !this.mine(m, row)) {
+          const masked = await this.mask(tx, m, row, d);
+          if (masked.dropped.length)
+            throw new AppError('FORBIDDEN', 'This view has parts you may not see; save a copy to change it', {
+              reason: 'WITHHELD_PARTS',
+              withheld: masked.dropped,
+            });
+        }
         const query =
           input.query === undefined ? undefined : await this.checked(tx, m, row.source, row.reportCode, input.query);
         const sharing = await this.share(tx, m, input.share, row);
@@ -540,6 +573,15 @@ export class ViewsService {
         const { row, d } = await this.find(tx, m, id);
         const masked = await this.mask(tx, m, row, d);
         const query = withoutWithheld(row.source, masked.query);
+        // nothing of the view is left that I may see: the reason a run gives too, not an empty or a group-only copy
+        if (row.source === 'BUILDER' && masked.dropped.length) {
+          const q = query as Query;
+          if (!q.columns.length && !q.aggregates.length && !q.rollups.length)
+            throw new AppError('FORBIDDEN', 'You may not see any column of this view', {
+              reason: 'FIELD_NOT_ALLOWED',
+              label: masked.dropped[0],
+            });
+        }
         const checked = await this.checked(tx, m, row.source, row.reportCode, query);
         await this.room(tx, m);
         const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language)));
@@ -700,6 +742,80 @@ const isWithheld = (v: unknown): boolean =>
   v !== null &&
   !Array.isArray(v) &&
   ((v as { restricted?: unknown }).restricted === true || (v as { hidden?: unknown }).hidden === true);
+
+/**
+ * §5.4, P11-B192: what of somebody else's view a person may not use is not in the view they read, and not in their copy:
+ * a column, group or aggregate of a field they may not open, with its own label; a sort and a chart series on such a part
+ * go with it (the places of aggregates are counted anew). A field no longer in the dataset goes the same way. `dropped`
+ * gets its name, "a field" for a restricted one. A rollup they may not open keeps its place with its filters withheld
+ * (P11-B140), without its own label.
+ */
+function withoutClosed(
+  q: Query,
+  d: DatasetDef,
+  rds: readonly (DatasetDef | null)[],
+  m: Me,
+  texts: BuilderTexts,
+  dropped: string[],
+): Query {
+  const byKey = new Map(d.fields.map((f) => [f.key, f]));
+  const name = (f: FieldDef | undefined) =>
+    !f || f.sensitivity === 'RESTRICTED' ? 'a field' : texts.text(f.labels, f.term);
+  const open = (key: string) => {
+    const f = byKey.get(key);
+    if (f && fieldOpen(f, m.viewer)) return true;
+    dropped.push(name(f));
+    return false;
+  };
+  const columns = q.columns.filter((c) => open(c.field));
+  const groupBy = q.groupBy.filter((g) => open(g.field));
+  const aggPlace = new Map<number, number>();
+  const aggregates = q.aggregates.filter((a, i) => {
+    if (a.field !== undefined && !open(a.field)) return false;
+    aggPlace.set(i, aggPlace.size);
+    return true;
+  });
+  // a rollup keeps its place (its filters are withheld as above, P11-B140); a closed one loses its own label
+  const rollups = q.rollups.map((r, i) => {
+    const rd = rds[i];
+    const f = rd && r.field !== undefined ? rd.fields.find((x) => x.key === r.field) : undefined;
+    const ok = !!rd && (r.field === undefined || (!!f && fieldOpen(f, m.viewer)));
+    if (ok || r.label === undefined) return r;
+    const { label: _label, ...rest } = r;
+    return rest;
+  });
+  const gone = new Set([...q.columns, ...q.groupBy].map((x) => x.field));
+  for (const x of [...columns, ...groupBy]) gone.delete(x.field);
+  /**
+   * a reference of sort or chart as it reads now; null: its part is not there any more. A sort on a closed field that is
+   * no column is named too (a left-out column or aggregate was named above)
+   */
+  const moved = (by: string): string | null => {
+    const [kind, n] = by.split(':');
+    if (kind === 'aggregate' && n !== undefined && /^[0-9]+$/.test(n)) {
+      const to = aggPlace.get(Number(n));
+      return to === undefined ? null : `${kind}:${to}`;
+    }
+    if (gone.has(by)) return null;
+    const f = byKey.get(by);
+    if (!f || fieldOpen(f, m.viewer)) return by;
+    dropped.push(name(f));
+    return null;
+  };
+  const sort = q.sort.flatMap((x) => {
+    const by = moved(x.by);
+    return by === null ? [] : [{ ...x, by }];
+  });
+  let chart = q.chart;
+  if (chart) {
+    const y = chart.y.map(moved).filter((v): v is string => v !== null);
+    chart = moved(chart.x) === null || !y.length ? undefined : { ...chart, y };
+  }
+  const out: Query = { ...q, columns, groupBy, aggregates, rollups, sort };
+  if (chart) out.chart = chart;
+  else delete out.chart;
+  return out;
+}
 
 /** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
 function withoutWithheld(source: string, query: unknown): unknown {

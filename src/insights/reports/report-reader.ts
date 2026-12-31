@@ -78,6 +78,16 @@ const pattern = (q: string | undefined): string | null => (q ? `%${q.replace(/[\
 /** Are the rows of this run made once per answer? */
 const isOnce = (ds: ReportDataset, run: ReportRun): boolean =>
   typeof ds.once === 'function' ? ds.once(run) : !!ds.once;
+/**
+ * Hash joins only? Without statistics PostgreSQL thinks that the rows of many people are few, and joins them one by one,
+ * which never ends. Not for one person or one customer: the join with them has no condition left, only a nested loop can
+ * do it, and beside the cost of a forbidden one PostgreSQL no longer tells a good index from a bad one.
+ */
+const isHashed = (ds: ReportDataset, run: ReportRun): boolean =>
+  isOnce(ds, run) ||
+  (!run.filters.userId && !run.customerId && ds.subject !== 'CUSTOMER' && (ds.hashed?.(run) ?? true));
+/** The rows of a run as SQL, and whether the statements over them use hash joins only (`ReportDataset.hashed`) */
+export type ReportRows = { sql: Prisma.Sql; hashed: boolean };
 const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
   Prisma.join(
     terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
@@ -155,14 +165,16 @@ export class ReportReader {
    * All rows of the run that the caller may see; alias-free, with `__name`, `__code`, `__inactive`. `__row` is false for a
    * day that is no row of the report but has a value nobody can know any more or yet: it makes the total unknown (§4.2a).
    */
-  async rows(tx: Tx, run: ReportRun, ds: ReportDataset, q: string | undefined): Promise<Prisma.Sql> {
+  async rows(tx: Tx, run: ReportRun, ds: ReportDataset, q: string | undefined): Promise<ReportRows> {
     if (ds.groups) {
-      const single = this.shown(await this.rows(tx, run, ds.groups.of, q));
-      return Prisma.sql`
+      const { sql, hashed } = await this.rows(tx, run, ds.groups.of, q);
+      const single = this.shown(sql);
+      const groups = Prisma.sql`
         SELECT g.*, NULL::uuid AS user_id, g.key AS "__name", NULL::text AS "__code", FALSE AS "__inactive", TRUE AS "__row"
           FROM (${ds.groups.sql(run, single)}) g`;
+      return { sql: groups, hashed: hashed || isOnce(ds, run) };
     }
-    if (ds.subject === 'RECORD') return this.records(tx, run, ds, q);
+    if (ds.subject === 'RECORD') return { sql: await this.records(tx, run, ds, q), hashed: isOnce(ds, run) };
     const today = run.c.today;
     const like = pattern(q);
     const byCustomer = ds.subject === 'CUSTOMER';
@@ -247,7 +259,10 @@ export class ReportReader {
          AND ${kept} AND ${finds(...person, ...texts)}
          ${run.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}`;
     const after = ds.after?.(run);
-    return after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows;
+    return {
+      sql: after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows,
+      hashed: isHashed(ds, run),
+    };
   }
 
   /** Rows that belong to no person: the dataset itself says which of them are open to the caller. */
@@ -499,8 +514,8 @@ export class ReportReader {
   }
 
   /**
-   * With hash joins: a statement that goes through all rows of a report, or that joins several results PostgreSQL makes
-   * on the way (a dataset with `once`).
+   * With hash joins: a dataset with `once` joins several results that PostgreSQL makes on the way, and the
+   * rows of many people are joined with these people (`ReportRows.hashed`).
    */
   hashed<T>(tx: Tx, once: boolean, ask: () => Promise<T>): Promise<T> {
     return once ? withoutNestedLoops(tx, ask) : ask();
@@ -515,12 +530,13 @@ export class ReportReader {
     tx: Tx,
     run: ReportRun,
     ds: ReportDataset,
-    rows: Prisma.Sql,
+    rows: ReportRows,
     o: { sort: Sort; limit: number; offset: number; chart: ChartDef | null; people: boolean },
   ): Promise<{ totals: Totals; rows: RawRow[]; points: ChartPoint[]; people: string[] }> {
     const terms = this.order(run, ds, o.sort);
-    const once = isOnce(ds, run);
-    const from = once ? Prisma.raw('kept') : Prisma.sql`(${rows})`;
+    // groups are few rows made of many: they are not made again for the totals, the chart and the page
+    const once = isOnce(ds, run) || !!ds.groups;
+    const from = once ? Prisma.raw('kept') : Prisma.sql`(${rows.sql})`;
     const totals = Prisma.sql`(SELECT row_to_json(t) FROM (${this.totalsSql(run, ds, from)}) t) AS "__totals"`;
     const points = o.chart
       ? Prisma.sql`(SELECT json_agg(c ORDER BY c.key) FROM (${this.chartSql(run, ds, o.chart, from)}) c) AS "__points"`
@@ -536,17 +552,16 @@ export class ReportReader {
       // the first row of the answer is the head, the others are the page
       const [first, ...rest] = await this.hashed(
         tx,
-        isOnce(ds, run),
+        rows.hashed,
         () => tx.$queryRaw<Rows>`
-        WITH kept AS MATERIALIZED (SELECT x.*, row_number() OVER () AS "__i" FROM (${rows}) x)
+        WITH kept AS MATERIALIZED (SELECT x.*, row_number() OVER () AS "__i" FROM (${rows.sql}) x)
         SELECT h.*, r.* FROM (SELECT TRUE AS "__head", ${totals}, ${points}, ${people}) h
           FULL JOIN (${this.pageSql(terms, this.numbered(terms, o), { limit: o.limit })}) r ON FALSE
          ORDER BY h."__head", ${orderBy(terms)}`,
       );
       [head, list] = [first as Head, rest];
     } else {
-      // each of these goes through every row: without statistics PostgreSQL compares each of them with every person
-      const ask = <T>(sql: Prisma.Sql) => this.hashed(tx, true, () => tx.$queryRaw<T[]>`${sql}`);
+      const ask = <T>(sql: Prisma.Sql) => this.hashed(tx, rows.hashed, () => tx.$queryRaw<T[]>`${sql}`);
       [head] = (await ask<Head>(Prisma.sql`SELECT ${totals}`)) as [Head];
       if (o.chart || o.people) head = { ...head, ...(await ask<Head>(Prisma.sql`SELECT ${points}, ${people}`))[0] };
       list = o.offset < Number(head.__totals.n) ? await ask<Record<string, unknown>>(this.pageSql(terms, from, o)) : [];
@@ -560,10 +575,10 @@ export class ReportReader {
   }
 
   /** The totals alone, and who has a row, for a file: the same as in `read`, without a page. */
-  async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals & { people: string[] }> {
+  async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: ReportRows): Promise<Totals & { people: string[] }> {
     const people = Prisma.sql`array_agg(DISTINCT r.user_id::text) FILTER (WHERE r."__row" AND r.user_id IS NOT NULL) AS "__people"`;
-    const sql = this.totalsSql(run, ds, Prisma.sql`(${rows})`, [people]);
-    const [t] = await this.hashed(tx, true, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
+    const sql = this.totalsSql(run, ds, Prisma.sql`(${rows.sql})`, [people]);
+    const [t] = await this.hashed(tx, rows.hashed, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     return { ...this.totalsOf(run, ds, t!), people: (t!.__people as string[] | null) ?? [] };
   }
 
@@ -714,17 +729,28 @@ export class ReportReader {
        LIMIT ${o.limit} OFFSET ${o.offset ?? 0}`;
   }
 
+  /** Everybody with a row. */
+  async people(tx: Tx, rows: ReportRows): Promise<string[]> {
+    const list = await this.hashed(
+      tx,
+      rows.hashed,
+      () => tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT r.user_id::text AS id FROM (${rows.sql}) r WHERE r."__row" AND r.user_id IS NOT NULL`,
+    );
+    return list.map((r) => r.id);
+  }
+
   /** The next rows of an export; `after` = where the batch before ended. */
   async page(
     tx: Tx,
     run: ReportRun,
     ds: ReportDataset,
-    rows: Prisma.Sql,
+    rows: ReportRows,
     o: { sort: Sort; limit: number; after: ReportCursor | null },
   ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
     const terms = this.order(run, ds, o.sort);
-    const sql = this.pageSql(terms, Prisma.sql`(${rows})`, { limit: o.limit + 1, after: o.after });
-    const list = await this.hashed(tx, true, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
+    const sql = this.pageSql(terms, Prisma.sql`(${rows.sql})`, { limit: o.limit + 1, after: o.after });
+    const list = await this.hashed(tx, rows.hashed, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     const shown = list.slice(0, o.limit);
     const last = list.length > o.limit ? shown[shown.length - 1]! : null;
     return {

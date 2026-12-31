@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { OutboxDispatcher } from '../../src/notifications/outbox-dispatcher.js';
 import type { StepRound } from '../../src/jobs/tenant-steps.job.js';
 import { TargetShortfall } from '../../src/insights/shortfall.js';
 import { ROLE_TEMPLATES } from '../../prisma/seed-rbac.js';
@@ -135,8 +136,9 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
         tenantId,
         listId: list.id,
         code: 'SKM',
-        labels: { en: 'Distance' },
-        metadata: { kpiKey: KM, unit: 'KM' },
+        labels: { en: 'Distance', hi: 'दूरी', mr: 'अंतर' },
+        // P11-B191: typed as metres; the KPI counts km, so every place shows km (the stored text stays)
+        metadata: { kpiKey: KM, unit: 'M' },
       },
     });
     const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key: 'target', isPublished: true } });
@@ -243,15 +245,51 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
       .get(`/api/v1/admin/targets/achievement?periodId=${f.periods.week}&periodKind=WEEK&userId=${ids.P}`)
       .set(p.headers);
     expect(screen.status, JSON.stringify(screen.body)).toBe(200);
-    const item = (screen.body.data as { items: { typeCode: string; actual: number; target: number }[] }).items.find(
-      (i) => i.typeCode === 'SKM',
-    )!;
+    const item = (
+      screen.body.data as { items: { typeCode: string; actual: number; target: number; type: { unit: string } }[] }
+    ).items.find((i) => i.typeCode === 'SKM')!;
     expect([item.actual, item.target]).toEqual([30, 100]);
+    // P11-B191: the unit of the KPI behind the type, not the typed "M" — on the screen and on the card
+    expect(item.type.unit).toBe('DISTANCE');
+    const card = await h
+      .http()
+      .post('/api/v1/kpis/values')
+      .set(p.headers)
+      .send({
+        codes: ['gap'],
+        targetType: 'SKM',
+        subject: { kind: 'USER', id: ids.P },
+        period: { periodId: f.periods.week },
+      });
+    expect(card.status, JSON.stringify(card.body)).toBe(200);
+    expect((card.body.data as { items: { unit: string }[] }).items.map((i) => i.unit)).toEqual(['DISTANCE']);
+    // P11-B190: every language of the type and the figures with their unit, worded when the notice is written
     expect(mine).toMatchObject({
       templateKey: 'target.shortfall',
       recipients: [ids.P],
-      data: { metric: 'Distance', achieved: 30, target: 100 },
+      data: {
+        metric: { en: 'Distance', hi: 'दूरी', mr: 'अंतर' },
+        achieved: { figure: 30, unit: 'DISTANCE', rounding: 'floor' },
+        target: { figure: 100, unit: 'DISTANCE', rounding: 'ceil' },
+      },
       link: { route: 'targets', params: { periodId: f.periods.week, subjectKind: 'USER', subjectId: ids.P } },
+    });
+  });
+
+  it("the notice in each language: the organization's word for a target, km, and the figures as on the screen", async () => {
+    // P11-B190: the organization calls a target "Goal"; the owner's notice is written in all its languages
+    await h.owner.tenantTerminology.create({
+      data: { tenantId: f.tenantId, key: 'target', labels: { en: 'Goal', hi: 'उद्देश्य', mr: 'उद्दिष्ट' } },
+    });
+    await h.app.get(OutboxDispatcher).drain(new Date(FIX.now), { tenantId: f.tenantId });
+    const n = await h.owner.notification.findFirstOrThrow({
+      where: { tenantId: f.tenantId, userId: ids.P, templateKey: 'target.shortfall' },
+    });
+    expect(n.titleLabels).toMatchObject({ en: 'Goal shortfall', hi: 'उद्देश्य: प्रगति कम', mr: 'उद्दिष्ट: प्रगती कमी' });
+    expect(n.bodyLabels).toMatchObject({
+      en: 'Distance: 30 km of 100 km so far',
+      hi: 'दूरी: अब तक 100 कि.मी. में से 30 कि.मी.',
+      mr: 'अंतर: आतापर्यंत 30 कि.मी., उद्दिष्ट 100 कि.मी.',
     });
   });
 
@@ -420,5 +458,54 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     expect(
       await h.owner.outboxEvent.count({ where: { tenantId: f.tenantId, aggregateType: 'target_shortfall' } }),
     ).toBe(5);
+  });
+
+  it("the unit of a type: the KPI's for km, minutes and percent; the typed text for an own formula (P11-B191)", async () => {
+    const { tenantId } = f;
+    const o = h.owner;
+    const admin = await webLogin(h, f.T.code, f.T.adminEmail, DEMO_PASSWORD);
+    const own = async (code: string, unit: string, formula: object) => {
+      const labels = { en: code, hi: code, mr: code };
+      const r = await send('post', '/admin/kpi-definitions', { code, labels, unit, formula }, admin);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    };
+    // minutes as they are; "hours" by a weight; metres by a scale
+    await own('x_sf_minutes', 'DURATION', { kind: 'SUM', numerator: { worked_minutes: 1 } });
+    await own('x_sf_hours', 'DURATION', { kind: 'SUM', numerator: { worked_minutes: 0.0167 } });
+    await own('x_sf_metres', 'DISTANCE', { kind: 'SUM', numerator: { distance_km: 1 }, scale: 1000 });
+    const list = await o.masterList.findFirstOrThrow({ where: { tenantId, key: 'target_type' } });
+    const w = await o.workflowDefinition.findFirstOrThrow({ where: { tenantId, key: 'target', isPublished: true } });
+    for (const [code, kpiKey, unit] of [
+      ['SMIN', 'x_sf_minutes', 'Hours'],
+      ['SHRS', 'x_sf_hours', 'Hours'],
+      ['SMTR', 'x_sf_metres', 'M'],
+    ] as const) {
+      await o.masterValue.create({
+        data: { tenantId, listId: list.id, code, labels: { en: code }, metadata: { kpiKey, unit } },
+      });
+      await o.target.create({
+        data: {
+          tenantId,
+          periodId: f.periods.week,
+          nodeId: gs,
+          typeCode: code,
+          value: 10,
+          status: 'PUBLISHED',
+          publishedAt: D('2027-01-02'),
+          workflowVersion: w.version,
+        },
+      });
+    }
+    const r = await h.http().get(`/api/v1/admin/targets?periodId=${f.periods.week}&nodeId=${gs}`).set(admin.headers);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const units = Object.fromEntries(
+      (r.body.data as { typeCode: string; type: { unit: string } }[]).map((t) => [t.typeCode, t.type.unit]),
+    );
+    expect(units).toEqual({ SKM: 'DISTANCE', SMIN: 'DURATION', SHRS: 'Hours', SMTR: 'M' });
+    // the stored text is never changed
+    const stored = await o.masterValue.findMany({
+      where: { tenantId, listId: list.id, code: { in: ['SKM', 'SMIN'] } },
+    });
+    expect(stored.map((v) => (v.metadata as { unit: string }).unit).sort()).toEqual(['Hours', 'M']);
   });
 });

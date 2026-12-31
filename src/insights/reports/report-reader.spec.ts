@@ -87,7 +87,7 @@ describe('rows that belong to no person', () => {
   it('shows only what the dataset opens, also when something is searched', async () => {
     const reader = new ReportReader({} as ReportAccess, {} as FigureReader);
     for (const q of [undefined, '50%_']) {
-      const sql = await reader.rows({} as Tx, { def: definition() } as unknown as ReportRun, records, q);
+      const { sql } = await reader.rows({} as Tx, { def: definition() } as unknown as ReportRun, records, q);
       expect(sql.sql).toMatch(/WHERE s\.kind = \?/);
       expect(sql.values).toEqual(['mine', ...(q ? ['%50\\%\\_%'] : [])]);
     }

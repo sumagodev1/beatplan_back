@@ -171,6 +171,63 @@ describe('builder catalogue: registry (§5.2)', () => {
     expect(sql.sql).not.toContain('note');
     expect(sql.values).toContain('note');
   });
+
+  it('custom fields named like a position: LOCATION on records of a person, not offered on tasks (P11-B192)', () => {
+    const raw = [
+      { key: 'lat', type: 'number' },
+      { key: 'latitude', type: 'decimal' },
+      { key: 'checkInLat', type: 'number' },
+      { key: 'long', type: 'number' },
+      { key: 'lng', type: 'text' },
+      { key: 'gpsLongitude', type: 'qr' },
+      { key: 'accuracyM', type: 'number' },
+      { key: 'spot', type: 'geo' },
+      { key: 'amount', type: 'number' },
+      { key: 'note', type: 'text' },
+    ] as never[];
+    const person = new Map(customFields(raw, 'custom.', 'PERSON').map((f) => [f.key, f]));
+    for (const k of [
+      'lat',
+      'latitude',
+      'checkInLat',
+      'long',
+      'lng',
+      'gpsLongitude',
+      'accuracyM',
+      'spot.lat',
+      'spot.lng',
+    ])
+      expect(person.get(`custom.${k}`), k).toMatchObject({
+        sensitivity: 'LOCATION',
+        requires: [PERM.gpsTimelineView],
+        module: 'gps_tracking',
+      });
+    // a number kept as text reads as a number, so that no filter or value of the text form passes by
+    expect(person.get('custom.lng')!.type).toBe('number');
+    expect(person.get('custom.amount')!.sensitivity).toBe('NONE');
+    expect(person.get('custom.note')!.sensitivity).toBe('NONE');
+    // a LOCATION field is closed without gps.timeline.view and takes no aggregate (query plan)
+    expect(fieldOpen(person.get('custom.checkInLat')!, viewer(['report.builder.use']))).toBe(false);
+
+    const task = customFields(raw, 'custom.', 'NONE').map((f) => f.key);
+    expect(task.sort()).toEqual(['custom.amount', 'custom.note']);
+
+    // places of things (customers, entity records): only geo fields are LOCATION, as before
+    const thing = new Map(customFields(raw, 'data.').map((f) => [f.key, f]));
+    expect(thing.get('data.lat')!.sensitivity).toBe('NONE');
+    expect(thing.get('data.spot.lat')!.sensitivity).toBe('LOCATION');
+  });
+
+  it('the core datasets say how places in their custom fields are read', () => {
+    const by = new Map(CORE_DATASETS.map((d) => [d.key, d]));
+    expect(by.get('visit')!.customPlaces).toBe('PERSON');
+    expect(by.get('expense_claim')!.customPlaces).toBe('PERSON');
+    expect(by.get('task')!.customPlaces).toBe('NONE');
+    // a new dataset of a person's records must say it: only places of things and of the record may leave it out
+    for (const d of CORE_DATASETS)
+      if (d.customTarget && !['customer', 'user', 'plan'].includes(d.customTarget))
+        expect(d.customPlaces, d.key).toBeDefined();
+  });
 });
 
 describe('review of af6496f', () => {

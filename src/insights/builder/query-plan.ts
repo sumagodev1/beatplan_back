@@ -28,7 +28,8 @@ import type { BuilderTexts } from './builder-texts.js';
  * - A name in the SQL comes only from the catalogue or from here (`f0`, `g1`, `a2`): a field key of the request is only
  *   ever looked up. Every value is a parameter.
  * - Every column, filter, group, aggregate and sort is checked for the field's sensitivity: own query → 403
- *   FIELD_NOT_ALLOWED; a stored view (§5.4) leaves out its columns and aggregates (`hidden`), the rest is refused.
+ *   FIELD_NOT_ALLOWED; a stored view (§5.4) leaves out its columns, groups, aggregates, rollups and sorts on such a
+ *   field (`hidden`, each name once), a filter on one is refused.
  * - Scope is part of the SQL (`scope` of the caller); aggregates and subtotals count rows in scope only.
  */
 export type Query = z.output<typeof ReportQuery>;
@@ -180,6 +181,9 @@ export function plan(
     issues.push({ path, code, ...(params ? { params } : {}) });
   };
   const hidden: string[] = [];
+  /** References of a stored view that were left out (a column's field, `aggregate:<n>`, `rollup:<n>`): a sort or a chart
+   * series on them goes with them (P11-B192) */
+  const leftOut = new Set<string>();
   const label = (f: FieldDef) => texts.text(f.labels, f.term);
   // §5.4: "with the label (or 'a field')": a restricted field of the organization does not even say its name
   const refusedName = (f: FieldDef) => (f.sensitivity === 'RESTRICTED' ? 'a field' : label(f));
@@ -239,16 +243,25 @@ export function plan(
   const groups: Group[] = [];
   q.columns.forEach((c, i) => {
     const path = `columns.${i}.field`;
+    const before = hidden.length;
     const f = lookup(c.field, path, true);
-    if (!f) return;
+    if (!f) {
+      if (hidden.length > before) leftOut.add(c.field);
+      return;
+    }
     if (outputs.some((o) => o.key === f.key)) return issue(path, 'DUPLICATE');
     const s = slot(f);
     outputs.push({ key: f.key, label: c.label ?? label(f), type: f.type, kind: 'FIELD', alias: s.alias, field: f });
   });
   q.groupBy.forEach((g, i) => {
     const path = `groupBy.${i}.field`;
-    const f = lookup(g.field, path);
-    if (!f) return;
+    const before = hidden.length;
+    // a stored view: a group of a field I may not open is left out, as in its detail (P11-B197)
+    const f = lookup(g.field, path, true);
+    if (!f) {
+      if (hidden.length > before) leftOut.add(g.field);
+      return;
+    }
     if (!groupableOf(f)) return issue(path, 'NOT_GROUPABLE');
     if (g.bucket && !isDate(f.type)) return issue(`groupBy.${i}.bucket`, 'NOT_A_DATE_FIELD');
     if (groups.some((x) => x.s.f.key === f.key)) return issue(path, 'DUPLICATE');
@@ -284,8 +297,12 @@ export function plan(
       outputs.push(out);
       return;
     }
+    const before = hidden.length;
     const f = lookup(a.field, `${path}.field`, true);
-    if (!f) return;
+    if (!f) {
+      if (hidden.length > before) leftOut.add(`aggregate:${i}`);
+      return;
+    }
     // §5.3: AVG of a percentage is refused (and SUM: a sum of percentages means nothing)
     if (!aggregatesOf(f).includes(a.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: a.fn });
     const s = slot(f);
@@ -319,8 +336,10 @@ export function plan(
     const relLabel = texts.text(rel.labels);
     // related records need the person's keys and scope too: a column of a stored view is left out, else refused
     const closed = (name: string) => {
-      if (mode === 'STORED') hidden.push(name);
-      else
+      if (mode === 'STORED') {
+        hidden.push(name);
+        leftOut.add(`rollup:${i}`);
+      } else
         throw new AppError('FORBIDDEN', 'You may not use these records', {
           reason: 'FIELD_NOT_ALLOWED',
           field: name === 'a field' ? null : r.relation,
@@ -426,6 +445,8 @@ export function plan(
   const sortSlots: { s: Slot; dir: 'ASC' | 'DESC' }[] = [];
   q.sort.forEach((x, i) => {
     const path = `sort.${i}.by`;
+    // a stored view: the order by a part that was left out goes with it
+    if (leftOut.has(x.by)) return;
     const out = outputs.find((o) => o.key === x.by);
     if (out) {
       if (out.field && (out.kind === 'FIELD' || out.kind === 'GROUP') && !sortableOf(out.field))
@@ -434,20 +455,28 @@ export function plan(
       return;
     }
     if (x.by.startsWith('aggregate:') || x.by.startsWith('rollup:')) return issue(path, 'UNKNOWN_FIELD');
-    // a field that is not shown: only rows can be ordered by it, and only with its permission
-    const f = lookup(x.by, path);
-    if (!f) return;
+    // a field that is not shown: only rows can be ordered by it, and only with its permission (a stored view: the order
+    // goes and the field is named, as in its detail and copy)
+    const before = hidden.length;
+    const f = lookup(x.by, path, true);
+    if (!f) {
+      if (hidden.length > before) leftOut.add(x.by);
+      return;
+    }
     if (grouped) return issue(path, 'NOT_IN_GROUPS');
     if (!sortableOf(f)) return issue(path, 'NOT_SORTABLE');
     sortSlots.push({ s: slot(f), dir: x.dir });
   });
 
   // ── chart ──────────────────────────────────────────────
-  if (q.chart) {
+  // a stored view: a series of an aggregate that was left out goes with it, the chart with its last series or its group
+  const ys = q.chart ? q.chart.y.filter((y) => !leftOut.has(y)) : [];
+  const chart = q.chart && ys.length && !leftOut.has(q.chart.x) ? { ...q.chart, y: ys } : null;
+  if (chart) {
     if (!groups.length) issue('chart', 'NEEDS_GROUPS');
     else {
-      if (!groups.some((g) => g.out.key === q.chart!.x)) issue('chart.x', 'UNKNOWN_FIELD');
-      q.chart.y.forEach((y, i) => {
+      if (!groups.some((g) => g.out.key === chart.x)) issue('chart.x', 'UNKNOWN_FIELD');
+      chart.y.forEach((y, i) => {
         const a = aggs.find((x) => x.out.key === y && x.out.kind === 'AGGREGATE');
         if (!a) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
         // §4.2d: no chart series of a limited distance (MIN / MAX of it); a count of rows is no distance
@@ -581,7 +610,7 @@ export function plan(
   return {
     ds,
     used,
-    hidden,
+    hidden: [...new Set(hidden)],
     grouped,
     outputs,
     days,
@@ -602,7 +631,7 @@ export function plan(
     rollupOwners,
     count,
     values,
-    chart: q.chart ?? null,
+    chart,
   };
 }
 
@@ -803,12 +832,6 @@ function aggregateSql(a: Agg): Prisma.Sql {
   }
 }
 
-/**
- * Groups with subtotals per level (§5.3): GROUP BY ROLLUP. `__level` = the number of group fields a row has (0 = the
- * totals). Rows are ordered level by level, the subtotal of a group before its members; a level is ordered by its own
- * value, or by an aggregate of its subtotal row when the sort says so. `__groups` = groups of the finest level, so that
- * more than the limit is refused instead of shown in part.
- */
 /** The rows of a grouped file without their order: the groups of every level (not the totals); aggregates alone: one */
 function groupedCount(inner: Prisma.Sql, filtered: Prisma.Sql, groups: Group[], ctx: SourceContext) {
   const n = groups.length;
@@ -823,6 +846,12 @@ function groupedCount(inner: Prisma.Sql, filtered: Prisma.Sql, groups: Group[], 
     )}) > 0`;
 }
 
+/**
+ * Groups with subtotals per level (§5.3): GROUP BY ROLLUP. `__level` = the number of group fields a row has (0 = the
+ * totals). Rows are ordered level by level, the subtotal of a group before its members; a level is ordered by its own
+ * value, or by an aggregate of its subtotal row when the sort says so. `__groups` = groups of the finest level, so that
+ * more than the limit is refused instead of shown in part.
+ */
 function groupedSql(
   inner: Prisma.Sql,
   filtered: Prisma.Sql,

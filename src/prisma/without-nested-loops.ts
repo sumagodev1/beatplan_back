@@ -11,6 +11,8 @@ export async function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>): Prom
   await tx.$executeRaw`SAVEPOINT without_loops`;
   try {
     await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+    // a nested loop that cannot be avoided gets a very high cost, for which PostgreSQL would compile the statement first
+    await tx.$executeRaw`SET LOCAL jit = off`;
     return await ask();
   } finally {
     // a rollback, not only a release: that would keep the setting. A lost connection has nothing left to undo

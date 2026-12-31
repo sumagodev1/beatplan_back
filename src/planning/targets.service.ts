@@ -23,6 +23,7 @@ import {
   type TargetAllocation,
 } from '../generated/prisma/client.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import { targetUnit, unitSources } from '../insights/kpi/target-unit.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -30,7 +31,7 @@ import { KpiEngine, type KpiDef, type Measures, type Subject, subjectKey } from 
 import { periodBounds, periodLabel, type PeriodKind } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
-import { masterValues } from './planning-masters.js';
+import { type MasterEntry, masterValues } from './planning-masters.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { type FigureCaller, TargetFigures, type TargetFigure } from './target-figures.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
@@ -96,17 +97,26 @@ export class TargetsService implements OnModuleInit {
 
   async types(tx: Tx): Promise<Map<string, TypeInfo>> {
     const m = await masterValues(tx, 'target_type');
+    const keyOf = (v: MasterEntry) => (typeof v.metadata.kpiKey === 'string' ? v.metadata.kpiKey : null);
+    const kpis = await unitSources(
+      tx,
+      [...m.values()].map(keyOf).filter((k): k is string => !!k),
+    );
     return new Map(
-      [...m.values()].map((v) => [
-        v.code,
-        {
-          code: v.code,
-          labels: v.labels,
-          unit: typeof v.metadata.unit === 'string' ? v.metadata.unit : 'COUNT',
-          aggregation: v.metadata.aggregation === 'AVG' ? 'AVG' : 'SUM',
-          kpiKey: typeof v.metadata.kpiKey === 'string' ? v.metadata.kpiKey : null,
-        },
-      ]),
+      [...m.values()].map((v) => {
+        const kpiKey = keyOf(v);
+        return [
+          v.code,
+          {
+            code: v.code,
+            labels: v.labels,
+            // P11-B191: the KPI's unit when its number is certainly in it (km, minutes, percent), else the typed text
+            unit: targetUnit(v.metadata.unit, kpiKey ? kpis.get(kpiKey) : undefined, 'COUNT'),
+            aggregation: v.metadata.aggregation === 'AVG' ? 'AVG' : 'SUM',
+            kpiKey,
+          },
+        ];
+      }),
     );
   }
 
@@ -685,7 +695,9 @@ export class TargetsService implements OnModuleInit {
           input.value,
           kids.map((k, i) => ({ key: String(i), value: num(k.value), ownAllocated: 0 })),
         );
-        if (type.unit === 'PERCENT' && input.value > 100)
+        // only a new value: a draft above 100 from before P11-B191 (a type typed otherwise on a percentage KPI) keeps
+        // saving its note, which the web sends with the value unchanged
+        if (type.unit === 'PERCENT' && input.value > 100 && input.value !== num(t.value))
           throw invalid('A percentage target is at most 100', [
             { path: 'value', code: 'OUT_OF_RANGE', params: { max: 100 } },
           ]);

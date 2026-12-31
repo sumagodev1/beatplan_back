@@ -7,8 +7,10 @@ import { Prisma } from '../generated/prisma/client.js';
 
 /** A MISSED exception was raised on the item, or on the item it was carried forward from. */
 export function missedExceptionSql(item: Prisma.Sql): Prisma.Sql {
-  return Prisma.sql`EXISTS (SELECT 1 FROM exception_events e
-                    WHERE e.plan_item_id IN (${item}.id, ${item}.source_item_id) AND e.kind = 'MISSED')`;
+  // two plain lookups: for a list of two PostgreSQL without statistics reads all exceptions of the organization per item
+  const of = (id: string) => Prisma.sql`EXISTS (SELECT 1 FROM exception_events e
+                    WHERE e.plan_item_id = ${item}.${Prisma.raw(id)} AND e.kind = 'MISSED')`;
+  return Prisma.sql`(${of('id')} OR ${of('source_item_id')})`;
 }
 
 /** Pending: waiting (PENDING), or still PLANNED on a day before today. */

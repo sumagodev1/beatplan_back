@@ -12,40 +12,53 @@ import { visitPlannedSql } from '../../visits/visit-counts.js';
  */
 const NONE = Prisma.empty;
 
-/** States of a visit that count as done, by the category in the workflow version of the visit. */
-const doneStates = Prisma.sql`
-  SELECT wd.version, s ->> 'code' AS code FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
-   WHERE wd.key = 'visit' AND s ->> 'category' = 'DONE'`;
-
 /**
- * Two parts of a WITH list, `done` and `vv`: visits (alias `v`) with their planned date as day, category DONE, never a
- * rejected unplanned visit.
+ * `version` and `code` of the states of this category. Not joined with the states of the version: that is always a
+ * nested loop, and where these are forbidden (`withoutNestedLoops`) its cost hides that of everything else, so that
+ * PostgreSQL once read all visits in the order of their ids for one month (45 s).
  */
+export const statesSql = (workflow: string, category: string): Prisma.Sql => Prisma.sql`
+  SELECT st.version, st.state ->> 'code' AS code
+    FROM (SELECT wd.version, jsonb_array_elements(wd.definition -> 'states') AS state
+            FROM workflow_definitions wd WHERE wd.key = ${workflow}) st
+   WHERE st.state ->> 'category' = ${category}`;
+
+/** One part of a WITH list, `done`: the states of a visit that count as done, by the version of its workflow. */
+export const doneCte = Prisma.sql`done AS (${statesSql('visit', 'DONE')})`;
+/** Visit `v` counts: category DONE (`doneCte`), never a rejected unplanned visit. */
+export const countedVisitSql = Prisma.sql`(NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
+  AND (v.workflow_version, v.status) IN (SELECT done.version, done.code FROM done))`;
+
+/** Two parts of a WITH list, `done` and `vv`: visits (alias `v`) that count, with their planned date as day. */
 export const countedVisitsCte = (from: Prisma.Sql, where: Prisma.Sql = NONE): Prisma.Sql => Prisma.sql`
-  done AS (${doneStates}),
+  ${doneCte},
   vv AS (
-    SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, ${visitPlannedSql(Prisma.sql`v`)} AS planned
+    SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, v.customer_id, v.duration_min,
+           ${visitPlannedSql(Prisma.sql`v`)} AS planned
       FROM ${from}
-     WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
-       AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) ${where})`;
+     WHERE v.deleted_at IS NULL AND ${countedVisitSql} ${where})`;
 
 /**
  * One part of a WITH list, `ii`: items (alias `i`) of plans in force (alias `pl`), weekly items and those of own daily
  * plans. `once` = this item is the one that counts for its visit (countedItemSql / plannedOnceSql, as the week closure).
+ * `few`: the plan is looked up per item; joined with hash joins only, PostgreSQL reads all plans ever made.
  */
 export const countedItemsCte = (
   liveKeys: readonly string[],
   from: Prisma.Sql,
   where: Prisma.Sql = NONE,
+  few = false,
 ): Prisma.Sql => Prisma.sql`
   ii AS (
-    SELECT i.id, i.user_id, i.date, i.item_type, i.state,
+    SELECT i.id, i.user_id, i.date, i.item_type, i.state, i.plan_id, i.customer_id, i.beat_id, i.visit_id, i.sequence,
+           i.time_from, i.time_to, i.source_item_id,
            ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, [...liveKeys])} AS once,
            ${missedExceptionSql(Prisma.sql`i`)} AS missed_ex,
            EXISTS (SELECT 1 FROM carry_forward_records cf
                     WHERE cf.from_item_id = i.id AND cf.decision = 'CARRY_FORWARD') AS carried
       FROM ${from}
-      JOIN plans pl ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
+      JOIN ${few ? Prisma.sql`LATERAL (SELECT p.* FROM plans p WHERE p.id = i.plan_id OFFSET 0)` : Prisma.sql`plans`} pl
+           ON pl.id = i.plan_id AND pl.deleted_at IS NULL AND ${countedItemSql(Prisma.sql`i`, Prisma.sql`pl`)}
            AND (pl.workflow_version || ':' || pl.status) = ANY(${liveKeys}::text[])
      WHERE i.deleted_at IS NULL ${where})`;
 

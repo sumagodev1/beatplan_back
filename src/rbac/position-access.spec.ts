@@ -7,6 +7,7 @@ import {
   GPS_MODULE,
   geoKeysOf,
   hidePositions,
+  isPositionName,
   limitDistance,
   limitGeofence,
   limitRecord,
@@ -191,6 +192,73 @@ describe('place of other people at check-in (§4.2d)', () => {
     expect(hidePositions({ shop: { lat: null, lng: null } })).toEqual({
       value: { shop: { lat: null, lng: null } },
       hidden: false,
+    });
+  });
+
+  it('position names the web makes from labels are positions; harmless words stay (P11-B197 review F1)', () => {
+    const places = [
+      'shop_latitude',
+      'shop_longitude',
+      'shop_lon',
+      'shop_long',
+      'shopLong',
+      'shopLatitude',
+      'shopLon',
+      'gps',
+      'gps_location',
+      'gpsLocation',
+      'coords',
+      'coordinates',
+      'latitude_1',
+      'lat2',
+      'lng_2',
+      'long1',
+      'lat',
+      'checkInLat',
+      'accuracy_m',
+    ];
+    for (const k of places) expect(isPositionName(k), k).toBe(true);
+    const words = [
+      'position',
+      'shelf_position',
+      'long_description',
+      'longDescription',
+      'geo',
+      'region',
+      'belong',
+      'along',
+      'colon',
+      'salon',
+      'latest',
+      'longest',
+      'gpsEnabled',
+      'gps_ok',
+      'coordinator',
+      'platform',
+      'flat',
+    ];
+    for (const k of words) expect(isPositionName(k), k).toBe(false);
+    // a document: the numbers under these names go, the words stay
+    const { value, hidden } = hidePositions({
+      custom: {
+        shop_latitude: 19.07,
+        shop_longitude: '72.87',
+        lat2: 19.1,
+        gps: [19.07, 72.87],
+        position: 4,
+        geo: 'West',
+        long_description: 'Long text',
+      },
+    });
+    expect(hidden).toBe(true);
+    expect(value.custom).toEqual({
+      shop_latitude: null,
+      shop_longitude: null,
+      lat2: null,
+      gps: null,
+      position: 4,
+      geo: 'West',
+      long_description: 'Long text',
     });
   });
 
