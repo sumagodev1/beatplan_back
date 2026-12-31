@@ -498,7 +498,10 @@ export class ReportReader {
     return this.figures.structureReady(tx, { subject: { kind: 'ORG' }, filters: run.filters, limit: null });
   }
 
-  /** The statements of a dataset with `once` join several results that PostgreSQL makes on the way: with hash joins. */
+  /**
+   * With hash joins: a statement that goes through all rows of a report, or that joins several results PostgreSQL makes
+   * on the way (a dataset with `once`).
+   */
   hashed<T>(tx: Tx, once: boolean, ask: () => Promise<T>): Promise<T> {
     return once ? withoutNestedLoops(tx, ask) : ask();
   }
@@ -542,9 +545,11 @@ export class ReportReader {
       );
       [head, list] = [first as Head, rest];
     } else {
-      [head] = (await tx.$queryRaw<Head[]>`SELECT ${totals}`) as [Head];
-      if (o.chart || o.people) head = { ...head, ...(await tx.$queryRaw<Head[]>`SELECT ${points}, ${people}`)[0] };
-      list = o.offset < Number(head.__totals.n) ? await tx.$queryRaw<Rows>`${this.pageSql(terms, from, o)}` : [];
+      // each of these goes through every row: without statistics PostgreSQL compares each of them with every person
+      const ask = <T>(sql: Prisma.Sql) => this.hashed(tx, true, () => tx.$queryRaw<T[]>`${sql}`);
+      [head] = (await ask<Head>(Prisma.sql`SELECT ${totals}`)) as [Head];
+      if (o.chart || o.people) head = { ...head, ...(await ask<Head>(Prisma.sql`SELECT ${points}, ${people}`))[0] };
+      list = o.offset < Number(head.__totals.n) ? await ask<Record<string, unknown>>(this.pageSql(terms, from, o)) : [];
     }
     return {
       totals: this.totalsOf(run, ds, head.__totals),
@@ -558,7 +563,7 @@ export class ReportReader {
   async totals(tx: Tx, run: ReportRun, ds: ReportDataset, rows: Prisma.Sql): Promise<Totals & { people: string[] }> {
     const people = Prisma.sql`array_agg(DISTINCT r.user_id::text) FILTER (WHERE r."__row" AND r.user_id IS NOT NULL) AS "__people"`;
     const sql = this.totalsSql(run, ds, Prisma.sql`(${rows})`, [people]);
-    const [t] = await this.hashed(tx, isOnce(ds, run), () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
+    const [t] = await this.hashed(tx, true, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     return { ...this.totalsOf(run, ds, t!), people: (t!.__people as string[] | null) ?? [] };
   }
 
@@ -719,7 +724,7 @@ export class ReportReader {
   ): Promise<{ rows: RawRow[]; next: ReportCursor | null }> {
     const terms = this.order(run, ds, o.sort);
     const sql = this.pageSql(terms, Prisma.sql`(${rows})`, { limit: o.limit + 1, after: o.after });
-    const list = await this.hashed(tx, isOnce(ds, run), () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
+    const list = await this.hashed(tx, true, () => tx.$queryRaw<Record<string, unknown>[]>`${sql}`);
     const shown = list.slice(0, o.limit);
     const last = list.length > o.limit ? shown[shown.length - 1]! : null;
     return {
