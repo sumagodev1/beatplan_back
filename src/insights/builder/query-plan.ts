@@ -328,6 +328,9 @@ export function plan(
           path,
         });
     };
+    // P11-B181: positions of other records are no figure of a rollup, for anybody: not a value, not a limit, not a count
+    // of records that are location data (asking again with other limits would reveal them, and nothing is logged)
+    if (rd.location) return issue(`${path}.relation`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
     if (!(opts.relatedOpen?.(rd) ?? false)) return closed(relLabel);
     if (r.fn === 'COUNT_DISTINCT') return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
     const byRel = new Map(rd.fields.map((f) => [f.key, f]));
@@ -344,8 +347,7 @@ export function plan(
       f = byRel.get(r.field);
       if (!f) return issue(`${path}.field`, 'UNKNOWN_FIELD');
       // P11-B181: a position over other records has no meaning as a sum or minimum, for anybody (and needs no log)
-      if (f.sensitivity === 'LOCATION' || rd.location)
-        return issue(`${path}.field`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
+      if (f.sensitivity === 'LOCATION') return issue(`${path}.field`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
       if (!fieldOpen(f, viewer)) return closed(refusedName(f));
       if (!aggregatesOf(f).includes(r.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
       // §4.2d: no rollup of a limited distance over other records (its rows are not in the answer to be limited)
@@ -359,6 +361,11 @@ export function plan(
       const g = byRel.get(x.field);
       if (!g) {
         issue(`${fp}.field`, 'UNKNOWN_FIELD');
+        continue;
+      }
+      // a limit on a position of other records reveals it by asking again (P11-B181)
+      if (g.sensitivity === 'LOCATION') {
+        issue(`${fp}.field`, 'AGGREGATE_NOT_ALLOWED', { fn: r.fn });
         continue;
       }
       // a limit on a value one may not see tells something about it: refused, also in a stored view

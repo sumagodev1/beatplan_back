@@ -81,6 +81,14 @@ describe('subjects of a file with their openings (§6.6)', () => {
     expect(withBits({ userIds: v.userIds, customerIds: [], nodeIds: v.nodeIds }, storedBits(v))).toEqual(v);
   });
 
+  it('a source that read only a part of the owners makes the set full (the file is held against its hash)', () => {
+    const set = new SubjectSet(10);
+    expect(set.add({ userIds: ['a'], customerIds: [], nodeIds: [] })).toBe(true);
+    expect(set.add({ userIds: ['b'], customerIds: [], nodeIds: [], tooMany: true })).toBe(false);
+    expect(set.add({ userIds: ['c'], customerIds: [], nodeIds: [] })).toBe(false);
+    expect(set.view()).toEqual({ userIds: [], customerIds: [], nodeIds: [], bits: {} });
+  });
+
   it('the limit counts subjects, however many openings they have', () => {
     const set = new SubjectSet(2);
     expect(set.add({ ...none, customerIds: ['c1', 'c2'], bits: { c1: 0b11111, c2: 0b10 } })).toBe(true);

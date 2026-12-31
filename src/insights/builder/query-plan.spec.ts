@@ -79,4 +79,41 @@ describe('query plan: the check-in distance (METERS)', () => {
       ).toEqual(['rollups.0.fn AGGREGATE_NOT_ALLOWED']);
     expect(await issuesOf(people, { ...cols, rollups: [{ relation: 'visits', fn: 'COUNT' }] })).toEqual([]);
   });
+  it('positions of other records: no rollup of them, no limit on them, no rollup over location data (P11-B181)', async () => {
+    const cols = { columns: [{ field: 'name' }] };
+    for (const fn of ['MIN', 'MAX', 'COUNT'])
+      expect(await issuesOf(people, { ...cols, rollups: [{ relation: 'visits', fn, field: 'check_in_lat' }] })).toEqual(
+        ['rollups.0.field AGGREGATE_NOT_ALLOWED'],
+      );
+    for (const op of ['gt', 'lt'])
+      expect(
+        await issuesOf(people, {
+          ...cols,
+          rollups: [{ relation: 'visits', fn: 'COUNT', filters: [{ field: 'check_in_lat', op, value: 19 }] }],
+        }),
+      ).toEqual(['rollups.0.filters.0.field AGGREGATE_NOT_ALLOWED']);
+    const located: DatasetDef = { ...people, relations: [{ ...people.relations![0]!, key: 'gps' }] };
+    const texts = await BuilderTexts.load(noRows, 'en', [located, visit]);
+    const refused = () =>
+      plan(
+        located,
+        ReportQuery.parse({ dataset: located.key, ...cols, rollups: [{ relation: 'gps', fn: 'COUNT' }] }),
+        viewer,
+        ctx,
+        texts,
+        'STORED',
+        {
+          related: () => ({ ...visit, location: true }),
+          relatedOpen: () => true,
+        },
+      );
+    expect(refused).toThrow(AppError);
+    try {
+      refused();
+    } catch (e) {
+      expect((e as AppError).details).toEqual([
+        expect.objectContaining({ path: 'rollups.0.relation', code: 'AGGREGATE_NOT_ALLOWED' }),
+      ]);
+    }
+  });
 });

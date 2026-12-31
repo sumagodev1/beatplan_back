@@ -406,6 +406,10 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     };
   }
 
+  ended(job: { id: string; attempt: number }): void {
+    this.logged.delete(`${job.id}:${job.attempt}`);
+  }
+
   /**
    * The totals of a grouped file (its first row), and the people behind them (all of the groups'): those who came after
    * the rows were read are noted too.
@@ -418,9 +422,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
         : {};
     const g = o.grant.g;
     const { p, scope, related } = g;
-    const job = `${o.job.id}:${o.job.attempt}`;
-    const logged = this.logged.get(job);
-    this.logged.delete(job);
+    const logged = this.logged.get(`${o.job.id}:${o.job.attempt}`);
     if (!p.grouped || !p.outputs.some((x) => x.kind === 'GROUP')) return {};
     const [first] = await this.builder.readFor(tx, () =>
       tx.$queryRaw<BuilderRow[]>(p.sql(scope, { offset: 0, limit: 1 }, related)),
@@ -581,7 +583,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
    * file), each rollup with the place of its opening; at most one more than a file notes (above it, its hash is kept).
    */
   private async rolled(tx: Tx, g: BuilderGrant, d: BuilderDefinition, parents: readonly string[] | null) {
-    const out: { bit: number; cols: OwnerColumn[]; owners: Owner[] }[] = [];
+    const out: { bit: number; cols: OwnerColumn[]; owners: Owner[]; full: boolean }[] = [];
     if (parents?.length === 0) return out;
     const { p, scope, related } = g;
     const max = this.config.EXPORT_JOB_MAX_SUBJECTS + 1;
@@ -597,7 +599,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
            WHERE ${any ? this.ownerOpen(g, g.rollupOpen[j]!, r.ownerColumns) : Prisma.sql`TRUE`}
            LIMIT ${max}`,
       );
-      out.push({ bit, cols: r.ownerColumns, owners });
+      out.push({ bit, cols: r.ownerColumns, owners, full: owners.length >= max });
     }
     return out;
   }
@@ -621,7 +623,9 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
          WHERE ${any ? this.ownerOpen(g, g.open, p.ownerColumns) : Prisma.sql`TRUE`}
          LIMIT ${max}`,
     );
-    return this.subjectsOf(tx, g, d, owners, await this.rolled(tx, g, d, null));
+    const s = await this.subjectsOf(tx, g, d, owners, await this.rolled(tx, g, d, null));
+    // as many pairs as were asked for: there may be more, and a list that leaves somebody out would let the file through
+    return owners.length >= max ? { ...s, tooMany: true } : s;
   }
 
   /** The people whose rows a grouped file reads (its location log), other than the person who asks */
@@ -640,7 +644,7 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
     g: BuilderGrant,
     d: BuilderDefinition,
     owners: readonly Owner[],
-    rolled: readonly { bit: number; cols: OwnerColumn[]; owners: Owner[] }[],
+    rolled: readonly { bit: number; cols: OwnerColumn[]; owners: Owner[]; full: boolean }[],
   ): Promise<ExportSubjects> {
     const sets = {
       user: new Map<string, number>(),
@@ -665,7 +669,8 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
         if (b !== 1) bits[id] = b;
         return id;
       });
-    return { userIds: ids(sets.user), customerIds: ids(sets.customer), nodeIds: ids(sets.node), bits };
+    const all = { userIds: ids(sets.user), customerIds: ids(sets.customer), nodeIds: ids(sets.node), bits };
+    return rolled.some((r) => r.full) ? { ...all, tooMany: true } : all;
   }
 
   private async openFor(tx: Tx, g: BuilderGrant, open: readonly Visible[], ids: readonly string[]) {

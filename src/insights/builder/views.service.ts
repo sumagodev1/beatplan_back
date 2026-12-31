@@ -239,12 +239,50 @@ export class ViewsService {
 
   private async maskBuilder(tx: Tx, m: Me, row: Row, d: DatasetDef) {
     const q = ReportQuery.parse(row.query);
-    const byKey = new Map(d.fields.map((f) => [f.key, f]));
     const owner = this.mine(m, row);
-    const texts = await BuilderTexts.load(tx, m.language, [d]);
+    const all = await loadDatasets(tx);
+    const related = (r: { relation: string }) => {
+      const rel = d.relations?.find((x) => x.key === r.relation);
+      return rel ? (all.find((x) => x.key === rel.dataset) ?? null) : null;
+    };
+    const rds = q.rollups.map(related);
+    const texts = await BuilderTexts.load(tx, m.language, [d, ...rds.filter((x): x is DatasetDef => x !== null)]);
     const dropped: string[] = [];
+    const filters = await this.maskFilters(tx, m, d, q.filters ?? [], owner, texts, 'filters', dropped);
+    // §5.4: the filters of a rollup the same way, with the fields of its related dataset (a dataset gone: all hidden)
+    const rollups: Query['rollups'] = [];
+    for (const [i, r] of q.rollups.entries()) {
+      const rd = rds[i];
+      if (!r.filters?.length) {
+        rollups.push(r);
+        continue;
+      }
+      const f = rd
+        ? await this.maskFilters(tx, m, rd, r.filters, owner, texts, `rollups.${i}.filters`, dropped)
+        : r.filters.map((x) => (x.value === undefined ? x : { ...x, value: HIDDEN as never }));
+      if (!rd) dropped.push('a field');
+      rollups.push({ ...r, filters: f });
+    }
+    return { query: { ...q, filters, rollups }, dropped };
+  }
+
+  /**
+   * One list of filters of dataset `d` as this person may read it: a field they may not use, and free text on a personal
+   * field of somebody else's view, is `{ hidden: true }`; an id outside their access `{ restricted: true }`.
+   */
+  private async maskFilters(
+    tx: Tx,
+    m: Me,
+    d: DatasetDef,
+    list: Query['filters'],
+    owner: boolean,
+    texts: BuilderTexts,
+    at: string,
+    dropped: string[],
+  ): Promise<Query['filters']> {
+    const byKey = new Map(d.fields.map((f) => [f.key, f]));
     const filters: Query['filters'] = [];
-    for (const [i, x] of (q.filters ?? []).entries()) {
+    for (const [i, x] of list.entries()) {
       const f = byKey.get(x.field);
       if (!f || x.value === undefined) {
         filters.push(x);
@@ -262,7 +300,7 @@ export class ViewsService {
         continue;
       }
       const ids = (Array.isArray(x.value) ? x.value : [x.value]).map(String);
-      const out = new Set(await this.outside(tx, m, d, f, ids, `filters.${i}.value`));
+      const out = new Set(await this.outside(tx, m, d, f, ids, `${at}.${i}.value`));
       if (!out.size) {
         filters.push(x);
         continue;
@@ -271,7 +309,7 @@ export class ViewsService {
       const value = Array.isArray(x.value) ? ids.map((v) => (out.has(v) ? RESTRICTED : v)) : RESTRICTED;
       filters.push({ ...x, value: value as never });
     }
-    return { query: { ...q, filters }, dropped };
+    return filters;
   }
 
   /** Ids of one filter that the openings of this dataset for this person would not show */
@@ -655,15 +693,20 @@ const isWithheld = (v: unknown): boolean =>
 function withoutWithheld(source: string, query: unknown): unknown {
   if (source === 'BUILDER') {
     const q = query as Query;
-    const filters: Query['filters'] = [];
-    for (const x of q.filters ?? []) {
-      if (Array.isArray(x.value)) {
-        const left = (x.value as unknown[]).filter((v) => !isWithheld(v));
-        if (left.length === x.value.length) filters.push(x);
-        else if (left.length && (x.op === 'in' || x.op === 'notIn')) filters.push({ ...x, value: left as never });
-      } else if (!isWithheld(x.value)) filters.push(x);
-    }
-    return { ...q, filters };
+    const clean = (list: Query['filters']) => {
+      const filters: Query['filters'] = [];
+      for (const x of list) {
+        if (Array.isArray(x.value)) {
+          const left = (x.value as unknown[]).filter((v) => !isWithheld(v));
+          if (left.length === x.value.length) filters.push(x);
+          else if (left.length && (x.op === 'in' || x.op === 'notIn')) filters.push({ ...x, value: left as never });
+        } else if (!isWithheld(x.value)) filters.push(x);
+      }
+      return filters;
+    };
+    // the rollups' filters as the query's (§5.4)
+    const rollups = (q.rollups ?? []).map((r) => (r.filters ? { ...r, filters: clean(r.filters) } : r));
+    return { ...q, filters: clean(q.filters ?? []), rollups };
   }
   const q = query as Standard;
   return { ...q, filters: Object.fromEntries(Object.entries(q.filters).filter(([, v]) => !isWithheld(v))) };

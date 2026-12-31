@@ -26,6 +26,7 @@ const WEEK = { from: RPT.from, to: RPT.to };
 const sub = 'REPORTING_SUBTREE' as const;
 const BUILDER = ['portal.org.access', 'report.builder.use', 'report.standard.view'];
 const FILE = ['report.export.run'];
+const ENTITY = ['entity.revasset.view', 'entity.revorder.view'];
 
 /**
  * Files of saved views and builder queries, second review of B8-joint (P11-B181): what a file says of the filters of a
@@ -56,7 +57,14 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
       [
         'revorder',
         {
-          schema: { schemaVersion: 1, fields: [text('note'), { key: 'amount', type: 'number', labels: L('amount') }] },
+          schema: {
+            schemaVersion: 1,
+            fields: [
+              text('note'),
+              { key: 'amount', type: 'number', labels: L('amount') },
+              { ...text('secret'), sensitive: true, permission: 'entity.revorder.update' },
+            ],
+          },
           relations: [{ key: 'asset', target: 'revasset', labels: L('Asset'), cardinality: 'MANY' }],
           ownerMode: 'CREATOR',
         },
@@ -109,7 +117,14 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
         name: 'Rvw org',
         mobile: '9000009311',
         places: [],
-        grants: [{ scope: 'ORG', keys: [...all, 'report.view.share'] }],
+        grants: [{ scope: 'ORG', keys: [...all, 'report.view.share', ...ENTITY, 'entity.revorder.update'] }],
+      },
+      // the records of RX1 only, no sensitive field
+      sub: {
+        name: 'Rvw sub',
+        mobile: '9000009315',
+        places: [['ORG_REPORTING', org.n.RX1!]],
+        grants: [{ scope: sub, keys: [...BUILDER, ...FILE, ...ENTITY] }],
       },
       other: { name: 'Rvw other', mobile: '9000009312', places: [], grants: [{ scope: 'ORG', keys: all }] },
       lead: {
@@ -210,13 +225,14 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
       rows: parseCsv(t, { maxRows: 50000, lowercaseHeader: false }).rows,
     };
   };
-  const share = async (query: object, name: string) =>
-    (
-      await post('org', '/reports/views', {
-        view: { source: 'BUILDER', name, query },
-        share: { visibility: 'SHARED', roleIds: [] },
-      })
-    ).body.data as { id: string };
+  const share = async (query: object, name: string) => {
+    const r = await post('org', '/reports/views', {
+      view: { source: 'BUILDER', name, query },
+      share: { visibility: 'SHARED', roleIds: [] },
+    });
+    expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
+    return r.body.data as { id: string };
+  };
 
   const line = (j: { info: { label: string; value: string }[] }, label: string) =>
     j.info.find((x) => x.label === label)?.value;
@@ -306,6 +322,35 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
     const preview2 = await preview('org', two);
     expect(rows.length).toBe(preview2.total);
   }, 180_000);
+
+  it('a shared view shows nobody else the filters of its rollups that they may not read (§5.4)', async () => {
+    const filters = [
+      { field: 'data.note', op: 'contains', value: 'Rvw private' },
+      { field: 'owner', op: 'eq', value: org.p.P3 },
+      { field: 'data.secret', op: 'eq', value: 'Rvw secret' },
+    ];
+    const q = {
+      dataset: 'record:revasset',
+      columns: [{ field: 'data.tag' }],
+      rollups: [{ relation: 'revorder.asset', fn: 'COUNT', filters }],
+    };
+    const v = await share(q, 'Rvw rollup filters');
+    const seen = async (who: string) => {
+      const r = await get(who, `/reports/views/${v.id}`);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return (r.body.data as { query: { rollups: { filters: unknown[] }[] } }).query.rollups[0]!.filters;
+    };
+    expect(await seen('org')).toEqual(filters);
+    expect(await seen('sub')).toEqual([
+      { field: 'data.note', op: 'contains', value: { hidden: true } },
+      { field: 'owner', op: 'eq', value: { restricted: true } },
+      { field: 'data.secret', op: 'eq', value: { hidden: true } },
+    ]);
+    // nor does a file of it, which also has no rows (a limit outside the person's access, §5.4)
+    const r = await post('sub', '/reports/exports', { source: { view: v.id }, format: 'CSV', locale: 'en' });
+    expect(r.status).toBe(403);
+    expect(JSON.stringify(r.body)).not.toContain('Rvw private');
+  }, 120_000);
 
   it('related records of a rollup: their owners are noted with an opening of their own', async () => {
     const { tenantId } = org;

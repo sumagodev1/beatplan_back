@@ -413,6 +413,7 @@ export class ExportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       );
     } finally {
       clearInterval(beat);
+      this.sources.get(j.kind)?.ended?.({ id: run.jobId, attempt: run.attempt });
       await spool?.remove().catch((e) => logger.warn({ err: e }, 'export spool file not deleted'));
       this.writing.delete(file);
     }

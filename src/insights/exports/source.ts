@@ -19,7 +19,14 @@ export type ExportOrder = 'REQUESTED' | 'DEFAULT';
  * without an entry was open to the rows only (1). The same id in several batches: what any of them was open to, because
  * its value is in the file as soon as one of them was.
  */
-export type ExportSubjects = { userIds: string[]; customerIds: string[]; nodeIds: string[]; bits?: OpeningBits };
+/** `tooMany`: the source read only a part of them (more than a file notes): the file is held against its hash */
+export type ExportSubjects = {
+  userIds: string[];
+  customerIds: string[];
+  nodeIds: string[];
+  bits?: OpeningBits;
+  tooMany?: true;
+};
 export type OpeningBits = Record<string, number>;
 /** Openings of one file at most: one bit each in an integer */
 export const MAX_OPENINGS = 31;
@@ -67,6 +74,10 @@ export class SubjectSet {
 
   /** false = there are more than `max`, and nothing is collected any more */
   add(s: ExportSubjects): boolean {
+    if (s.tooMany && !this.full) {
+      this.full = true;
+      for (const x of Object.values(this.sets)) x.clear();
+    }
     for (const k of KINDS)
       for (const id of s[k]) {
         if (this.full) return false;
@@ -190,6 +201,8 @@ export type ExportSource<D = unknown, G = unknown, C extends Prisma.JsonValue = 
    * file can say. A CSV has no place for them (§6.1, §6.3).
    */
   finish?(tx: Tx, o: { grant: G; job: ExportJobRef<D> }): Promise<ExportFinish>;
+  /** The attempt of the job is over, made or not (also after a failure or a stop): what the source kept of it goes */
+  ended?(job: { id: string; attempt: number }): void;
   /**
    * Writes the location log for people of `located` (`location_access_audit`, §6.8) in a write step of its own, before
    * the rows that show them go into the file. Needed by every source whose batches can name located people.
