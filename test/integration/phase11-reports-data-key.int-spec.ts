@@ -574,7 +574,7 @@ describeDb(
         expect(rows).toBe(east.pagination.total);
         const screen = (await run('filer', code)).rows.map((x) => x.key);
         expect(screen).not.toEqual(east.rows.map((x) => x.key));
-        expect(screen.length).toBeGreaterThanOrEqual(rows!);
+        expect(screen.length).toBeGreaterThanOrEqual(rows);
       });
 
       it('a figure of locations as the only one: the file is made too, with the rows of the screen', async () => {
