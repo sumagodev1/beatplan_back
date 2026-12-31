@@ -381,7 +381,7 @@ describeDb('Phase 11 — one area without statistics', () => {
           await history(node, day(-20), day(5));
           await history(node, day(9));
         } else if (i === 2) await history(node, day(-20), day(-3));
-        else if (i < 20) await history(node, day(i));
+        else if (i !== 20 && i < 30) await history(node, day(i));
         else await history(node, day(3));
       const [whole, begins, ends, moved, inverted, broken, past, twice, before, after] = [
         await guest([20, day(-100), null]),
@@ -437,13 +437,30 @@ describeDb('Phase 11 — one area without statistics', () => {
           expect(of(before)).toEqual([-4, -3, -2]);
           expect(of(after)).toEqual([30, 31]);
           const { spans, byDay } = [...known.areas!.values()][0]!.people!;
-          // the twelve most frequent spans; most people have the same one
-          expect(spans).toHaveLength(12);
+          // most people have the same one
           expect(spans[0]).toMatchObject({ from: day(3), to: period.to });
           expect(spans[0]!.users).toEqual(expect.arrayContaining([whole, inverted]));
           expect(spans[0]!.users.length).toBeGreaterThan(want.length / 2);
-          expect(byDay).toEqual(expect.arrayContaining([moved, broken, twice]));
-          expect(byDay.length).toBeLessThan(want.length / 4);
+          // nobody has to be looked up, however often they changed their place
+          expect(byDay).toEqual([]);
+          const spansOf = (id: string) => spans.filter((x) => x.users.includes(id)).map((x) => [x.from, x.to]);
+          expect([spansOf(moved), spansOf(twice).sort()]).toEqual([
+            [[day(3), period.to]],
+            [
+              [day(3), day(7)],
+              [day(15), period.to],
+            ],
+          ]);
+          expect(spansOf(broken).sort()).toEqual([
+            [from, day(4)],
+            [day(9), period.to],
+          ]);
+          expect(spans.length).toBeGreaterThan(25);
+          // more spans than are told apart: the people of the rarer ones are looked up, with the same answer
+          const [key, read1] = [...known.areas!][0]!;
+          const people = { spans: spans.slice(0, 5), byDay: [...new Set(spans.slice(5).flatMap((x) => x.users))] };
+          expect(people.byDay).toEqual(expect.arrayContaining([broken, twice]));
+          expect(await read({ ...known, areas: new Map([[key, { ...read1, people }]]) })).toEqual(want);
           for (const id of [past, before, after])
             expect([...byDay, ...spans.flatMap((x) => x.users)]).not.toContain(id);
         },

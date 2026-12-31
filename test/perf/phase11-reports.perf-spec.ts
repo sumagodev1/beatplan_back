@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
-import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { Prisma, type PrismaClient } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
 import { createPrismaClient, PrismaService, withTenantTx } from '../../src/prisma/prisma.service.js';
 import {
@@ -20,6 +20,8 @@ const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const LONG_RUNS = Number(process.env.PERF_LONG_RUNS ?? 5);
 const MONTH_MS = Number(process.env.PERF_REPORT_CEILING_MS ?? 2_000);
 const LONG_MS = Number(process.env.PERF_REPORT_LONG_CEILING_MS ?? 10_000);
+/** The longest period of each report for the large areas instead of a month, only to know the times */
+const LONGEST = process.env.PERF_LARGE_LONGEST === '1';
 const LARGE_MS = Number(process.env.PERF_REPORT_LARGE_AREA_CEILING_MS ?? 5_000);
 /**
  * Building the data takes much longer than measuring. PERF_STAGE=build stops after it and writes who logs in to
@@ -293,67 +295,136 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     1_800_000,
   );
 
+  /** A node as if it stood above the first `areas` areas on these days; nothing else of the tree changes */
+  type Big = [name: string, areas: number, spans: [IsoDay, IsoDay | null][]];
+  const long = () => addDays(month.from, -500);
+  /** Asks every report for each of these nodes and for the top node */
+  const large = async (wanted: Big[], what = '') => {
+    slow.length = 0;
+    const top = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { treeKey: 'ORG_REPORTING', parentId: null },
+    });
+    const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
+    const nodes = [{ id: top.id, name: 'everybody' }];
+    const made: string[] = [];
+    try {
+      for (const [name, areas, spans] of wanted) {
+        const code = `PBIG-${made.length}`;
+        const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code } });
+        made.push(n.id);
+        nodes.unshift({ id: n.id, name });
+        for (const [i, [since, until]] of spans.entries())
+          await h.owner.$executeRaw`
+            INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from, valid_to)
+            SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1 + ${i}::int, ${since}::date, ${until}::date
+              FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
+             WHERE split_part(a.code, '-', 2)::int <= ${areas}
+             UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, ${since}::date, ${until}::date
+              FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
+      }
+      for (const [code, longest] of REPORTS)
+        for (const { id, name } of nodes) {
+          const period = LONGEST ? { from: addDays(month.to, 1 - longest), to: month.to } : month;
+          const title = `${code} ${LONGEST ? longest : 'month'} of ${name}${what}`;
+          const page = await measure(title, LARGE_MS, LONG_RUNS, () =>
+            run(admin, code, { filters: { period, nodeId: id } }),
+          );
+          // a fact on a node that is younger than the period is still looked up; the place of each person and day is not
+          const before = await looked();
+          await run(admin, code, { filters: { period, nodeId: id } });
+          const n = (await looked()) - before;
+          log(`${title}: ${page?.pagination.total} rows, ${n} rows of tree and places read`);
+          if (n > N * 30 * 6) slow.push(`${title}: ${n} rows of tree and places read`);
+        }
+    } finally {
+      await h.owner
+        .$executeRaw`DELETE FROM hierarchy_closure_history WHERE descendant_id = ANY(${made}::uuid[]) OR ancestor_id = ANY(${made}::uuid[])`;
+      await h.owner.hierarchyNode.deleteMany({ where: { id: { in: made } } });
+    }
+    expect(slow).toEqual([]);
+  };
+
   it.skipIf(STAGE === 'build')(
     'a month of a large area, of everybody, and of a tree that began or was arranged anew within the month',
-    async () => {
-      slow.length = 0;
-      const top = await h.owner.hierarchyNode.findFirstOrThrow({
-        where: { treeKey: 'ORG_REPORTING', parentId: null },
-      });
-      const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
-      const nodes = [{ id: top.id, name: 'everybody' }];
-      const made: string[] = [];
-      try {
-        // `spans`: on which days they stand below it. A new tree began on the third day; one that was arranged anew has
-        // two entries per node, before and after that day
-        const long = addDays(month.from, -500);
-        const [begun, turned] = [addDays(month.from, 2), addDays(month.from, 11)];
-        for (const [name, areas, spans] of [
+    () => {
+      // a new tree began on the third day; one that was arranged anew has two entries per node, before and after that day
+      const [begun, turned] = [addDays(month.from, 2), addDays(month.from, 11)];
+      return large([
+        [
+          'a tree arranged anew',
+          100,
           [
-            'a tree arranged anew',
-            100,
-            [
-              [long, turned],
-              [turned, null],
-            ],
+            [long(), turned],
+            [turned, null],
           ],
-          ['a new tree', 100, [[begun, null]]],
-          ['60 areas', 60, [[long, null]]],
-          ['20 areas', 20, [[long, null]]],
-          ['10 areas', 10, [[long, null]]],
-        ] as [string, number, [IsoDay, IsoDay | null][]][]) {
-          const code = `PBIG-${made.length}`;
-          const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code } });
-          made.push(n.id);
-          nodes.unshift({ id: n.id, name });
-          // as if the node stood above these areas; nothing else of the tree changes
-          for (const [i, [since, until]] of spans.entries())
-            await h.owner.$executeRaw`
-              INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from, valid_to)
-              SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1 + ${i}::int, ${since}::date, ${until}::date
-                FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
-               WHERE split_part(a.code, '-', 2)::int <= ${areas}
-               UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, ${since}::date, ${until}::date
-                FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
-        }
-        for (const [code] of REPORTS)
-          for (const { id, name } of nodes) {
-            const page = await measure(`${code} month of ${name}`, LARGE_MS, LONG_RUNS, () =>
-              run(admin, code, { filters: { period: month, nodeId: id } }),
-            );
-            // a fact on a node that is younger than the period is still looked up; the place of each person and day is not
-            const before = await looked();
-            await run(admin, code, { filters: { period: month, nodeId: id } });
-            const n = (await looked()) - before;
-            log(`${code} month of ${name}: ${page?.pagination.total} rows, ${n} rows of tree and places read`);
-            if (n > N * 30 * 6) slow.push(`${code} month of ${name}: ${n} rows of tree and places read`);
-          }
+        ],
+        ['a new tree', 100, [[begun, null]]],
+        ['60 areas', 60, [[long(), null]]],
+        ['20 areas', 20, [[long(), null]]],
+        ['10 areas', 10, [[long(), null]]],
+      ]);
+    },
+    1_800_000,
+  );
+
+  /**
+   * Most people of the area changed their place within the month: they joined one after the other, as in an organization
+   * that brings its people in gradually, or all of them moved. `moves` = the day on which person `p` leaves for the
+   * place of somebody else, two fifths of all people further on (so out of, into, or within the 60 areas).
+   */
+  const JOINED = Number(process.env.PERF_JOINED_DAYS ?? 30);
+  it.skipIf(STAGE === 'build').each([
+    [`joined on ${JOINED} days`, Prisma.sql`p.r % ${JOINED}::int`, null],
+    ['all moved on one day', null, Prisma.sql`14`],
+    [`moved on ${JOINED} days`, null, Prisma.sql`p.r % ${JOINED}::int`],
+    ['joined on 15 days, then moved on 15 days', Prisma.sql`p.r % 15`, Prisma.sql`15 + p.r / 15 % 15`],
+  ] as const)(
+    'a month of a large area whose people %s',
+    async (what, joins, moves) => {
+      const from = addDays(month.to, 1 - JOINED);
+      // `rp_places` stays when a run is stopped half way: the places can be taken back from it
+      const [change, back] = [
+        async (tx: Prisma.TransactionClient) => {
+          await tx.$executeRaw`CREATE TABLE rp_places AS SELECT * FROM node_user_assignments`;
+          await tx.$executeRaw`CREATE TEMP TABLE rp_people ON COMMIT DROP AS
+            SELECT a.id, a.tenant_id, a.user_id, a.node_id, (row_number() OVER (ORDER BY md5(u.employee_code)))::int AS r
+              FROM node_user_assignments a JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'RP-%'
+             WHERE a.tree_key = 'ORG_REPORTING' AND a.is_primary`;
+          if (joins)
+            await tx.$executeRaw`UPDATE node_user_assignments a SET effective_from = ${from}::date + ${joins}
+              FROM rp_people p WHERE p.id = a.id`;
+          if (!moves) return;
+          await tx.$executeRaw`UPDATE node_user_assignments a SET effective_to = ${from}::date + ${moves}
+            FROM rp_people p WHERE p.id = a.id`;
+          await tx.$executeRaw`
+            INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+            SELECT gen_random_uuid(), p.tenant_id, 'ORG_REPORTING', q.node_id, p.user_id, true, ${from}::date + ${moves} + 1
+              FROM rp_people p JOIN rp_people q ON q.r = (p.r + ${Math.floor(N * 0.4)}::int) % ${N}::int + 1`;
+        },
+        async (tx: Prisma.TransactionClient) => {
+          await tx.$executeRaw`DELETE FROM node_user_assignments`;
+          await tx.$executeRaw`INSERT INTO node_user_assignments SELECT * FROM rp_places`;
+          await tx.$executeRaw`DROP TABLE rp_places`;
+        },
+      ].map(
+        (act) => () =>
+          h.owner.$transaction(
+            async (tx) => {
+              // no marks for the facts: the reports are asked, nothing is counted
+              await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+              await act(tx);
+            },
+            { timeout: 120_000 },
+          ),
+      );
+      await change!();
+      try {
+        await h.owner.$executeRaw`ANALYZE node_user_assignments`;
+        await large([['60 areas', 60, [[long(), null]]]], ` whose people ${what}`);
       } finally {
-        await h.owner
-          .$executeRaw`DELETE FROM hierarchy_closure_history WHERE descendant_id = ANY(${made}::uuid[]) OR ancestor_id = ANY(${made}::uuid[])`;
-        await h.owner.hierarchyNode.deleteMany({ where: { id: { in: made } } });
+        await back!();
+        await h.owner.$executeRaw`ANALYZE node_user_assignments`;
       }
-      expect(slow).toEqual([]);
     },
     1_800_000,
   );

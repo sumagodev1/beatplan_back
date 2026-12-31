@@ -175,10 +175,9 @@ const PLACE_TREES: readonly string[] = [REPORTING_TREE, TERRITORY_TREE];
 const COLUMN_OF = /^[a-z_]+\.[a-z_]+$/;
 
 /**
- * The condition `inside` on the primary place of `user` on `day`, where that place is looked up. For most people it holds
- * on the whole period, or from the day on which the organization began or was arranged anew, so it is known beforehand
- * (`people`): only whoever changed their place, and a day outside the days that were read, are looked up. Otherwise a
- * report of a large area looks up one place for each of its 150 000 rows (5 000 people, 30 days).
+ * The condition `inside` on the primary place of `user` on `day`, where that place is looked up. The days on which it
+ * holds are known beforehand (`people`), so only the people of rare spans, and a day outside the days that were read, are
+ * looked up. Otherwise a report of a large area looks up one place for each of its 150 000 rows (5 000 people, 30 days).
  */
 const byPeople = (area: Area | undefined, user: Prisma.Sql, day: Prisma.Sql, inside: Prisma.Sql): Prisma.Sql => {
   if (!area?.people) return inside;
@@ -193,24 +192,24 @@ const byPeople = (area: Area | undefined, user: Prisma.Sql, day: Prisma.Sql, ins
     ELSE ${inside} END)`;
 };
 
-/** Different spans of an area that are told apart; the people of the rarer ones are looked up. */
-const SPANS = 12;
-/** One entry per person in each list; without days = looked up. */
-function peopleOf(users: string[], froms: (IsoDay | null)[], tos: (IsoDay | null)[]): NonNullable<Area['people']> {
+/**
+ * As many different spans of an area are told apart as the days that were read have, for people who joined one after the
+ * other, and some more for whoever left or moved; the people of the rarer ones are looked up. Every fact is compared with
+ * each span: telling apart all 225 spans of a month took twice as long as this, too few for a year more than 10 s.
+ */
+const MORE_SPANS = 30;
+/** One entry for each span of a person in all three lists; `days` = number of days that were read. */
+function peopleOf(users: string[], froms: IsoDay[], tos: IsoDay[], days: number): NonNullable<Area['people']> {
   const spans = new Map<string, Span>();
-  const byDay: string[] = [];
   users.forEach((u, i) => {
-    const [from, to] = [froms[i], tos[i]];
-    if (!from || !to) {
-      byDay.push(u);
-      return;
-    }
+    const [from, to] = [froms[i]!, tos[i]!];
     const span = spans.get(`${from}|${to}`) ?? { from, to, users: [] };
     span.users.push(u);
     spans.set(`${from}|${to}`, span);
   });
   const all = [...spans.values()].sort((a, b) => b.users.length - a.users.length);
-  return { spans: all.slice(0, SPANS), byDay: [...byDay, ...all.slice(SPANS).flatMap((x) => x.users)] };
+  const most = days + MORE_SPANS;
+  return { spans: all.slice(0, most), byDay: [...new Set(all.slice(most).flatMap((x) => x.users))] };
 }
 
 /** The structure a CLOSED row keeps (§2.7): the path from the top node down to the placement, top first. */
@@ -377,21 +376,18 @@ export class FigureReader {
     for (const [key, { treeKey, rows }] of wanted) {
       const old = areas.get(key);
       if (old && old.from <= from && to <= old.to && (old.people || !o.people)) continue;
-      // whoever has one place in these days, on a node that fulfils the condition without a break, has a span. An
-      // assignment that ends before it begins counts on no day
+      // one row for each span of days without a break; a person has one primary place at a time, so the days of all of
+      // them can be put together. An assignment that ends before it begins counts on no day
       const people = Prisma.sql`
-        SELECT array_agg(b.user_id::text ORDER BY b.user_id) AS users,
-               array_agg(CASE WHEN b.single THEN lower(b.days)::text END ORDER BY b.user_id) AS froms,
-               array_agg(CASE WHEN b.single THEN (upper(b.days) - 1)::text END ORDER BY b.user_id) AS tos
-          FROM (SELECT p.*, p.places = 1 AND p.days = datemultirange(range_merge(p.days)) AS single
-                  FROM (SELECT pa.user_id, count(*) AS places,
-                               range_intersect_agg(
-                                 n.days * datemultirange(daterange(pa.effective_from, pa.effective_to, '[]'))) AS days
-                          FROM node_user_assignments pa LEFT JOIN n ON n.id = pa.node_id
-                         WHERE pa.tree_key = ${treeKey} AND pa.is_primary AND pa.effective_from <= ${to}::date
-                           AND (pa.effective_to IS NULL OR pa.effective_to >= greatest(${from}::date, pa.effective_from))
-                         GROUP BY pa.user_id HAVING count(n.id) > 0) p) b
-         WHERE b.places > 1 OR NOT isempty(b.days)`;
+        SELECT array_agg(b.user_id::text ORDER BY b.user_id, d) AS users,
+               array_agg(lower(d)::text ORDER BY b.user_id, d) AS froms,
+               array_agg((upper(d) - 1)::text ORDER BY b.user_id, d) AS tos
+          FROM (SELECT pa.user_id,
+                       range_agg(n.days * datemultirange(daterange(pa.effective_from, pa.effective_to, '[]'))) AS days
+                  FROM node_user_assignments pa JOIN n ON n.id = pa.node_id
+                 WHERE pa.tree_key = ${treeKey} AND pa.is_primary AND pa.effective_from <= ${to}::date
+                   AND (pa.effective_to IS NULL OR pa.effective_to >= greatest(${from}::date, pa.effective_from))
+                 GROUP BY pa.user_id) b CROSS JOIN LATERAL unnest(b.days) d`;
       // the places of facts and people are nodes of these two trees; asked with any other tree they lie in none of it
       const all = PLACE_TREES.includes(treeKey)
         ? Prisma.sql`current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
@@ -413,7 +409,9 @@ export class FigureReader {
           ${o.people ? Prisma.sql`CROSS JOIN (${people}) p` : Prisma.empty}`;
       areas.set(key, {
         ...{ from, to, ever: r?.all ? null : (r?.ever ?? []), moved: r?.moved ?? [] },
-        ...(o.people ? { people: peopleOf(r?.users ?? [], r?.froms ?? [], r?.tos ?? []) } : {}),
+        ...(o.people
+          ? { people: peopleOf(r?.users ?? [], r?.froms ?? [], r?.tos ?? [], daysBetween(from, to) + 1) }
+          : {}),
       });
     }
     return areas.size ? { ...s, areas } : s;
