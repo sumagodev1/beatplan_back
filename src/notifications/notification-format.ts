@@ -182,10 +182,31 @@ const isFigure = (v: unknown): v is Figure =>
  * Unit words of notices per language: exactly the phone's (`insights.unit.*` of beatplan_mobileapp, the words of its
  * targets screen and KPI tiles), so a notice and the screen read the same. A language without words here uses English.
  */
-const UNIT_WORDS: Record<string, { percent: string; distance: string; duration: string; minutes: string }> = {
-  en: { percent: '{n} %', distance: '{n} km', duration: '{h} h {m} min', minutes: '{m} min' },
-  hi: { percent: '{n} %', distance: '{n} कि.मी.', duration: '{h} घंटे {m} मिनट', minutes: '{m} मिनट' },
-  mr: { percent: '{n} %', distance: '{n} कि.मी.', duration: '{h} तास {m} मिनिटे', minutes: '{m} मिनिटे' },
+const UNIT_WORDS: Record<
+  string,
+  { percent: string; distance: string; duration: string; minutes: string; underMinute: string }
+> = {
+  en: {
+    percent: '{n} %',
+    distance: '{n} km',
+    duration: '{h} h {m} min',
+    minutes: '{m} min',
+    underMinute: 'less than 1 min',
+  },
+  hi: {
+    percent: '{n} %',
+    distance: '{n} कि.मी.',
+    duration: '{h} घंटे {m} मिनट',
+    minutes: '{m} मिनट',
+    underMinute: '1 मिनट से कम',
+  },
+  mr: {
+    percent: '{n} %',
+    distance: '{n} कि.मी.',
+    duration: '{h} तास {m} मिनिटे',
+    minutes: '{m} मिनिटे',
+    underMinute: '1 मिनिटापेक्षा कमी',
+  },
 };
 const fill = (text: string, v: Record<string, string>) => text.replace(/\{(\w)\}/g, (_, k: string) => v[k] ?? '');
 /** Digits after the point by unit: those of the report cells (contracts/insights.ts, report column types) */
@@ -212,6 +233,8 @@ export function formatFigure(f: Figure, ctx: Pick<FormatContext, 'locale' | 'cur
     case 'DURATION': {
       // as the phone: whole minutes; under an hour only minutes, else hours and minutes
       const total = Number(digits(f.figure, 0, f.rounding).replace(/,/g, ''));
+      // as the phone (`insights.unit.underMinute`): some time, but no whole minute to show; an exact 0 stays "0 min"
+      if (f.figure > 0 && total === 0) return words.underMinute;
       const h = Math.trunc(Math.abs(total) / 60);
       const m = String(Math.abs(total) % 60);
       const text = h ? fill(words.duration, { h: digits(h, 0, undefined), m }) : fill(words.minutes, { m });

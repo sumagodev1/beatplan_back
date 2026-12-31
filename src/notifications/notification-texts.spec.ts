@@ -278,6 +278,10 @@ describe('notification texts (simulator re-test)', () => {
       expect(all(fig(120, 'DURATION'))).toEqual(['2 h 0 min', '2 घंटे 0 मिनट', '2 तास 0 मिनिटे']);
       expect(all(fig(45, 'DURATION'))).toEqual(['45 min', '45 मिनट', '45 मिनिटे']);
       expect(all(fig(0, 'DURATION'))).toEqual(['0 min', '0 मिनट', '0 मिनिटे']);
+      // some time but under half a minute (or under one, rounded down): the phone's words, never "0 min"
+      expect(all(fig(0.3, 'DURATION'))).toEqual(['less than 1 min', '1 मिनट से कम', '1 मिनिटापेक्षा कमी']);
+      expect(formatFigure(fig(0.8, 'DURATION', { rounding: 'floor' }), { locale: 'mr' })).toBe('1 मिनिटापेक्षा कमी');
+      expect(all(fig(0.6, 'DURATION'))[0]).toBe('1 min');
       expect(all(fig(-75, 'DURATION'))[0]).toBe('-1 h 15 min');
     });
 
@@ -318,21 +322,40 @@ describe('notification texts (simulator re-test)', () => {
 
     it("the shortfall notice in each language, with the organization's word for a target", () => {
       const c = NOTIFICATION_CATALOGUE.find((x) => x.key === 'target.shortfall')!;
-      const data = {
+      const at = (unit: string, achieved: number, target: number, name?: string) => ({
         metric: { en: 'Distance', hi: 'दूरी', mr: 'अंतर' },
-        achieved: fig(38.5, 'DISTANCE', { rounding: 'floor' }),
-        target: fig(120, 'DISTANCE', { rounding: 'ceil' }),
-      };
-      const goal: Record<string, string> = { en: 'Goal', hi: 'उद्देश्य', mr: 'उद्दिष्ट' };
-      const out = (l: 'en' | 'hi' | 'mr') => {
+        achieved: fig(achieved, unit, { rounding: 'floor' }),
+        target: fig(target, unit, { rounding: 'ceil' }),
+        ...(name ? { name } : {}),
+      });
+      const out = (l: 'en' | 'hi' | 'mr', data: Record<string, unknown>, word: Record<string, string>) => {
         const v = formatVars(labelCodes(data, lookup), ctx(l));
-        return [renderText(c.title[l], v, { target: goal[l]! }), renderText(c.body[l], v, { target: goal[l]! })];
+        // title and text take the organization's words the same way (`renderText` with the terms of the language)
+        return [renderText(c.title[l], v, { target: word[l]! }), renderText(c.body[l], v, { target: word[l]! })];
       };
-      expect(out('en')).toEqual(['Goal shortfall', 'Distance: 38.5 km of 120 km so far']);
-      expect(out('hi')).toEqual(['उद्देश्य में कमी', 'दूरी: अब तक 120 कि.मी. में से 38.5 कि.मी.']);
-      expect(out('mr')).toEqual(['मागे पडलेले उद्दिष्ट', 'अंतर: आतापर्यंत 120 कि.मी. पैकी 38.5 कि.मी.']);
+      const goal = { en: 'Goal', hi: 'उद्देश्य', mr: 'उद्दिष्ट' };
+      const km = at('DISTANCE', 38.5, 120);
+      expect(out('en', km, goal)).toEqual(['Goal shortfall', 'Distance: 38.5 km of 120 km so far']);
+      expect(out('hi', km, goal)).toEqual(['उद्देश्य: प्रगति कम', 'दूरी: अब तक 120 कि.मी. में से 38.5 कि.मी.']);
+      expect(out('mr', km, goal)).toEqual(['उद्दिष्ट: प्रगती कमी', 'अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्ट 120 कि.मी.']);
+      // durations: the Marathi text no longer puts "पैकी" after a duration
+      const time = at('DURATION', 125, 2400);
+      expect(out('mr', time, goal)[1]).toBe('अंतर: आतापर्यंत 2 तास 5 मिनिटे, उद्दिष्ट 40 तास 0 मिनिटे');
+      expect(out('hi', time, goal)[1]).toBe('दूरी: अब तक 40 घंटे 0 मिनट में से 2 घंटे 5 मिनट');
+      expect(out('en', time, goal)[1]).toBe('Distance: 2 h 5 min of 40 h 0 min so far');
+      expect(out('mr', at('DURATION', 45, 120), goal)[1]).toBe('अंतर: आतापर्यंत 45 मिनिटे, उद्दिष्ट 2 तास 0 मिनिटे');
+      // an organization word that is plural (or of any gender) fits the title and the text
+      const quotas = { en: 'Quotas', hi: 'कोटे', mr: 'उद्दिष्टे' };
+      expect(out('en', km, quotas)[0]).toBe('Quotas shortfall');
+      expect(out('hi', km, quotas)[0]).toBe('कोटे: प्रगति कम');
+      expect(out('mr', km, quotas)).toEqual(['उद्दिष्टे: प्रगती कमी', 'अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्टे 120 कि.मी.']);
+      // with the name of somebody else's target, and without it the text closes up
+      expect(out('mr', at('DISTANCE', 38.5, 120, 'Priya Deshmukh'), goal)[1]).toBe(
+        'Priya Deshmukh अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्ट 120 कि.मी.',
+      );
+      expect(out('mr', km, goal)[1]).not.toMatch(/^\s|\s{2}/);
       // an organization's own text with {{achieved}} and {{target}} keeps working: they are words now
-      const v = formatVars(labelCodes(data, lookup), ctx('en'));
+      const v = formatVars(labelCodes(km, lookup), ctx('en'));
       expect(renderText('Only {{achieved}} / {{target}} for {{metric}}', v)).toBe('Only 38.5 km / 120 km for Distance');
       // the push: title and metric only, as before
       expect(renderText(c.pushVariables.map((x) => `{{${x}}}`).join(' '), v)).toBe('Distance');

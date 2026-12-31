@@ -285,11 +285,11 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     const n = await h.owner.notification.findFirstOrThrow({
       where: { tenantId: f.tenantId, userId: ids.P, templateKey: 'target.shortfall' },
     });
-    expect(n.titleLabels).toMatchObject({ en: 'Goal shortfall', hi: 'उद्देश्य में कमी', mr: 'मागे पडलेले उद्दिष्ट' });
+    expect(n.titleLabels).toMatchObject({ en: 'Goal shortfall', hi: 'उद्देश्य: प्रगति कम', mr: 'उद्दिष्ट: प्रगती कमी' });
     expect(n.bodyLabels).toMatchObject({
       en: 'Distance: 30 km of 100 km so far',
       hi: 'दूरी: अब तक 100 कि.मी. में से 30 कि.मी.',
-      mr: 'अंतर: आतापर्यंत 100 कि.मी. पैकी 30 कि.मी.',
+      mr: 'अंतर: आतापर्यंत 30 कि.मी., उद्दिष्ट 100 कि.मी.',
     });
   });
 
@@ -496,10 +496,7 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
         },
       });
     }
-    const r = await h
-      .http()
-      .get(`/api/v1/admin/targets?periodId=${f.periods.week}&nodeId=${gs}`)
-      .set(admin.headers);
+    const r = await h.http().get(`/api/v1/admin/targets?periodId=${f.periods.week}&nodeId=${gs}`).set(admin.headers);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const units = Object.fromEntries(
       (r.body.data as { typeCode: string; type: { unit: string } }[]).map((t) => [t.typeCode, t.type.unit]),
