@@ -3,6 +3,9 @@ import { vi } from 'vitest';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
+import { FiguresService } from '../../src/insights/kpi/figures.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { D, type Value } from '../fixtures/figure-org.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
@@ -631,6 +634,29 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
         '(RETENTION)',
         'RETENTION',
       ]);
+      // an upgrade whose days are still being filled up to 19 December: who came on the 15th misses only such days
+      const v = await h.owner.kpiVersion.findFirstOrThrow({
+        where: { tenantId: org.tenantId },
+        orderBy: { createdAt: 'asc' },
+      });
+      const release = { ...(v.definition as object), release: 'phase-11' };
+      await h.owner.kpiVersion.update({
+        where: { id: v.id },
+        data: { createdAt: new Date('2025-12-20T06:00:00Z'), definition: release },
+      });
+      try {
+        const both = await run('RPT-02', 'Kept', of('01', '31'));
+        expect([table(both), total(both, ['attended']), both.incomplete]).toEqual([
+          ['Late1@Kept (BUILDING)', 'Long1@Kept (RETENTION)'],
+          '(RETENTION)',
+          'RETENTION',
+        ]);
+      } finally {
+        await h.owner.kpiVersion.update({
+          where: { id: v.id },
+          data: { createdAt: v.createdAt, definition: v.definition as object },
+        });
+      }
       // from the first kept day on nothing is missing
       const kept = await run('RPT-02', 'Kept', of('11', '31'));
       expect([table(kept), total(kept, ['attended']), kept.incomplete]).toEqual([
@@ -648,6 +674,53 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
         },
       });
     }
+  });
+
+  it('until when the figures are complete: the facts of the period are read, not those of every month', async () => {
+    await org.person('Marked', 'Kept');
+    const { tenantId } = org;
+    const userId = org.p.Marked!;
+    // half a year of facts, in Kept; the person works elsewhere today, so only the stored place of the day counts
+    for (let i = 0; i < 180; i += 1) {
+      const date = new Date(D(RPT.sun).getTime() - i * 86_400_000).toISOString().slice(0, 10);
+      await day('Marked', 'Kept', date, {});
+    }
+    await h.owner.nodeUserAssignment.updateMany({ where: { userId }, data: { nodeId: org.n.Work! } });
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId } });
+    const mark = (date: string, markedAt: string) =>
+      h.owner.kpiDirtyMark.create({
+        data: { tenantId, userId, date: D(date), reason: 'test', markedAt: new Date(markedAt) },
+      });
+    await mark(RPT.tue, '2026-12-20T05:00:00Z');
+    await mark(RPT.wed, '2026-12-20T04:00:00Z');
+    await mark(RPT.before, '2026-12-20T03:00:00Z');
+    const figures = h.app.get<unknown>(FiguresService) as {
+      marksSql(p: object, days: { from: string; to: string }): Prisma.Sql;
+    };
+    const plan = {
+      subject: { subject: { kind: 'NODE', treeKey: 'ORG_REPORTING', id: org.n.Kept } },
+      filters: {},
+      c: { today: '2027-01-11' },
+    };
+    const marks = figures.marksSql(plan, WEEK);
+    type Node = { 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; Plans?: Node[] };
+    const [at, plans] = await h.app.get(PrismaService).withTenant(tenantId, async (tx) => {
+      const [r] = await tx.$queryRaw<{ at: Date }[]>`SELECT min(m.marked_at) AS at FROM ${marks}`;
+      // without a loop per mark nothing but the condition itself keeps the other months out
+      await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+      const e = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Node }[] }[]>`
+        EXPLAIN (ANALYZE, FORMAT JSON) SELECT min(m.marked_at) FROM ${marks}`;
+      return [r!.at, e[0]!['QUERY PLAN']] as const;
+    });
+    expect(at).toEqual(new Date('2026-12-20T04:00:00Z'));
+    const read = (n: Node): number =>
+      (n['Relation Name']?.startsWith('kpi_daily_facts') ? n['Actual Rows'] * n['Actual Loops'] : 0) +
+      (n.Plans ?? []).reduce((sum, x) => sum + read(x), 0);
+    const inWeek = await h.owner.kpiDailyFact.count({
+      where: { tenantId, edition: 'LIVE', date: { gte: D(WEEK.from), lte: D(WEEK.to) } },
+    });
+    expect(read(plans[0]!.Plan)).toBeGreaterThan(0);
+    expect(read(plans[0]!.Plan)).toBeLessThanOrEqual(inWeek);
   });
 
   // ───────────────────────────── the security review of b62814c ─────────────────────────────

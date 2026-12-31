@@ -110,14 +110,18 @@ export function dailyFacts(
 
 /**
  * Why a sum over the days from `from` on is not known for this person, when `why` is the gap of these days (§2.6): who
- * came after the last day that is not filled misses none of them.
+ * came after the last day that is not filled misses none of them, and who came after the last day that is gone misses only
+ * days that are still being filled.
  */
 export const lostSql = (run: ReportRun, user: Prisma.Sql, from: Prisma.Sql, why: Prisma.Sql): Prisma.Sql =>
-  Prisma.sql`CASE WHEN ${why} IS NOT NULL AND EXISTS (
-     SELECT 1 FROM node_user_assignments pa
+  Prisma.sql`CASE WHEN ${why} IS NOT NULL THEN (
+     SELECT CASE WHEN ${why} = 'RETENTION' AND NOT bool_or(pa.effective_from < ${run.c.since.oldest}::date) THEN 'BUILDING'
+                 ELSE ${why} END
+       FROM node_user_assignments pa
       WHERE pa.user_id = ${user} AND pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
         AND pa.effective_from < ${factsFrom(run)}
-        AND (pa.effective_to IS NULL OR pa.effective_to >= ${from})) THEN ${why} END`;
+        AND (pa.effective_to IS NULL OR pa.effective_to >= ${from})
+     HAVING count(*) > 0) END`;
 
 /**
  * Why a value of the daily location summary `s` is not known, for a fact `f` with `distance_km`: deleted together with
