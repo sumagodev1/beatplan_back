@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ModuleRef } from '@nestjs/core';
 import type { Request } from 'express';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../common/decorators/route-flags.js';
@@ -14,6 +15,7 @@ import {
   TargetTransitionRequest,
   TargetUpdateRequest,
 } from '../contracts/planning.js';
+import { CardGate, personOf } from '../insights/card-gate.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
 import { assertAnyHeld, authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
@@ -33,6 +35,10 @@ async function callerOf(e: EntitlementService, auth: AuthContext, req: Request):
   return { auth, authz: authzOf(req), modules: new Set(await e.enabledModules(g.beatplan!.tenant!)) };
 }
 
+/** The values are figures: they wait at the gate of the cards (P11-K81), here and never in the service. */
+const gated = <T>(refs: ModuleRef, auth: AuthContext, work: () => Promise<T>): Promise<T> =>
+  refs.get(CardGate, { strict: false }).run(personOf(auth), work);
+
 /** PHASE8_CONTRACT §4 / §11.3 — targets, allocations, achievement (module targets; KPI definitions: insights/kpi). */
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -43,6 +49,7 @@ export class TargetsController {
   constructor(
     private readonly s: TargetsService,
     private readonly entitlements: EntitlementService,
+    private readonly refs: ModuleRef,
   ) {}
 
   private caller(auth: AuthContext, req: Request) {
@@ -67,7 +74,8 @@ export class TargetsController {
   @ApiEnvelope('AchievementResult')
   async achievement(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     const q = parseOrThrow(AchievementQuery, query);
-    return this.s.achievement(await this.caller(auth, req), q);
+    const caller = await this.caller(auth, req);
+    return gated(this.refs, auth, () => this.s.achievement(caller, q));
   }
 
   @Post('targets')
@@ -148,6 +156,7 @@ export class MobileTargetsController {
     private readonly s: TargetsService,
     private readonly gates: GatesService,
     private readonly entitlements: EntitlementService,
+    private readonly refs: ModuleRef,
   ) {}
 
   @Get('me')
@@ -157,6 +166,7 @@ export class MobileTargetsController {
   async mine(@Auth() auth: AuthContext, @Query() query: unknown, @Req() req: Request) {
     assertAnyHeld(req, await this.gates.anyOf(GATE.targets));
     const q = parseOrThrow(MobileTargetsQuery, query);
-    return this.s.mine(await callerOf(this.entitlements, auth, req), q);
+    const caller = await callerOf(this.entitlements, auth, req);
+    return gated(this.refs, auth, () => this.s.mine(caller, q));
   }
 }

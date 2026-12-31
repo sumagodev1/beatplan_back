@@ -244,6 +244,8 @@ describeDb('Phase 11 — how many cards are calculated at once', () => {
     await passes(1, get('phone', `/mobile/calendar/day?${day}`));
     await passes(1, get('busy', map));
     await passes(1, get('phone', map.replace('/insights', '/mobile')));
+    await passes(1, get('busy', `/admin/targets/achievement?nodeId=${o.n.Root}&date=${FIX.from}`));
+    await passes(1, get('phone', `/mobile/targets/me?date=${FIX.from}`));
     run.mockClear();
     const page = await get('phone', '/mobile/dashboard').expect(200);
     expect(page.body.data.data.length).toBeGreaterThan(1);
