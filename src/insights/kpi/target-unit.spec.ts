@@ -3,14 +3,18 @@ import { MASTER_DEFAULTS } from '../../../prisma/seed-masters.js';
 import { KPI_CATALOGUE } from '../../planning/planning-defaults.js';
 import type { MasterEntry } from '../../planning/planning-masters.js';
 import type { KpiFormula } from './catalogue.js';
+import { metricOf } from '../shortfall.js';
 import { targetTypeOf } from './figure-targets.js';
 import { plainUnit, targetUnit, type UnitSource } from './target-unit.js';
 
 const seeded = new Map<string, UnitSource>(KPI_CATALOGUE.map((k) => [k.code, { unit: k.unit, formulas: [k.formula] }]));
 const sum = (numerator: Record<string, number>, scale = 1): KpiFormula => ({ kind: 'SUM', numerator, scale });
 const src = (unit: string, ...formulas: KpiFormula[]): UnitSource => ({ unit, formulas });
-const entry = (code: string, metadata: Record<string, unknown>): MasterEntry =>
-  ({ code, labels: { en: code }, metadata });
+const entry = (code: string, metadata: Record<string, unknown>): MasterEntry => ({
+  code,
+  labels: { en: code },
+  metadata,
+});
 
 describe('unit of a target type (P11-B191)', () => {
   it('km and minutes only when the formula adds them as they are', () => {
@@ -34,6 +38,25 @@ describe('unit of a target type (P11-B191)', () => {
     // one version of another kind is enough to lose the unit; no formula at all is no unit either
     expect(plainUnit(src('DISTANCE', sum({ distance_km: 1 }), sum({ distance_km: 1 }, 1000)))).toBeNull();
     expect(plainUnit({ unit: 'DISTANCE', formulas: [null] })).toBeNull();
+    // a24b on d053a55: a weight below the line changes the unit too (hours per day, metres per visit)
+    const ratio = (numerator: Record<string, number>, denominator: Record<string, number>): KpiFormula => ({
+      kind: 'RATIO',
+      numerator,
+      denominator,
+      scale: 1,
+    });
+    expect(plainUnit(src('DURATION', ratio({ worked_minutes: 1 }, { attended_days: 60 })))).toBeNull();
+    expect(plainUnit(src('DISTANCE', ratio({ distance_km: 1 }, { completed_visits: 0.001 })))).toBeNull();
+    expect(plainUnit(src('DURATION', ratio({ worked_minutes: 1 }, { attended_days: 1, half_days: -0.5 })))).toBeNull();
+    expect(plainUnit(src('DISTANCE', ratio({ distance_km: 1 }, { completed_visits: 1 })))).toBe('DISTANCE');
+    expect(targetUnit('Hours', src('DURATION', ratio({ worked_minutes: 1 }, { attended_days: 60 })), 'COUNT')).toBe(
+      'Hours',
+    );
+    // a version whose formula cannot be read: no certainty, the typed text
+    expect(plainUnit({ unit: 'DURATION', formulas: [sum({ worked_minutes: 1 }), null] })).toBeNull();
+    expect(targetUnit('Hours', { unit: 'DURATION', formulas: [sum({ worked_minutes: 1 }), null] }, 'COUNT')).toBe(
+      'Hours',
+    );
     expect(plainUnit(undefined)).toBeNull();
   });
 
@@ -79,5 +102,10 @@ describe('unit of a target type (P11-B191)', () => {
     // an own formula: as before — a known typed unit, else the KPI's
     expect(of({ kpiKey: 'own_metres', unit: 'COUNT' })).toBe('COUNT');
     expect(of({ kpiKey: 'own_metres', unit: 'M' })).toBe('DISTANCE');
+  });
+
+  it('a type without an English label is named by its code in words in a notice', () => {
+    expect(metricOf({ mr: 'स्वतःचे' }, 'OWN_TYPE')).toEqual({ mr: 'स्वतःचे', en: 'Own type' });
+    expect(metricOf({ en: 'Distance', hi: 'दूरी' }, 'SKM')).toEqual({ en: 'Distance', hi: 'दूरी' });
   });
 });

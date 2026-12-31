@@ -21,7 +21,7 @@ import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { isTenantOperating } from '../tenancy/tenant-access.js';
-import type { Figure } from '../notifications/notification-format.js';
+import { type Figure, humanizeCode } from '../notifications/notification-format.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
 import { KPI_UNITS } from './kpi/catalogue.js';
 import { targetUnit, unitSources } from './kpi/target-unit.js';
@@ -69,6 +69,12 @@ export function elapsedPct(
   if (!done || !all) return null;
   return (done * 100) / all;
 }
+
+/** The type's labels for a notice: every language, English always there (the code in words when it has none). */
+export const metricOf = (labels: Record<string, string>, code: string): Record<string, string> => ({
+  ...labels,
+  en: labels.en || humanizeCode(code),
+});
 
 /** The rule of §8.6: from `fromElapsed` % of the period on, an achievement more than `points` behind the elapsed share. */
 export function fallsBehind(
@@ -356,7 +362,7 @@ export class TargetShortfall implements OnModuleInit {
       // P11-B190: every language of the type and the figures with their unit, put into words per recipient language
       // when the notice is written (`formatVars`); the smaller figure is rounded down, the larger up, so a target that
       // is missed never reads as reached
-      const metric = { ...t.type.labels, en: t.type.labels.en || t.code };
+      const metric = metricOf(t.type.labels, t.code);
       const below = f.actual < f.target;
       const figure = (n: number, rounding: Figure['rounding']): Figure => ({
         figure: n,

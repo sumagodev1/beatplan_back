@@ -695,7 +695,9 @@ export class TargetsService implements OnModuleInit {
           input.value,
           kids.map((k, i) => ({ key: String(i), value: num(k.value), ownAllocated: 0 })),
         );
-        if (type.unit === 'PERCENT' && input.value > 100)
+        // only a new value: a draft above 100 from before P11-B191 (a type typed otherwise on a percentage KPI) keeps
+        // saving its note, which the web sends with the value unchanged
+        if (type.unit === 'PERCENT' && input.value > 100 && input.value !== num(t.value))
           throw invalid('A percentage target is at most 100', [
             { path: 'value', code: 'OUT_OF_RANGE', params: { max: 100 } },
           ]);
