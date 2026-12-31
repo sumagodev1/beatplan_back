@@ -351,14 +351,17 @@ export class AttendanceService implements OnModuleInit {
         recordedDate: recordedDay,
         recordedAt: t.at.toISOString(),
       });
-    // P11-B183: the day of an overnight shift is past only once that shift has ended (this server's clock). The day close
-    // runs in the evening, before such a shift begins or soon after: its ABSENT row is replaced until the shift's end as
-    // it is the same evening. A leave, weekly off or holiday is not: what was granted changes only on the day itself.
+    // P11-B183: the day close runs in the evening, before an overnight shift begins or soon after. Its ABSENT row is
+    // replaced by a check-in recorded before that shift's end, as it is the same evening; one made without a network may
+    // arrive until the end of the calendar day on which the shift ended (a day shift has the hours until midnight). A
+    // leave, weekly off or holiday is not replaced: what was granted changes only on the day itself.
     const shift = cls?.shift;
     const nightEnd =
       shift && isOvernight(shift.start, shift.end) ? localInstant(addDays(p.date, 1), shift.end, b.tz) : null;
-    const nightRuns = !!nightEnd && now < nightEnd;
-    // One row per shift: a phone that does not know this rule dated the same night the next day.
+    const ofTheNight = !!nightEnd && t.at < nightEnd && todayIn(b.tz, now) <= addDays(p.date, 1);
+    // One row per shift: a phone that does not know this rule dated the same night the next day. That day is locked too
+    // (always the earlier date first), so two phones with the two dates at the same moment are not both taken.
+    if (recordedDay !== p.date) await this.ctx.lockDay(tx, actor.userId, recordedDay);
     const sameNight =
       nightEnd &&
       recordedDay !== p.date &&
@@ -383,7 +386,7 @@ export class AttendanceService implements OnModuleInit {
       existing &&
       p.date < todayIn(b.tz, now) &&
       ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source) &&
-      !(nightRuns && existing.source === 'JOB')
+      !(ofTheNight && existing.source === 'JOB')
     )
       throw reject('INVALID_TRANSITION', 'This day is already closed. Request an attendance correction instead.', {
         reason: 'DAY_CLOSED',

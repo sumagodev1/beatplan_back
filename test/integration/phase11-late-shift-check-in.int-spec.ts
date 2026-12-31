@@ -74,28 +74,49 @@ describeDb('Phase 11 — the late check-in of a night shift', () => {
         statusCode: null,
       },
     });
-  /** Sends one operation of the phone; the server's clock stands at `now`. */
-  const push = async (now: Date, op: Parameters<typeof syncOp>[0]): Promise<Answer> => {
+  type Op = Parameters<typeof syncOp>[0];
+  const send = async (now: Date, ops: Op[], deviceTime: Date | null = now): Promise<Answer[]> => {
+    const r = await h
+      .http()
+      .post(`${api}/mobile/sync/push`)
+      .set({ ...phone.headers, 'Idempotency-Key': randomUUID() })
+      .send({
+        ...(deviceTime ? { deviceTime: deviceTime.toISOString() } : {}),
+        operations: ops.map((op) => syncOp({ clientTime: now.toISOString(), ...op })),
+      })
+      .expect(200);
+    return r.body.data.results as Answer[];
+  };
+  /** The server's clock stands at `now`. */
+  const clockAt = async <T>(now: Date, run: () => Promise<T>): Promise<T> => {
     vi.useFakeTimers({ toFake: ['Date'], now });
     try {
-      const r = await h
-        .http()
-        .post(`${api}/mobile/sync/push`)
-        .set({ ...phone.headers, 'Idempotency-Key': randomUUID() })
-        .send({ deviceTime: now.toISOString(), operations: [syncOp({ clientTime: now.toISOString(), ...op })] })
-        .expect(200);
-      return r.body.data.results[0] as Answer;
+      return await run();
     } finally {
       vi.useRealTimers();
     }
   };
-  const checkIn = (now: Date, date: string, made = now, entityId: string = randomUUID()) =>
-    push(now, {
-      entity: 'attendance',
-      op: 'CREATE',
-      entityId,
-      payload: { date, checkInLat: 19.99, checkInLng: 73.78 },
-      clientTime: made.toISOString(),
+  /** Sends operations of the phone in one push; the server's clock stands at `now`. */
+  const pushAll = (now: Date, ops: Op[], deviceTime: Date | null = now) =>
+    clockAt(now, () => send(now, ops, deviceTime));
+  const push = async (now: Date, op: Op) => (await pushAll(now, [op]))[0]!;
+  const inOp = (date: string, made: Date, entityId: string = randomUUID()): Op => ({
+    entity: 'attendance',
+    op: 'CREATE',
+    entityId,
+    payload: { date, checkInLat: 19.99, checkInLng: 73.78 },
+    clientTime: made.toISOString(),
+  });
+  const checkIn = async (
+    now: Date,
+    date: string,
+    made = now,
+    entityId: string = randomUUID(),
+    deviceTime: Date | null = now,
+  ) => (await pushAll(now, [inOp(date, made, entityId)], deviceTime))[0]!;
+  const liveDay = (day: string) =>
+    h.owner.attendanceDay.findFirstOrThrow({
+      where: { tenantId: A.tenantId, userId: A.userId, date: dayToDate(day), deletedAt: null },
     });
   const live = async () =>
     (
@@ -183,16 +204,92 @@ describeDb('Phase 11 — the late check-in of a night shift', () => {
     expect(await live()).toEqual([[SAT, 'SYNC', expect.any(String), at(SAT, '22:05').toISOString()]]);
   });
 
-  it('the shift has ended by the clock of the server: closed, whenever the check-in was made', async () => {
+  const closed = {
+    status: 'REJECTED',
+    error: { code: 'INVALID_TRANSITION', details: { reason: 'DAY_CLOSED' } },
+  };
+  it.each([
+    ['at 22:05, sent at 06:00', '22:05', '06:00'],
+    ['at 00:20, sent at 09:00', '00:20', '09:00'],
+    ['at 05:59, sent at 23:59', '05:59', '23:59'],
+  ])('made without a network %s: still the day of the shift', async (_n, made, sent) => {
     await closeDay(SAT);
-    const closed = {
-      status: 'REJECTED',
-      error: { code: 'INVALID_TRANSITION', details: { reason: 'DAY_CLOSED', date: SAT } },
-    };
-    expect(await checkIn(at(SUN, '06:00'), SAT, at(SUN, '00:20'))).toMatchObject(closed);
-    expect(await checkIn(at(SUN, '09:00'), SAT, at(SAT, '22:05'))).toMatchObject(closed);
+    const time = at(made > '12:00' ? SAT : SUN, made);
+    expect(await checkIn(at(SUN, sent), SAT, time)).toMatchObject({ status: 'ACCEPTED' });
+    expect(await live()).toEqual([[SAT, 'SYNC', expect.any(String), time.toISOString()]]);
+    expect((await liveDay(SAT)).flags).toContain('OFFLINE');
+  });
+
+  it('made at the end of the shift or later, or sent on a later day: closed', async () => {
+    await closeDay(SAT);
+    expect(await checkIn(at(SUN, '06:00'), SAT)).toMatchObject(closed);
+    expect(await checkIn(at(SUN, '09:00'), SAT, at(SUN, '06:00'))).toMatchObject(closed);
+    expect(await checkIn(at(MON, '00:00'), SAT, at(SUN, '00:20'))).toMatchObject(closed);
     expect(await live()).toEqual([[SAT, 'JOB', 'ABSENT', null]]);
-    expect(await checkIn(at(SUN, '05:59'), SAT)).toMatchObject({ status: 'ACCEPTED' });
+  });
+
+  it('the recorded time is the one every offline check-in gets: a phone clock that is wrong opens nothing', async () => {
+    await closeDay(SAT);
+    // the clock of the phone is three hours behind: the time of the server counts, and by it the shift has ended
+    expect(await checkIn(at(SUN, '08:00'), SAT, at(SUN, '05:00'), randomUUID(), at(SUN, '05:00'))).toMatchObject(
+      closed,
+    );
+    // no time of the phone to compare with: taken as before, marked for the reviewer
+    expect(await checkIn(at(SUN, '08:00'), SAT, at(SUN, '00:20'), randomUUID(), null)).toMatchObject({
+      status: 'ACCEPTED',
+    });
+    expect((await liveDay(SAT)).flags).toEqual(expect.arrayContaining(['OFFLINE', 'NO_DEVICE_TIME']));
+  });
+
+  it('check-in and check-out of the night in one push the morning after: both count', async () => {
+    await closeDay(SAT);
+    const id = randomUUID();
+    const out: Op = {
+      entity: 'attendance',
+      op: 'UPDATE',
+      entityId: id,
+      baseVersion: 1,
+      payload: { checkOut: true },
+      clientTime: at(SUN, '05:50').toISOString(),
+    };
+    const answers = await pushAll(at(SUN, '09:00'), [inOp(SAT, at(SUN, '00:20'), id), out]);
+    expect(answers.map((x) => x.status)).toEqual(['ACCEPTED', 'ACCEPTED']);
+    const day = await liveDay(SAT);
+    expect([day.checkInAt, day.checkOutAt]).toEqual([at(SUN, '00:20'), at(SUN, '05:50')]);
+    expect(day.flags).not.toContain('AUTO_CHECKOUT');
+  });
+
+  it('the night before arrives when the next night is already open: each has its own day', async () => {
+    await placeholder(MON, 'JOB');
+    expect(await checkIn(at(TUE, '22:00'), TUE)).toMatchObject({ status: 'ACCEPTED' });
+    expect(await checkIn(at(TUE, '22:10'), MON, at(TUE, '00:20'))).toMatchObject({ status: 'ACCEPTED' });
+    expect((await live()).map((d) => [d[0], d[3]])).toEqual([
+      [MON, at(TUE, '00:20').toISOString()],
+      [TUE, at(TUE, '22:00').toISOString()],
+    ]);
+  });
+
+  it('two phones at the same moment, one dates the night by the old rule: one of them is taken', async () => {
+    const now = at(TUE, '00:20');
+    for (let round = 0; round < 8; round++) {
+      await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId } });
+      await placeholder(MON, 'JOB');
+      const dates = round % 2 ? [MON, TUE] : [TUE, MON];
+      const answers = await clockAt(now, () => Promise.all(dates.map((d) => send(now, [inOp(d, now)]))));
+      expect(
+        answers
+          .flat()
+          .map((x) => x.status)
+          .sort(),
+      ).toEqual(['ACCEPTED', 'REJECTED']);
+      expect((await live()).filter((d) => d[3])).toHaveLength(1);
+    }
+  });
+
+  it.each(['LEAVE', 'CALENDAR'])('sent after the shift, a row of source %s stays', async (source) => {
+    await placeholder(SAT, source);
+    expect(await checkIn(at(SUN, '07:00'), SAT, at(SUN, '00:20'))).toMatchObject(closed);
+    expect(await live()).toEqual([[SAT, source, null, null]]);
   });
 
   it.each([
