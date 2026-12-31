@@ -5,12 +5,14 @@ import { livePlanKeys } from '../../../planning/kpi-engine.js';
 import {
   countedItemsCte,
   countedVisitsCte,
+  countedVisitSql,
+  doneCte,
   itemMeasures,
   visitFieldsCte,
   visitMeasures,
 } from '../../facts/counted-sql.js';
 import { isDynMeasure, type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
-import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
+import { among, codesOf, inDays, isFew, ReportDatasets } from '../report-datasets.js';
 import { byPart, type KpiPart, kpiParts } from '../report-kpi.js';
 import { NO_CODE, type ReportDataset, type ReportRun, type SqlKpi } from '../report-types.js';
 import { dayCopySql, shownReason, unplannedSql, visitOfItemSql } from './plans.js';
@@ -34,6 +36,7 @@ const missed: ReportDataset = {
         Prisma.sql`plan_items i`,
         Prisma.sql`AND i.item_type = 'VISIT' AND ${inDays(run, Prisma.sql`i.date`)} ${among(run, Prisma.sql`i.user_id`)}
           ${run.beatId ? Prisma.sql`AND i.beat_id = ${run.beatId}::uuid` : Prisma.empty}`,
+        isFew(run),
       )}
       SELECT x.* FROM (
         SELECT i.id::text AS key, i.user_id, i.date AS day, i.customer_id AS customer,
@@ -43,10 +46,11 @@ const missed: ReportDataset = {
                                          WHEN e.status = 'CLOSED' THEN 'CLOSED' ELSE 'OPEN' END) AS decision,
                r.new_date, (SELECT u.full_name FROM users u WHERE u.id = r.new_user_id) AS new_person,
                COALESCE(r.chain_count, 0) AS times
-          FROM (SELECT ii.id FROM ii WHERE ${itemMeasures(run.c.today).missed_visits}) m JOIN plan_items i ON i.id = m.id
+          FROM (SELECT ii.* FROM ii WHERE ${itemMeasures(run.c.today).missed_visits}) i
           ${dayCopySql} ${visitOfItemSql}
           LEFT JOIN LATERAL (
-            SELECT x.* FROM exception_events x WHERE x.kind = 'MISSED' AND x.plan_item_id IN (i.id, i.source_item_id)
+            SELECT x.* FROM (SELECT o.* FROM exception_events o WHERE o.kind = 'MISSED' AND o.plan_item_id = i.id
+                   UNION ALL SELECT w.* FROM exception_events w WHERE w.kind = 'MISSED' AND w.plan_item_id = i.source_item_id) x
              ORDER BY x.created_at DESC, x.id LIMIT 1) e ON TRUE
           -- the last decision about this item; one that was replaced leads to the one that holds
           LEFT JOIN LATERAL (
@@ -91,16 +95,16 @@ const unplanned: ReportDataset = {
     const over = p ? distanceOverSql(d, result, p.exact(Prisma.sql`v.user_id`), p.limitM) : Prisma.sql`FALSE`;
     const counted = run.own.counted as boolean | undefined;
     return Prisma.sql`
-      WITH ${countedVisitsCte(Prisma.sql`visits v`, Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}`)}
+      WITH ${doneCte}
       SELECT x.* FROM (
         SELECT v.id::text AS key, v.user_id, v.planned_date AS day, v.customer_id AS customer, v.purpose_code AS purpose,
-               v.status AS state, vv.id IS NOT NULL AS counted, v.check_in_at AS check_in, v.duration_min AS minutes,
+               v.status AS state, COALESCE(${countedVisitSql}, FALSE) AS counted, v.check_in_at AS check_in, v.duration_min AS minutes,
                ${distance} AS distance_m, ${over} AS "__distance_m_over", v.radius_result AS radius, v.productive,
                v.outcome,
                CASE WHEN 'UNPLANNED_REJECTED' = ANY(v.flags) THEN 'REJECTED'
                     WHEN 'UNPLANNED_PENDING_APPROVAL' = ANY(v.flags) THEN 'PENDING'
                     WHEN v.unplanned_approval_request_id IS NOT NULL THEN 'APPROVED' ELSE 'NOT_NEEDED' END AS approval
-          FROM visits v LEFT JOIN vv ON vv.id = v.id
+          FROM visits v
          WHERE ${unplannedSql(run)}) x
        WHERE TRUE ${purpose ? Prisma.sql`AND x.purpose = ANY(${purpose}::text[])` : Prisma.empty}
          ${approval ? Prisma.sql`AND x.approval = ANY(${approval}::text[])` : Prisma.empty}
@@ -170,14 +174,15 @@ const outcomeVisits: ReportDataset = {
       WITH ${countedVisitsCte(
         Prisma.sql`visits v`,
         Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}
+          ${run.customerId ? Prisma.sql`AND v.customer_id = ${run.customerId}::uuid` : Prisma.empty}
           ${run.group === null ? Prisma.empty : Prisma.sql`AND COALESCE(v.outcome, ${NO_CODE}) = ${run.group}`}`,
       )}
       ${fields.length ? Prisma.sql`, ${visitFieldsCte(fields)}` : Prisma.empty}
       SELECT y.* FROM (
-        SELECT x.id::text AS key, x.user_id, x.date AS day, v.customer_id AS customer, COALESCE(x.outcome, ${NO_CODE}) AS outcome,
-               x.productive, v.duration_min AS minutes, ${Prisma.join(money, ', ')}, fu.on_day AS follow_up_on,
+        SELECT x.id::text AS key, x.user_id, x.date AS day, x.customer_id AS customer, COALESCE(x.outcome, ${NO_CODE}) AS outcome,
+               x.productive, x.duration_min AS minutes, ${Prisma.join(money, ', ')}, fu.on_day AS follow_up_on,
                fu.found IS NOT NULL AS "__followed"
-          FROM vv x JOIN visits v ON v.id = x.id
+          FROM vv x
           ${
             fields.length
               ? Prisma.sql`LEFT JOIN (SELECT fv.visit_id, ${Prisma.join(
@@ -192,7 +197,7 @@ const outcomeVisits: ReportDataset = {
              ORDER BY ev.at DESC, ev.id LIMIT 1) fu ON TRUE
          WHERE TRUE ${
            cls
-             ? Prisma.sql`AND EXISTS (SELECT 1 FROM customers c WHERE c.id = v.customer_id AND c.customer_class = ANY(${cls}::text[]))`
+             ? Prisma.sql`AND EXISTS (SELECT 1 FROM customers c WHERE c.id = x.customer_id AND c.customer_class = ANY(${cls}::text[]))`
              : Prisma.empty
          }) y
        WHERE TRUE ${outcome ? Prisma.sql`AND y.outcome = ANY(${outcome}::text[])` : Prisma.empty}

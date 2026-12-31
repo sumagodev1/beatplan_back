@@ -15,6 +15,9 @@ import {
 export const among = (run: ReportRun, user: Prisma.Sql): Prisma.Sql =>
   run.only ? Prisma.sql`AND ${user} = ANY(${run.only}::uuid[])` : Prisma.empty;
 
+/** Few rows: of these people or of one customer. A big table is then looked up per row, not joined by its id as a whole. */
+export const isFew = (run: ReportRun): boolean => !!run.only || run.customerId !== null;
+
 /** The day lies in the period of the run. */
 export const inDays = (run: ReportRun, day: Prisma.Sql): Prisma.Sql =>
   Prisma.sql`${day} BETWEEN ${run.days.from}::date AND ${run.days.to}::date`;
