@@ -149,6 +149,21 @@ describeDb(
             { scope: 'ORG', keys: ['report.data.view'] },
           ],
         },
+        // the reports of everybody by their own keys, locations of East only, or only their own
+        near: {
+          places: [['ORG_REPORTING', org.n.East!]],
+          grants: [
+            { scope: 'ORG', keys: [...STANDARD, 'report.export.run', ...OWN] },
+            { scope: sub, keys: ['gps.timeline.view'] },
+          ],
+        },
+        self: {
+          places: [['ORG_REPORTING', org.n.East!]],
+          grants: [
+            { scope: 'ORG', keys: [...STANDARD, 'report.export.run', ...OWN] },
+            { scope: 'OWN', keys: ['gps.timeline.view'] },
+          ],
+        },
         // only their own records, and the key for locations of their own
         own: { places: [['ORG_REPORTING', org.n.East!]], grants: [{ scope: 'OWN', keys: [...STANDARD, ...OWN] }] },
       };
@@ -362,6 +377,47 @@ describeDb(
       }
     });
 
+    it('a figure of locations as the only one, with their key for a smaller scope: the report opens and says so', async () => {
+      const km = { target_type: [types.km] };
+      const area = org.f.nodes.area;
+      const cases: [who: string, code: string, column: string, filters: object][] = [
+        ['near', 'RPT-17', 'target_achievement_pct', km],
+        ['near', 'RPT-17', 'target_achievement_pct', { ...km, territoryNodeId: area }],
+        ['near', 'RPT-14', 'distance_travelled', { nodeId: org.n.West }],
+        ['near', 'RPT-14', 'target_achievement_pct', { ...km, nodeId: org.n.West }],
+        ['near', 'RPT-16', 'distance_travelled', { nodeId: org.n.Root }],
+        ['self', 'RPT-14', 'distance_travelled', {}],
+        ['self', 'RPT-14', 'distance_travelled', { nodeId: org.n.East }],
+        ['self', 'RPT-16', 'distance_travelled', {}],
+        ['self', 'RPT-16', 'distance_travelled', { nodeId: org.n.Root }],
+        ['self', 'RPT-17', 'target_achievement_pct', km],
+        ['self', 'RPT-17', 'target_achievement_pct', { ...km, territoryNodeId: area }],
+      ];
+      for (const [who, code, column, filters] of cases) {
+        const label = `${who} ${code} ${JSON.stringify(filters)}`;
+        const first = code === 'RPT-14' ? 'person' : 'node';
+        const r = await run(who, code, { columns: [first, column], filters });
+        // the same rows as with a figure beside it that is open to them, and never a value
+        const beside = await run(who, code, {
+          columns: [first, column, 'completed_visits'],
+          filters,
+          sort: byName(code),
+        });
+        expect(new Set(r.rows.map((x) => x.key)), label).toEqual(new Set(beside.rows.map((x) => x.key)));
+        if (code !== 'RPT-17') expect(r.rows.length, label).toBeGreaterThan(0);
+        for (const x of [...r.rows, r.totals])
+          expect([x.cells[column], x.reasons?.[column]], label).toEqual([null, 'SCOPE']);
+      }
+      // sorted by it, and as a file
+      const down = { sort: { key: 'distance_travelled', dir: 'DESC' }, columns: ['person', 'distance_travelled'] };
+      const sorted = await run('near', 'RPT-14', { ...down, filters: { nodeId: org.n.West } });
+      expect(names(sorted)).toEqual(['Bob']);
+      // their own area still has its values, and a node outside the report stays unknown
+      const mine = await run('near', 'RPT-14', { ...down, filters: { nodeId: org.n.East } });
+      expect(at(row(mine, 'Ann'), 'distance_travelled')).toBe('10.00');
+      expect((await post('east', 'RPT-14', { columns: ['person'], filters: { nodeId: org.n.West } })).status).toBe(404);
+    });
+
     it('the screens of the figures, the targets and the builder stay closed', async () => {
       const ask = { period: WEEK, codes: ['completed_visits', 'visit_adherence_pct'] };
       const values = await send('data', '/kpis/values', ask);
@@ -452,6 +508,19 @@ describeDb(
         const body = code === 'RPT-16' ? { filters: { nodeId: org.n.East } } : {};
         expect(rows).toBe((await run('east', code, body)).pagination.total);
         expect(rows).toBeLessThan((await run('filer', code)).pagination.total);
+      });
+
+      it('a figure of locations as the only one: the file is made too, with the rows of the screen', async () => {
+        for (const [code, body] of [
+          ['RPT-17', { columns: ['node', 'target_achievement_pct'], filters: { target_type: [types.km] } }],
+          ['RPT-16', { columns: ['node', 'distance_travelled'], filters: { nodeId: org.n.Root } }],
+          ['RPT-14', { columns: ['person', 'distance_travelled'], filters: { nodeId: org.n.West } }],
+        ] as const) {
+          const asked = { ...body, columns: [...body.columns] };
+          const made = await make('near', code, asked);
+          expect(made.rows, code).toBe((await run('near', code, asked)).pagination.total);
+          expect(await load('near', made.id), code).toBe(200);
+        }
       });
 
       it('a file made with the data key closes when that key goes, also when the own keys stay', async () => {
