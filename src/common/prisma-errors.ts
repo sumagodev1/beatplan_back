@@ -233,3 +233,15 @@ export function isInvalidText(e: unknown, depth = 0): boolean {
     return true;
   return isInvalidText((e as { cause?: unknown }).cause, depth + 1);
 }
+
+/**
+ * The code of a database error for a log line (SQLSTATE, a Prisma code, else the error's name): never its message,
+ * which can hold values of the statement (G3 of the P11-B202 review).
+ */
+export function dbErrorCode(e: unknown): string {
+  if (typeof e !== 'object' || e === null) return 'UNKNOWN';
+  const meta = (e as { meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  for (const c of [meta?.driverAdapterError?.cause?.originalCode, meta?.code, (e as { code?: unknown }).code])
+    if (typeof c === 'string' && c) return c;
+  return (e as { name?: unknown }).name === undefined ? 'UNKNOWN' : String((e as { name?: unknown }).name);
+}
