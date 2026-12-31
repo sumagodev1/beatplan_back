@@ -7,7 +7,8 @@
  *   `{ master, code }` → the master value's labels;
  * - `formatVars` (per recipient language): label objects → that language (else English), ISO days → the organization
  *   date format, ISO instants → date + time in the organization time zone, any code left in a code-valued variable →
- *   words ("CARRY_FORWARD_LIMIT" → "Carry forward limit"), platforms / channels → their product names.
+ *   words ("CARRY_FORWARD_LIMIT" → "Carry forward limit"), platforms / channels → their product names, a `Figure`
+ *   (a number in a KPI unit) → the number in the organization's style with the unit in the recipient's words.
  */
 export type Labels = Record<string, string>;
 
@@ -25,6 +26,8 @@ export interface FormatContext {
   /** Organization time format (TIME_FORMATS) */
   timeFormat: string;
   timezone: string;
+  /** Organization currency (ISO 4217): money figures (`Figure` of unit CURRENCY) */
+  currency?: string;
 }
 
 export const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -126,6 +129,7 @@ export function formatVars(data: Record<string, unknown>, ctx: FormatContext): R
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
     if (isLabels(v)) out[k] = typeof v[ctx.locale] === 'string' && v[ctx.locale] ? v[ctx.locale] : v.en;
+    else if (isFigure(v)) out[k] = formatFigure(v, ctx);
     else if (isPeriod(v))
       out[k] = v.from === v.to ? formatDay(v.from, ctx) : `${formatDay(v.from, ctx)} – ${formatDay(v.to, ctx)}`;
     else if (v instanceof Date) out[k] = formatInstant(v, ctx);
@@ -153,11 +157,69 @@ export function assignmentName(names: string[]): string {
   return names.length > 1 ? `${first} +${names.length - 1}` : first;
 }
 
-/** "₹1,234.50" (unknown currency codes: "XYZ 1,234.50"). */
-export function money(currency: string, amount: number): string {
+/** "₹1,234.50" (unknown currency codes: "XYZ 1,234.50"); `rounding` as in `Figure`. */
+export function money(currency: string, amount: number, rounding?: 'floor' | 'ceil'): string {
+  const roundingMode = rounding ?? 'halfExpand';
   try {
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(amount);
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, roundingMode }).format(amount);
   } catch {
-    return `${currency} ${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const n = amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2, roundingMode });
+    return `${currency} ${n}`;
+  }
+}
+
+/**
+ * A number in a unit, as a producer sends it (P11-B190): `unit` is a KPI unit (`KpiUnit`: CURRENCY, COUNT, PERCENT,
+ * DISTANCE in km, DURATION in minutes) or null, then the number is plain with `unitText` (the organization's own unit
+ * text) after it. `rounding` says which way the last digit goes: a figure that is below another must never be shown as
+ * reaching it ("100% of 100%"), so the smaller one goes down and the larger one up.
+ */
+export type Figure = { figure: number; unit: string | null; unitText?: string; rounding?: 'floor' | 'ceil' };
+const isFigure = (v: unknown): v is Figure =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && typeof (v as Figure).figure === 'number';
+
+/**
+ * Unit words of notices per language: exactly the phone's (`insights.unit.*` of beatplan_mobileapp, the words of its
+ * targets screen and KPI tiles), so a notice and the screen read the same. A language without words here uses English.
+ */
+const UNIT_WORDS: Record<string, { percent: string; distance: string; duration: string; minutes: string }> = {
+  en: { percent: '{n} %', distance: '{n} km', duration: '{h} h {m} min', minutes: '{m} min' },
+  hi: { percent: '{n} %', distance: '{n} कि.मी.', duration: '{h} घंटे {m} मिनट', minutes: '{m} मिनट' },
+  mr: { percent: '{n} %', distance: '{n} कि.मी.', duration: '{h} तास {m} मिनिटे', minutes: '{m} मिनिटे' },
+};
+const fill = (text: string, v: Record<string, string>) => text.replace(/\{(\w)\}/g, (_, k: string) => v[k] ?? '');
+/** Digits after the point by unit: those of the report cells (contracts/insights.ts, report column types) */
+const DIGITS: Record<string, number> = { CURRENCY: 2, PERCENT: 2, DISTANCE: 2, DURATION: 0, COUNT: 2 };
+
+function digits(n: number, max: number, rounding: Figure['rounding']): string {
+  return new Intl.NumberFormat('en-IN', {
+    maximumFractionDigits: max,
+    roundingMode: rounding ?? 'halfExpand',
+  }).format(n);
+}
+
+/** A `Figure` in the recipient's language and the organization's number style ("38.5 km", "2 h 5 min", "₹1,200.00"). */
+export function formatFigure(f: Figure, ctx: Pick<FormatContext, 'locale' | 'currency'>): string {
+  const words = UNIT_WORDS[ctx.locale] ?? UNIT_WORDS.en!;
+  const max = DIGITS[f.unit ?? ''] ?? 2;
+  switch (f.unit) {
+    case 'CURRENCY':
+      return ctx.currency ? money(ctx.currency, f.figure, f.rounding) : digits(f.figure, max, f.rounding);
+    case 'PERCENT':
+      return fill(words.percent, { n: digits(f.figure, max, f.rounding) });
+    case 'DISTANCE':
+      return fill(words.distance, { n: digits(f.figure, max, f.rounding) });
+    case 'DURATION': {
+      // as the phone: whole minutes; under an hour only minutes, else hours and minutes
+      const total = Number(digits(f.figure, 0, f.rounding).replace(/,/g, ''));
+      const h = Math.trunc(Math.abs(total) / 60);
+      const m = String(Math.abs(total) % 60);
+      const text = h ? fill(words.duration, { h: digits(h, 0, undefined), m }) : fill(words.minutes, { m });
+      return total < 0 ? `-${text}` : text;
+    }
+    case 'COUNT':
+      return digits(f.figure, max, f.rounding);
+    default:
+      return [digits(f.figure, max, f.rounding), f.unitText?.trim()].filter(Boolean).join(' ');
   }
 }

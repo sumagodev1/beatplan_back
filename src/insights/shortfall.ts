@@ -21,7 +21,10 @@ import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { enabledModules } from '../saas/entitlements.js';
 import { isTenantOperating } from '../tenancy/tenant-access.js';
+import type { Figure } from '../notifications/notification-format.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
+import { KPI_UNITS } from './kpi/catalogue.js';
+import { targetUnit, unitSources } from './kpi/target-unit.js';
 
 /** PHASE11_CONTRACT §8.5 / §8.6: organization time of the look, once a day */
 export const SHORTFALL_AT = '08:00';
@@ -40,7 +43,8 @@ const RETRY_AFTER_MS = 250;
 type Subject = { kind: 'NODE' | 'USER'; id: string };
 type Period = { id: string; kind: string; startDate: Date; endDate: Date };
 type Policy = { notify: boolean; points: number; fromElapsed: number };
-type TypeOf = { labels: Record<string, string>; kpiKey: string | null };
+/** `unit`: a KPI unit the figures are certainly in, else null and the organization's own `unitText` (P11-B190/B191) */
+type TypeOf = { labels: Record<string, string>; kpiKey: string | null; unit: string | null; unitText?: string };
 type Cache = { callers: Map<string, FigureCaller | null>; offToday: Map<string, boolean> };
 
 /**
@@ -201,10 +205,21 @@ export class TargetShortfall implements OnModuleInit {
        WHERE kind IN ('WEEK', 'MONTH') AND start_date < ${today}::date AND end_date >= ${today}::date
        ORDER BY id`;
     const types = await masterValues(tx, 'target_type');
+    const keyOf = (code: string) => {
+      const k = types.get(code)?.metadata.kpiKey;
+      return typeof k === 'string' ? k : null;
+    };
+    const kpis = await unitSources(
+      tx,
+      [...types.keys()].map(keyOf).filter((k): k is string => !!k),
+    );
     const typeOf = (code: string): TypeOf | null => {
       const v = types.get(code);
-      const kpiKey = v && typeof v.metadata.kpiKey === 'string' ? v.metadata.kpiKey : null;
-      return v && kpiKey ? { labels: v.labels, kpiKey } : null;
+      const kpiKey = keyOf(code);
+      if (!v || !kpiKey) return null;
+      const unit = targetUnit(v.metadata.unit, kpis.get(kpiKey), '').trim();
+      const known = KPI_UNITS.find((u) => u === unit.toUpperCase()) ?? null;
+      return { labels: v.labels, kpiKey, unit: known, ...(known || !unit ? {} : { unitText: unit }) };
     };
     const out: {
       period: Period;
@@ -338,7 +353,19 @@ export class TargetShortfall implements OnModuleInit {
       if (!f || f.reason || f.hiddenPeople || f.achievementPct === null || f.actual === null || f.target === null)
         continue;
       if (!fallsBehind(f.achievementPct, prep.elapsed, r.p)) continue;
-      const metric = t.type.labels[r.language] ?? t.type.labels.en ?? t.code;
+      // P11-B190: every language of the type and the figures with their unit, put into words per recipient language
+      // when the notice is written (`formatVars`); the smaller figure is rounded down, the larger up, so a target that
+      // is missed never reads as reached
+      const metric = { ...t.type.labels, en: t.type.labels.en || t.code };
+      const below = f.actual < f.target;
+      const figure = (n: number, rounding: Figure['rounding']): Figure => ({
+        figure: n,
+        unit: t.type.unit,
+        ...(t.type.unitText ? { unitText: t.type.unitText } : {}),
+        ...(below ? { rounding } : {}),
+      });
+      const achieved = figure(f.actual, 'floor');
+      const target = figure(f.target, 'ceil');
       // the person or node is named to whoever is told about somebody else's target (they see it: the figure is theirs)
       const name = !self && prep.name ? { name: prep.name } : {};
       const seen = answer.located.byType.get(t.code) ?? [];
@@ -364,7 +391,7 @@ export class TargetShortfall implements OnModuleInit {
           payload: {
             templateKey: TEMPLATE,
             recipients: [r.id],
-            data: { metric, achieved: f.actual, target: f.target, ...name },
+            data: { metric, achieved, target, ...name },
             link: {
               route: 'targets',
               params: { periodId: period.id, subjectKind: subject.kind, subjectId: subject.id },
