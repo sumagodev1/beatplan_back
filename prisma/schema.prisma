@@ -1396,6 +1396,7 @@ model Visit {
   @@index([tenantId, customerId, plannedDate])
   /// B9: a day of the whole organization (map, calendar)
   @@index([tenantId, plannedDate])
+  @@index([tenantId, syncXid, id], map: "visits_tenant_sync_idx")
   @@map("visits")
 }
 
@@ -3277,6 +3278,7 @@ model PlanItem {
   @@index([tenantId, customerId, date])
   /// B9: a day of the whole organization (map, calendar)
   @@index([tenantId, date])
+  @@index([planId, syncXid], map: "plan_items_plan_sync_idx")
   @@map("plan_items")
 }
 
