@@ -13,6 +13,10 @@ const LOST_AFTER_MS = 60_000;
 
 /** Whom a card is counted for: the same person in two organizations is two. */
 export const personOf = (auth: AuthContext) => `${auth.tenantId}|${auth.userId}`;
+/** The organization of a person as `personOf` names them. */
+export const organizationOf = (person: string) => person.split('|', 1)[0]!;
+/** How many of `all` places the people of one organization can take together: one stays for the others. */
+export const placesOfOne = (all: number) => Math.max(1, all - 1);
 
 /** The card was given up, so that its place is free again. */
 export class CardLostError extends Error {}
@@ -21,7 +25,9 @@ export class CardLostError extends Error {}
  * How many cards, figures, calendars and maps are calculated at once on this server (P11-K81). Each of them holds a database connection
  * while it is calculated: one person with many slow cards took every connection, and everybody else got 503. A dashboard
  * asks for all its cards at once, so what is too much waits here, without a connection, and nobody is refused for having
- * many cards. A free place goes to the person with the fewest running; people with equally many take turns. Who waits too
+ * many cards. A free place goes to the organization with the fewest running, and there to the person with the fewest;
+ * those with equally many take turns. One place is never taken by the organization that has all the others: however many
+ * people of it wait, somebody of another one begins at once, and has the next free places too. Who waits too
  * long, or has too many waiting (the oldest: a page that was opened again has left it behind), gets 429 `RATE_LIMITED`,
  * `reason: TOO_MANY_RUNNING`, as from the reports. Never call `run` inside `run`: the inner one could wait for the outer.
  */
@@ -31,6 +37,9 @@ export class CardGate {
   private readonly each: number;
   private running = 0;
   private readonly people = new Map<string, number>();
+  /** By organization that runs or waits: how many run, and when it last got a place */
+  private readonly organizations = new Map<string, { running: number; turn: number }>();
+  private turns = 0;
   /** By person, in the order in which the people began to wait */
   private readonly queues = new Map<string, Waiting[]>();
 
@@ -59,7 +68,9 @@ export class CardGate {
       const left = this.people.get(person)! - 1;
       if (left > 0) this.people.set(person, left);
       else this.people.delete(person);
+      this.organizations.get(organizationOf(person))!.running--;
       this.next();
+      this.forget(person);
     }
   }
 
@@ -68,6 +79,7 @@ export class CardGate {
       const timer = setTimeout(
         () => {
           this.leave(person, me);
+          this.forget(person);
           me.refuse((this.people.get(person) ?? 0) >= this.each ? 'PERSON' : 'SERVER');
         },
         Math.max(0, until - performance.now()),
@@ -77,6 +89,9 @@ export class CardGate {
           clearTimeout(timer);
           this.running++;
           this.people.set(person, (this.people.get(person) ?? 0) + 1);
+          const own = this.organizations.get(organizationOf(person))!;
+          own.running++;
+          own.turn = ++this.turns;
           resolve();
         },
         refuse: (scope) => {
@@ -93,6 +108,8 @@ export class CardGate {
       };
       const queue = this.queues.get(person) ?? [];
       this.queues.set(person, queue);
+      const organization = organizationOf(person);
+      if (!this.organizations.has(organization)) this.organizations.set(organization, { running: 0, turn: 0 });
       queue.push(me);
       this.next();
       if (queue.length > this.config.CARD_WAITING_PER_PERSON) queue.shift()!.refuse('PERSON');
@@ -106,13 +123,25 @@ export class CardGate {
     if (!queue?.length) this.queues.delete(person);
   }
 
+  /** An organization that neither runs nor waits is not kept. */
+  private forget(person: string) {
+    const organization = organizationOf(person);
+    if (this.organizations.get(organization)?.running !== 0) return;
+    for (const waiting of this.queues.keys()) if (organizationOf(waiting) === organization) return;
+    this.organizations.delete(organization);
+  }
+
   private next() {
     while (this.running < this.all) {
       let who: string | null = null;
-      let fewest = this.each;
+      let best: number[] = [];
       for (const person of this.queues.keys()) {
-        const n = this.people.get(person) ?? 0;
-        if (n < fewest) [who, fewest] = [person, n];
+        const own = this.organizations.get(organizationOf(person))!;
+        const mine = this.people.get(person) ?? 0;
+        if (mine >= this.each || own.running >= placesOfOne(this.all)) continue;
+        const rank = [own.running, own.turn, mine];
+        const at = rank.findIndex((x, i) => x !== best[i]);
+        if (who === null || (at >= 0 && rank[at]! < best[at]!)) [who, best] = [person, rank];
       }
       if (who === null) return;
       const queue = this.queues.get(who)!;

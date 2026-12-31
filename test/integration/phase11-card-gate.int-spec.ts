@@ -176,7 +176,7 @@ describeDb('Phase 11 — how many cards are calculated at once', () => {
     }
   }, 120_000);
 
-  it('two people fill the places of the server: a third has the pages, and the card comes when a place is free', async () => {
+  it('two people fill all places but the one kept for other organizations: a third has the pages, and the card comes when a place is free', async () => {
     const quick = (await cards('other')).find((w) => w.widget === 'approvals_waiting')!;
     const mine: { status?: number } = {};
     let third!: Promise<unknown>;
@@ -190,7 +190,7 @@ describeDb('Phase 11 — how many cards are calculated at once', () => {
           });
         return post(i % 2 ? 'busy' : 'busy2', '/kpis/values', ask);
       }),
-      SERVER,
+      SERVER - 1,
     );
     expect(all.map((r) => r.status)).toEqual(all.map(() => 200));
     await third;

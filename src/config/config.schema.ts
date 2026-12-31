@@ -80,7 +80,7 @@ export const ConfigSchema = z
      * Cards of dashboards and answers of /kpis, calendar and map calculated at once, per person and on this instance
      * (never more than half of DB_POOL_MAX). More wait without a connection: how long at most (the web gives a request
      * up after 15 seconds, the phone after 20: waiting and calculating must fit into that), and how many of one person;
-     * then 429.
+     * then 429. The people of one organization together never have the last place.
      */
     CARD_RUNS_PER_PERSON: z.coerce.number().int().min(1).max(50).default(4),
     CARD_RUNS_MAX: z.coerce.number().int().min(1).max(100).default(8),

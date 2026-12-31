@@ -11,11 +11,11 @@ describe('CardGate', () => {
       DB_POOL_MAX: o.pool ?? 20,
     } as AppConfig);
   /** Runs that end when they are told to; `started` has their names in the order in which they began. */
-  const runs = (g: CardGate) => {
+  const runs = (g: CardGate, person = (name: string) => name[0]!) => {
     const started: string[] = [];
     const ends = new Map<string, () => void>();
     const run = (name: string) =>
-      g.run(name[0]!, () => {
+      g.run(person(name), () => {
         started.push(name);
         return new Promise<string>((r) => ends.set(name, () => r(name)));
       });
@@ -131,6 +131,72 @@ describe('CardGate', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await second;
     expect(started).toEqual(['a1']);
+  });
+
+  describe('several organizations', () => {
+    /** Cards of `ms` each, of person `name`; what became of them, in seconds from now. */
+    const ask = (g: CardGate, name: string, n: number, ms: number) => {
+      const t0 = performance.now();
+      const began: number[] = [];
+      const refused: string[] = [];
+      for (let i = 0; i < n; i++)
+        g.run(name, () => {
+          began.push(Math.round((performance.now() - t0) / 100) / 10);
+          return new Promise<void>((r) => setTimeout(r, ms));
+        }).catch((e: { details: { scope: string } }) => refused.push(e.details.scope));
+      return { began, refused };
+    };
+    /** As the server is set: 8 places, 4 of one person, 8 seconds of waiting. */
+    const server = () => gate({ each: 4, all: 8, wait: 8000, waiting: 40 });
+    const people = (g: CardGate, organization: string, n: number, cards: number, ms: number) =>
+      Array.from({ length: n }, (_, i) => ask(g, `${organization}|${i}`, cards, ms));
+
+    it('30 people of one with 12 slow cards each do not keep out one person of another', async () => {
+      const g = server();
+      const many = people(g, 'A', 30, 12, 5000);
+      await vi.advanceTimersByTimeAsync(1000);
+      const quick = ask(g, 'B|1', 8, 300);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(quick).toEqual({ began: [0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1], refused: [] });
+      // cards as slow as those of the others: the kept place at once, the next free ones when the others end theirs
+      const slow = ask(g, 'C|1', 8, 5000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(slow.began[0]).toBe(0);
+      expect(slow.began.length).toBeGreaterThanOrEqual(5);
+      expect(many.flatMap((x) => x.began).length).toBeGreaterThan(7);
+    });
+
+    it('one alone has all places but one', async () => {
+      const g = server();
+      const many = people(g, 'A', 3, 4, 5000);
+      await vi.advanceTimersByTimeAsync(100);
+      // a place that is free is given at once: the first have theirs before the third asks
+      expect(many.map((x) => x.began.length)).toEqual([4, 3, 0]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(many.flatMap((x) => x.refused)).toEqual([]);
+    });
+
+    it('with more organizations than places each has its turn, whatever the number of its people', async () => {
+      const { started, run, end } = runs(gate({ each: 1, all: 2 }), (name) => `${name[0]}|${name}`);
+      for (const name of ['a1', 'a2', 'a3', 'b1', 'b2', 'c1', 'd1']) void run(name);
+      await settle();
+      for (const name of ['a1', 'b1', 'c1', 'd1', 'a2', 'b2']) await end(name);
+      expect(started).toEqual(['a1', 'b1', 'c1', 'd1', 'a2', 'b2', 'a3']);
+    });
+
+    it('nothing is kept of an organization that neither runs nor waits', async () => {
+      const g = server();
+      people(g, 'A', 5, 12, 5000);
+      ask(g, 'B|1', 1, 100);
+      await vi.advanceTimersByTimeAsync(120_000);
+      const kept = g as unknown as {
+        organizations: Map<string, unknown>;
+        people: Map<string, unknown>;
+        running: number;
+      };
+      expect([kept.organizations.size, kept.people.size, kept.running]).toEqual([0, 0, 0]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('half of the connections stay free whatever is configured, and one place for somebody else', async () => {
