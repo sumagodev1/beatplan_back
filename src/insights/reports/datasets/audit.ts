@@ -37,6 +37,15 @@ const auditTrail = (scope: ScopeService): ReportDataset => ({
       run.open.map((v) => auditOpen(scope, v, 's')),
       ' OR ',
     )})`,
+  // `auditOpen`: for every key the actor or the person an entry is about; a customer counts only where it is named
+  subjects: (rows) => {
+    const ids = (of: (r: RawRow) => unknown) => [...new Set(rows.map((r) => idOf(of(r))).filter((x) => UUID.test(x)))];
+    return {
+      userIds: [...new Set([...ids((r) => r.values.__actor), ...ids((r) => r.values.__subject)])],
+      customerIds: ids((r) => (r.values.object === 'customer' && r.values.object_name ? r.values.object_id : null)),
+    };
+  },
+  customers: (run) => namesCustomers(scope, run),
   // the actor, the action and the object are found by the search, as in the audit list (they have no fixed catalogue)
   search: ['actor', 'action', 'object', 'object_id', 'request_id'],
   columns: ['time', 'actor', 'action', 'object', 'object_id', 'result', 'ip', 'device', 'request_id'],
@@ -107,12 +116,7 @@ async function names(scope: ScopeService, run: ReportRun, tx: Tx, rows: RawRow[]
          WHERE u.id = ANY(${people}::uuid[])
            AND (${anyOf(run.open.map((v) => (seesAll(v) ? Prisma.sql`TRUE` : scope.sql(v, Prisma.sql`u.id`))))})`
     : [];
-  const v = run.c.viewer;
-  const see =
-    shops.length && v.modules.has('customers') && v.permissions.has(CUSTOMER_VIEW)
-      ? // in a file also within the scope of every export key (§6.1, review of c47bf95)
-        scope.visible(run.c.auth, [CUSTOMER_VIEW, ...run.fileKeys])
-      : null;
+  const see = shops.length ? namesCustomers(scope, run) : null;
   const customers = see
     ? await tx.$queryRaw<{ id: string; name: string }[]>`
         SELECT c.id::text AS id, c.name FROM customers c
@@ -128,6 +132,12 @@ async function names(scope: ScopeService, run: ReportRun, tx: Tx, rows: RawRow[]
   }
 }
 const CUSTOMER_VIEW = 'customer.record.view';
+/** The customers that may be named: in a file also within the scope of every export key (§6.1, review of c47bf95) */
+function namesCustomers(scope: ScopeService, run: ReportRun): Visible | null {
+  const v = run.c.viewer;
+  if (!v.modules.has('customers') || !v.permissions.has(CUSTOMER_VIEW)) return null;
+  return scope.visible(run.c.auth, [CUSTOMER_VIEW, ...run.fileKeys]);
+}
 
 @Injectable()
 export class AuditReports implements OnModuleInit {

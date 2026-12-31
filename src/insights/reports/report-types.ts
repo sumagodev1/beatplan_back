@@ -238,6 +238,14 @@ type RecordRows = {
   subject: 'RECORD';
   /** From `run.open`, which also holds the narrower scope of an export */
   open(run: ReportRun): Prisma.Sql;
+  /**
+   * Whose records these rows of a file are (§6.6), read after `late`: the people by whom `open` may have opened them, and
+   * the customers that they name. A file is checked by them at the download; `open` must hold for a row whenever, for
+   * every key of the opening by itself, one of its people is in the scope of that key.
+   */
+  subjects(rows: readonly RawRow[]): { userIds: string[]; customerIds: string[] };
+  /** The scope that names a customer in a row now (null = none is named) */
+  customers(run: ReportRun): Visible | null;
   /** Columns that are searched */
   search: readonly string[];
   /**

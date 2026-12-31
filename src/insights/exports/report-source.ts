@@ -9,12 +9,13 @@ import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ScopeService, seesAll, storedScope, type Visible } from '../../rbac/scope.service.js';
 import { compareGrants } from '../../rbac/scope.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { Days } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
 import { exportKeys, ReportAccess } from '../reports/report-access.js';
 import { type ReportCursor, ReportReader, usedColumnsOf } from '../reports/report-reader.js';
-import type { ColumnDef } from '../reports/report-types.js';
+import type { ColumnDef, ReportDef } from '../reports/report-types.js';
 import { type PreparedRun, ReportsService, type RowSubject, subjectOf } from '../reports/reports.service.js';
 import { fileText, REASON_TEXT } from './report-texts.js';
 import {
@@ -124,6 +125,24 @@ export function openingsOfColumns(report: PreparedRun): string[][] {
   if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
   return out;
 }
+/** Openings of a file of records in `Definition.openings`: one per key that opens the rows, and the named customers */
+const KEY_OPENING = '@key:';
+const CUSTOMERS_OPENING = '@customers';
+/**
+ * Stands in a file of records for rows that were read while every key was open for the whole organization: they may be
+ * nobody's (the system, support staff). Nobody has this id, so any smaller scope ends the file. The scope type of the file
+ * is that of its first moment and does not say it, when a role was wider for a moment while the file was made.
+ */
+export const NOBODY = '00000000-0000-0000-0000-000000000000';
+/**
+ * A file of records (RPT-21) is open key by key: an entry may lie in the scope of one key by its actor and in that of
+ * another by the person it is about. So each key is an opening of its own, and the customers named in it are the last.
+ */
+export const openingsOfRecords = (def: Pick<ReportDef, 'viewKeys' | 'exportKeys'>): string[][] => [
+  [],
+  ...[...new Set([PERM.reportStandardView, ...def.viewKeys, ...exportKeys(def)])].map((k) => [`${KEY_OPENING}${k}`]),
+  [CUSTOMERS_OPENING],
+];
 /** The widest scope of one opening and its ways in */
 function scopeTypeOf(open: readonly Visible[]): DataScope {
   if (open.some((v) => seesAll(v))) return 'ORG';
@@ -219,7 +238,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       module: def.module,
       columns: report.run.columns.map((c) => c.key),
       subject: subjectOf(report.ds),
-      openings: openingsOfColumns(report),
+      openings: report.ds.subject === 'RECORD' ? openingsOfRecords(def) : openingsOfColumns(report),
       ...(figureRows === null ? {} : { figureRows }),
     };
     return {
@@ -389,8 +408,10 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       userIds: readonly string[];
       customerIds: readonly string[];
       nodeIds?: readonly string[];
+      rows?: readonly unknown[];
     },
   ): Promise<ExportSubjects> {
+    if (b.subject === 'RECORD') return this.recordSubjects(tx, g, d, b);
     const { filters, customerId } = g.report.run;
     // the rows of a customer report are open by their customer (RPT-10), not by the person of their last day
     const byCustomer = b.subject === 'CUSTOMER';
@@ -416,6 +437,78 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   }
 
   /**
+   * The people of records with the keys whose scope they were in, and the customers named. Somebody who was in the scope
+   * of no smaller key opened no row and is not collected; a key for the whole organization is noted with everybody who is,
+   * so that the rows stay covered when it gets a smaller scope. Without any smaller key: `NOBODY`.
+   */
+  private async recordSubjects(
+    tx: Tx,
+    g: Grant,
+    d: Definition,
+    b: { userIds: readonly string[]; customerIds: readonly string[]; rows?: readonly unknown[] },
+  ): Promise<ExportSubjects> {
+    const openings = this.openingsOf(g, d);
+    const bits: OpeningBits = {};
+    let whole = 1;
+    if (b.rows?.length && g.report.run.open.some((v) => seesAll(v))) bits[NOBODY] = 1;
+    for (const [i, [v]] of openings.entries()) {
+      if (!d.openings?.[i]?.[0]?.startsWith(KEY_OPENING) || !v) continue;
+      if (seesAll(v)) whole |= 1 << i;
+      else for (const id of await this.inScope(tx, v, b.userIds)) bits[id] = (bits[id] ?? 1) | (1 << i);
+    }
+    const userIds = Object.keys(bits);
+    for (const id of userIds) bits[id]! |= whole;
+    return { userIds, customerIds: [...b.customerIds], nodeIds: [], bits };
+  }
+
+  /** Which of these people the audit rule opens for one key (`ScopeService.sql`, as `auditOpen`)? */
+  private async inScope(tx: Tx, v: Visible, ids: readonly string[]): Promise<string[]> {
+    if (!ids.length) return [];
+    const rows = await withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<{ id: string }[]>`
+        SELECT f.id::text AS id FROM unnest(${[...ids]}::uuid[]) f(id) JOIN users u ON u.id = f.id
+         WHERE ${this.scope.sql(v, Prisma.sql`f.id`)}`,
+    );
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * May the person still have a file of records? For every key by itself, everybody who was in its scope must be in it
+   * now: then every row is still open by the same person. The customers it names must be open too.
+   */
+  private async recordsStillOpen(
+    tx: Tx,
+    file: Pick<ExportFileRef<Definition>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt' | 'definition'>,
+    g: Grant,
+  ): Promise<boolean> {
+    const d = file.definition;
+    const { run } = g.report;
+    const all = run.open.some((v) => seesAll(v));
+    // a file of before these openings, or of other keys than the report has now: nobody knows whose rows it holds
+    if (JSON.stringify(d.openings) !== JSON.stringify(openingsOfRecords(run.def))) return all;
+    // the whole organization also has the entries of the system and of support staff, who are nobody's people
+    if (file.scopeType === 'ORG' && !all) return false;
+    for (const [i, open] of this.openingsOf(g, d).entries()) {
+      const mark = d.openings![i]![0];
+      if (mark === CUSTOMERS_OPENING) {
+        // no key for customers: none may be named (a hash that is the same says that none was)
+        if (!open.length && (file.hashed || !file.subjects.customerIds.length)) continue;
+        const asOpened = { ...file, scopeType: open.length ? scopeTypeOf(open) : file.scopeType };
+        if (!(await customersStillOpen(this.scope, tx, open, asOpened))) return false;
+      } else if (mark?.startsWith(KEY_OPENING)) {
+        // the frame has compared the hash of every key; the people in its scope are the same
+        const [v] = open;
+        if (!v) return false;
+        if (seesAll(v) || file.hashed) continue;
+        const then = file.subjects.userIds.filter((id) => (bitsOf(file.subjects, id) & (1 << i)) !== 0);
+        if ((await this.inScope(tx, v, then)).length !== then.length) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * The openings of the file as they are now, in the order of the definition: the rows, then each set of keys of columns
    * of their own, by whichever of their keys the person holds now (a key of a column that went: ACCESS_LOST in `grantOf`).
    */
@@ -424,6 +517,12 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return [
       run.open,
       ...(d.openings ?? [[]]).slice(1).map((cols): readonly Visible[] => {
+        if (cols[0]?.startsWith(KEY_OPENING))
+          return [this.scope.visible(run.c.auth, [cols[0].slice(KEY_OPENING.length)])];
+        if (cols[0] === CUSTOMERS_OPENING) {
+          const see = g.report.ds.subject === 'RECORD' ? g.report.ds.customers(run) : null;
+          return see ? [see] : [];
+        }
         // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
         if (cols[0] === POSITIONS_OPENING) return run.positions ? [run.positions.visible] : run.open;
         const now = cols.map((k) => run.columnOpen.get(k)).find((v) => v !== undefined);
@@ -448,10 +547,9 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const d = file.definition;
     // a report file of before the openings: which of its values were open by what is not known (closed, not open)
     if (!d.openings) return false;
+    // rows of nobody in the hierarchy are open by whom they are about, key by key
+    if (d.subject === 'RECORD') return this.recordsStillOpen(tx, file, g);
     const openings = this.openingsOf(g, d);
-    // rows of nobody (a list of records) can be checked by nobody: only the whole organization keeps such a file, by
-    // every opening (§4.3: records need a person before anything narrower is allowed)
-    if (d.subject === 'RECORD') return openings.every((o) => o.some((v) => seesAll(v)));
     const today = g.report.run.c.today;
     const byCustomer = d.subject === 'CUSTOMER';
     for (const [i, open] of openings.entries()) {

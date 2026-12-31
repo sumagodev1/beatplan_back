@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { vi } from 'vitest';
+import { ExportRunner } from '../../src/insights/exports/export-runner.js';
+import { NOBODY } from '../../src/insights/exports/report-source.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { D, figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX } from '../fixtures/kpi-fix.js';
@@ -36,6 +41,7 @@ const RECORDS = [
 ];
 /** The week of the records of this spec, before the week of KPI-FIX */
 const OWN = { from: '2026-12-14', to: '2026-12-20' };
+const BEFORE = { from: '2026-12-07', to: '2026-12-13' };
 /** The week of the clock of KPI-FIX (Mon 11 Jan 2027): today and days after it, after the records of KPI-FIX */
 const JAN = { from: '2027-01-11', to: '2027-01-17' };
 const [MON, TUE, WED, THU, FRI] = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'] as const;
@@ -79,7 +85,10 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
   let ageing: string[] = [];
 
   beforeAll(async () => {
-    h = await createHarness();
+    h = await createHarness({
+      EXPORT_WORKERS: '0',
+      EXPORT_SPOOL_DIR: mkdtempSync(path.join(tmpdir(), 'beatplan-work-files-')),
+    });
     org = await figureOrg(h, 'RPW');
     const { tenantId } = org;
     const o = h.owner;
@@ -204,6 +213,10 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     await audit(org.p.Dee!, 'task.updated', 'task', randomUUID(), ist(THU, '10:00'));
     await audit(org.f.users.C, 'visit.updated', 'visit', randomUUID(), ist(THU, '11:00'));
 
+    // in a week of its own: Ter has a place only in the territory tree, Tia only in the reporting tree
+    await org.person('Ter', 'Area');
+    await audit(Tia, 'user.updated', 'user', org.p.Ter!, ist(BEFORE.from, '11:00'));
+
     // expense claims
     const cw = await states('expense_claim');
     const types = await o.masterValue.findMany({
@@ -267,6 +280,7 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
     });
 
     const AUDIT = [...STANDARD, 'audit.log.view'];
+    const AUDIT_FILE = ['report.export.run', 'audit.log.export'];
     const viewers: Record<string, Parameters<typeof addFixViewer>[2]> = {
       // the audit trail of the people of Work and below, and the shops they may see
       work: {
@@ -310,6 +324,36 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
         grants: [
           { scope: 'ORG', keys: [...AUDIT, 'customer.record.view', 'report.export.run'] },
           { scope: 'REPORTING_SUBTREE', keys: ['audit.log.export'] },
+        ],
+      },
+      // an auditor of Work: the screen and the file of the same people
+      auditor: {
+        name: 'Viewer auditor',
+        mobile: '9000007841',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: [...AUDIT, ...AUDIT_FILE, 'customer.record.view'] }],
+      },
+      // sees the entries of Work, may export those of the territory: an entry by Tia about Ter is in both
+      both: {
+        name: 'Viewer both',
+        mobile: '9000007842',
+        places: [
+          ['ORG_REPORTING', org.n.Work!],
+          ['TERRITORY', org.f.nodes.area],
+        ],
+        grants: [
+          { scope: 'REPORTING_SUBTREE', keys: [...AUDIT, 'report.export.run'] },
+          { scope: 'TERRITORY_SUBTREE', keys: ['audit.log.export'] },
+        ],
+      },
+      // the whole trail on the screen and in the file, but only the shops of Work by name
+      wide: {
+        name: 'Viewer wide',
+        mobile: '9000007843',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [
+          { scope: 'ORG', keys: [...AUDIT, ...AUDIT_FILE] },
+          { scope: 'REPORTING_SUBTREE', keys: ['customer.record.view'] },
         ],
       },
       // tasks, requests and claims of the people of Work, and of South
@@ -756,6 +800,156 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       for (const r of REPORTS) {
         expect(await named(r.code, r.key, 'stranger'), r.code).toEqual([]);
         expect((await post(r.code, { filters: { nodeId: org.n.Work } }, 'stranger')).status, r.code).toBe(404);
+      }
+    });
+  });
+
+  // ───────────────────────────── the export center: request, file, download ─────────────────────────────
+  describe('files of a smaller scope in the export center (review of c884a66)', () => {
+    const bump = () => h.owner.tenant.update({ where: { id: org.tenantId }, data: { authzVersion: { increment: 1 } } });
+    const send = (who: string, p: string, body: object = {}) =>
+      h
+        .http()
+        .post(`/api/v1${p}`)
+        .set({ ...s[who]!.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const make = async (who: string, report: string, columns: string[], period = OWN) => {
+      const r = await send(who, '/reports/exports', {
+        source: { report },
+        filters: { period },
+        columns,
+        format: 'CSV',
+        locale: 'en',
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(202);
+      const id = r.body.data.id as string;
+      await h.app.get(ExportRunner).drain();
+      const job = await h.owner.exportJob.findUniqueOrThrow({ where: { id } });
+      expect(`${report} ${who} ${job.status} ${job.reason} ${job.error}`).toBe(`${report} ${who} READY null null`);
+      return { id, job, subjects: await h.owner.exportJobSubject.findUniqueOrThrow({ where: { jobId: id } }) };
+    };
+    const load = async (who: string, id: string) => {
+      const r = await send(who, `/reports/exports/${id}/download`);
+      return r.status === 200 ? 200 : (r.body.error?.code as string);
+    };
+    const LOST = 'EXPORT_SCOPE_CHANGED';
+    /** While `name` has no place in the tree any more */
+    const without = async (name: string, treeKey: string, then: () => Promise<void>) => {
+      const where = { tenantId: org.tenantId, userId: org.p[name]!, treeKey };
+      const [place] = await h.owner.nodeUserAssignment.findMany({ where });
+      await h.owner.nodeUserAssignment.deleteMany({ where });
+      await bump();
+      try {
+        await then();
+      } finally {
+        await h.owner.nodeUserAssignment.create({ data: place! });
+        await bump();
+      }
+    };
+    const ofShop = async (assignedUserId: string) => {
+      await h.owner.customer.update({ where: { id: ids.one! }, data: { assignedUserId } });
+      await bump();
+    };
+    const sorted = (names: string[]) => names.map((n) => org.p[n]!).sort();
+    const ALL = ['time', 'actor', 'action', 'object', 'object_name'];
+
+    it('RPT-21: a team auditor gets the file; it goes by the people of its entries', async () => {
+      const { id, job, subjects } = await make('auditor', 'RPT-21', ALL);
+      expect(job.rowCount).toBe((await run('RPT-21', {}, 'auditor')).pagination.total);
+      // whose entries they are, by the actor or by the person an entry is about; never somebody outside Work
+      expect([...subjects.userIds].sort()).toEqual(sorted(['Dee', 'Tia', 'Tom']));
+      // Shop Two is in an entry of Tia, but not named: it belongs to South
+      expect(subjects.customerIds).toEqual([ids.one]);
+      expect(await load('auditor', id)).toBe(200);
+    });
+
+    it('RPT-21: an actor, a person an entry is about, or a named shop that left the team closes the file', async () => {
+      for (const name of ['Dee', 'Tom']) {
+        const { id } = await make('auditor', 'RPT-21', ALL);
+        await without(name, 'ORG_REPORTING', async () => {
+          expect(await load('auditor', id), name).toBe(LOST);
+        });
+      }
+      const [named, unnamed] = [
+        await make('auditor', 'RPT-21', ALL),
+        await make('auditor', 'RPT-21', ['time', 'actor', 'object']),
+      ];
+      expect(unnamed.subjects.customerIds).toEqual([]);
+      await ofShop(org.f.users.C);
+      try {
+        expect(await load('auditor', named.id)).toBe(LOST);
+        expect(await load('auditor', unnamed.id)).toBe(200);
+      } finally {
+        await ofShop(org.p.Tia!);
+      }
+    });
+
+    it('RPT-21: an entry open by its actor in one scope and its person in the other goes with either of them', async () => {
+      for (const [name, tree] of [
+        ['Ter', 'TERRITORY'],
+        ['Tia', 'ORG_REPORTING'],
+      ] as const) {
+        const { id, job, subjects } = await make('both', 'RPT-21', ALL, BEFORE);
+        expect(job.rowCount).toBe(1);
+        expect([...subjects.userIds].sort()).toEqual(sorted(['Ter', 'Tia']));
+        await without(name, tree, async () => {
+          expect(await load('both', id), name).toBe(LOST);
+        });
+      }
+    });
+
+    it('RPT-21 of the whole organization: a move changes nothing, but a shop named by a smaller scope does', async () => {
+      const [people, shops] = [await make('wide', 'RPT-21', ALL), await make('wide', 'RPT-21', ALL)];
+      await without('Dee', 'ORG_REPORTING', async () => {
+        expect(await load('wide', people.id)).toBe(200);
+      });
+      await ofShop(org.f.users.C);
+      try {
+        expect(await load('wide', shops.id)).toBe(LOST);
+      } finally {
+        await ofShop(org.p.Tia!);
+      }
+    });
+
+    it('RPT-21: rows of the whole organization never pass into a smaller scope, also after a change on the way', async () => {
+      const org1 = await make('wide', 'RPT-21', ALL);
+      expect(org1.subjects.userIds).toEqual([NOBODY]);
+      const mine = await h.owner.userRole.findMany({ where: { userId: ids['viewer.wide']! } });
+      const role = await h.owner.role.findFirstOrThrow({
+        where: { id: { in: mine.map((r) => r.roleId) }, dataScope: 'ORG' },
+      });
+      const scoped = async (dataScope: 'ORG' | 'REPORTING_SUBTREE') => {
+        await h.owner.role.update({ where: { id: role.id }, data: { dataScope } });
+        await bump();
+      };
+      await scoped('REPORTING_SUBTREE');
+      try {
+        expect(await load('wide', org1.id)).toBe(LOST);
+      } finally {
+        await scoped('ORG');
+      }
+      // a file of the team into which a batch went while the role was that of the whole organization
+      const { id, subjects } = await make('auditor', 'RPT-21', ALL);
+      const { openBits, userIds } = subjects;
+      await h.owner.exportJobSubject.update({
+        where: { jobId: id },
+        data: { userIds: [NOBODY, ...userIds], openBits: [0b11111, ...openBits] },
+      });
+      expect(await load('auditor', id)).toBe(LOST);
+    });
+
+    it('RPT-15, 18 and 24: the same for tasks, requests and claims of a team', async () => {
+      for (const [code, column] of [
+        ['RPT-15', 'task'],
+        ['RPT-18', 'title'],
+        ['RPT-24', 'claim'],
+      ] as const) {
+        const { id, subjects } = await make('lead', code, [column, 'person']);
+        expect([...subjects.userIds].sort(), code).toEqual(sorted(['Tia', 'Tom']));
+        expect(await load('lead', id), code).toBe(200);
+        await without('Tom', 'ORG_REPORTING', async () => {
+          expect(await load('lead', id), code).toBe(LOST);
+        });
       }
     });
   });

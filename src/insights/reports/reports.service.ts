@@ -754,8 +754,11 @@ export class ReportsService {
              WHERE r."__row" AND r.user_id IS NOT NULL`
         ).map((r) => r.id)
       : page.rows.flatMap((r) => r.userId ?? []);
+    const cells = await this.cells(tx, report, page.rows);
+    // records say themselves whose they are, with what `cells` has read for them
+    if (ds.subject === 'RECORD') return { rows: cells, subject: 'RECORD', ...ds.subjects(page.rows), next: page.next };
     return {
-      rows: await this.cells(tx, report, page.rows),
+      rows: cells,
       subject: subjectOf(ds),
       userIds: [...new Set(people)],
       customerIds: [...new Set(page.rows.flatMap((r) => r.customer?.id ?? []))],
