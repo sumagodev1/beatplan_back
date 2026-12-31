@@ -94,7 +94,16 @@ export function inHours(hhmm: string, start: string, end: string): boolean {
 }
 
 /** An attendance day that is or was open at a moment: its date, its interval and when it closes by itself at the latest. */
-export type OpenShift = { from: number; to: number; day: IsoDay; closesAt: number };
+export type OpenShift = {
+  from: number;
+  to: number;
+  day: IsoDay;
+  closesAt: number;
+  checkIn: number;
+  /** the date on which the check-in itself was made: a night shift can be checked in after midnight for the day before */
+  checkInDay: IsoDay;
+  expectedEnd: number | null;
+};
 export type TrackMoment = { t: number; day: IsoDay; hhmm: string };
 /**
  * `reason` null = it counts. `date` = the date that decided, `trackingDay` = whether that date is a tracking day,
@@ -114,7 +123,8 @@ export type TrackVerdict = {
  *  - no hours: the date of the open attendance day, until that day closes by itself; afterwards the calendar date;
  *  - hours inside one day: the calendar date.
  * A calendar date that is itself no tracking day takes positions only of a shift that began before it and is still open
- * (never past its automatic closing): a check-in on the day off itself opens nothing.
+ * (never past its automatic closing): a check-in on the day off itself opens nothing, unless it is the late check-in of
+ * a shift that has not ended yet. The date of the row alone proves nothing (a check-in may be dated the day before).
  *
  * NOT_TRACKING_DAY always speaks of the calendar date: phones up to build 10 hold it for the whole of that date. A
  * shift of a day off that runs into a tracking day is therefore OUTSIDE_HOURS with `trackingDay` false.
@@ -136,7 +146,8 @@ export async function trackVerdict(
     closesAt,
   });
   const judge = async (s: OpenShift): Promise<TrackVerdict> => {
-    const open = s.day < day && t <= s.closesAt;
+    const before = s.checkInDay < day || (s.expectedEnd !== null && s.checkIn <= s.expectedEnd);
+    const open = s.day < day && before && t <= s.closesAt;
     const date = second ? addDays(day, -1) : !p.workWindowOnly && open ? s.day : day;
     if (!(await isDay(date))) return off(date, s.closesAt);
     if (date === day || (open && s.day <= date) || (await isDay(day)))

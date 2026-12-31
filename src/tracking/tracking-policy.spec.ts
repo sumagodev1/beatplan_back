@@ -98,6 +98,9 @@ describe('a shift counts as one day (P11-B182)', () => {
     from: ist(from),
     to: to ? ist(to) : Infinity,
     closesAt: ist(closesAt),
+    checkIn: ist(from),
+    checkInDay: from.slice(0, 10),
+    expectedEnd: null,
   });
   const verdict = (p: typeof NIGHT, at: string, shifts: OpenShift[]) =>
     trackVerdict(p, { t: ist(at), ...localParts(new Date(ist(at)), TZ) }, shifts, (d) =>
@@ -106,6 +109,11 @@ describe('a shift counts as one day (P11-B182)', () => {
   const SAT = shift('2026-12-26', '2026-12-26T21:55', '2026-12-27T06:30', '2026-12-27T06:10');
   const SAT_OPEN = { ...SAT, to: Infinity };
   const SUN = shift('2026-12-27', '2026-12-27T21:55', null, '2026-12-28T06:10');
+  /** the row is Saturday's, the check-in was made on Sunday */
+  const LATE = (at: string, end: string | null): OpenShift => ({
+    ...shift('2026-12-26', at, null, '2026-12-27T12:33'),
+    expectedEnd: end === null ? null : ist(end),
+  });
   it.each<[string, typeof NIGHT, string, OpenShift[], string | null, string]>([
     ['hours over midnight, evening', NIGHT, '2026-12-26T23:00', [SAT], null, '2026-12-26'],
     ['… after midnight, the day off', NIGHT, '2026-12-27T02:00', [SAT], null, '2026-12-26'],
@@ -174,6 +182,39 @@ describe('a shift counts as one day (P11-B182)', () => {
       null,
       '2026-12-28',
     ],
+    [
+      'a check-in on the day off dated the day before, after the end of the shift',
+      NIGHT,
+      '2026-12-27T05:00',
+      [LATE('2026-12-27T04:33', '2026-12-27T00:30')],
+      'NOT_TRACKING_DAY',
+      '2026-12-27',
+    ],
+    [
+      '… without hours',
+      NONE,
+      '2026-12-27T05:00',
+      [LATE('2026-12-27T04:33', '2026-12-27T00:30')],
+      'NOT_TRACKING_DAY',
+      '2026-12-27',
+    ],
+    [
+      '… no expected end known',
+      NONE,
+      '2026-12-27T05:00',
+      [LATE('2026-12-27T04:33', null)],
+      'NOT_TRACKING_DAY',
+      '2026-12-27',
+    ],
+    [
+      'the late check-in of a shift that has not ended',
+      NIGHT,
+      '2026-12-27T02:00',
+      [LATE('2026-12-27T00:20', '2026-12-27T06:00')],
+      null,
+      '2026-12-26',
+    ],
+    ['… without hours', NONE, '2026-12-27T02:00', [LATE('2026-12-27T00:20', '2026-12-27T06:00')], null, '2026-12-26'],
     [
       'hours inside one day, last night still open',
       DAY,

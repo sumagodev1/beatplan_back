@@ -260,6 +260,9 @@ export class TrackingService {
           to: (d.checkOutAt ?? openUntil).getTime(),
           day: dateToDay(d.date),
           closesAt: autoCheckoutAt(d, a, tz).at.getTime(),
+          checkIn: d.checkInAt!.getTime(),
+          checkInDay: localParts(d.checkInAt!, tz).day,
+          expectedEnd: d.expectedEnd?.getTime() ?? null,
         },
       ];
     });
@@ -279,6 +282,71 @@ export class TrackingService {
         );
       return is;
     };
+  }
+
+  /**
+   * With tracking hours over midnight: until which clock time of these days nothing is taken, because the hours began
+   * on a day off (P11-B182). Key `${userId}|${day}`; a day that is not in the answer has no such time.
+   */
+  async closedMornings(
+    tx: Tx,
+    pairs: readonly { userId: string; day: IsoDay; p: TrackPolicy }[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const byDay = new Map<IsoDay, { userId: string; p: TrackPolicy }[]>();
+    for (const { userId, day, p } of pairs)
+      if (p.mode !== 'DISABLED' && p.workWindowOnly && p.trackingStart > p.trackingEnd)
+        byDay.set(day, [...(byDay.get(day) ?? []), { userId, p }]);
+    for (const [day, people] of byDay) {
+      const began = addDays(day, -1);
+      const cls = await this.att.classify(
+        tx,
+        began,
+        people.map((x) => x.userId),
+      );
+      for (const { userId, p } of people)
+        if (!isTrackingDay(p.trackingDays, began, !!cls.get(userId)?.nonWorking))
+          out.set(`${userId}|${day}`, p.trackingEnd);
+    }
+    return out;
+  }
+
+  /** Which of these people, checked in on `day` and not out yet, have their positions taken at `now` (`trackVerdict`). */
+  async takenNow(
+    tx: Tx,
+    tz: string,
+    now: Date,
+    people: readonly {
+      userId: string;
+      p: TrackPolicy;
+      row: Parameters<typeof fieldWorkOpenedAt>[0] & { checkInAt: Date };
+    }[],
+  ): Promise<Set<string>> {
+    const at = { t: now.getTime(), ...localParts(now, tz) };
+    const ids = people.map((x) => x.userId);
+    const days = new Map<IsoDay, ReturnType<AttendanceContext['classify']>>();
+    const classOf = (day: IsoDay) => {
+      if (!days.has(day)) days.set(day, this.att.classify(tx, day, ids));
+      return days.get(day)!;
+    };
+    const taken = new Set<string>();
+    for (const { userId, p, row } of people) {
+      const opened = fieldWorkOpenedAt(row, p.fieldWorkStep, at.day);
+      if (!opened) continue;
+      const shift: OpenShift = {
+        from: opened.getTime(),
+        to: Infinity,
+        day: dateToDay(row.date),
+        // a day of today is not limited by its closing: the job closes it
+        closesAt: Infinity,
+        checkIn: row.checkInAt.getTime(),
+        checkInDay: localParts(row.checkInAt, tz).day,
+        expectedEnd: null,
+      };
+      const isDay = async (d: IsoDay) => isTrackingDay(p.trackingDays, d, !!(await classOf(d)).get(userId)?.nonWorking);
+      if (!(await trackVerdict(p, at, [shift], isDay)).reason) taken.add(userId);
+    }
+    return taken;
   }
 
   /** Is tracking on right now for this employee, if not, why, and the date that decided it (`trackVerdict`). */

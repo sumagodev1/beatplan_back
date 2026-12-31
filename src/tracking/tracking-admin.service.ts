@@ -702,12 +702,20 @@ export class TrackingAdminService implements OnModuleInit {
         auth.tenantId,
         users.map((u) => u.id),
       );
+      const closed = await this.tracking.closedMornings(
+        tx,
+        users.map((u) => ({ userId: u.id, day: date, p: policies.get(u.id)! })),
+      );
       const minutes = await complianceMany(
         tx,
         tz,
         todayIn(tz, now),
         now,
-        users.map((u) => ({ userId: u.id, day: date, rule: complianceRuleOf(policies.get(u.id)!) })),
+        users.map((u) => ({
+          userId: u.id,
+          day: date,
+          rule: complianceRuleOf(policies.get(u.id)!, closed.get(`${u.id}|${date}`)),
+        })),
       );
       for (const u of users) {
         const p = policies.get(u.id)!;
@@ -845,9 +853,16 @@ export class TrackingAdminService implements OnModuleInit {
   /**
    * `offlineAlerts` (every 10 min): checked-in employees inside their tracking window whose last sample is older than
    * `gps.offlineAlertMinutes` → one OFFLINE episode (manager notified once); OS location permission off → GPS_OFF.
+   * Only people whose positions would be taken now (`TrackingService.takenNow`): a phone that may not record is not off.
    * Episodes of employees no longer checked in are closed.
    */
-  async offlineAlerts(tx: Tx, tenantId: string, day: IsoDay, hhmm: string, now: Date): Promise<Record<string, number>> {
+  async offlineAlerts(
+    tx: Tx,
+    tenantId: string,
+    day: IsoDay,
+    _hhmm: string,
+    now: Date,
+  ): Promise<Record<string, number>> {
     const people = await tx.$queryRaw<
       {
         id: string;
@@ -858,9 +873,14 @@ export class TrackingAdminService implements OnModuleInit {
         permission: string | null;
         lat: number | null;
         lng: number | null;
+        date: Date;
+        started: Date | null;
+        source: string;
+        flags: string[];
       }[]
     >`
       SELECT u.id::text, u.full_name AS name, u.reports_to_user_id::text AS manager, d.check_in_at AS check_in,
+             d.date, d.field_work_started_at AS started, d.source, d.flags,
              l.recorded_at AS last_at, l.lat, l.lng,
              (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
                ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission
@@ -890,9 +910,19 @@ export class TrackingAdminService implements OnModuleInit {
         })
       ).map((a) => `${a.userId}|${a.kind}`),
     );
+    const taken = await this.tracking.takenNow(
+      tx,
+      await this.att.tz(tx, tenantId),
+      now,
+      people.map((x) => ({
+        userId: x.id,
+        p: policies.get(x.id)!,
+        row: { ...x, checkInAt: x.check_in, checkOutAt: null, fieldWorkStartedAt: x.started },
+      })),
+    );
     for (const x of people) {
       const p = policies.get(x.id)!;
-      if (p.mode === 'DISABLED' || (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd))) continue;
+      if (p.mode === 'DISABLED' || !taken.has(x.id)) continue;
       const kind = permissionOff(x.permission)
         ? 'GPS_OFF'
         : liveStatus(p, true, true, x.last_at, null, x.check_in, now) === 'OFFLINE'

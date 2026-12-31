@@ -6,7 +6,16 @@ import type { Prisma } from '../../src/generated/prisma/client.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
 import { TrackingService } from '../../src/tracking/tracking.service.js';
-import { createHarness, describeDb, type Harness, login, type Session, seedTestTenant } from '../support/harness.js';
+import {
+  createHarness,
+  describeDb,
+  type Harness,
+  login,
+  type Session,
+  seedTestTenant,
+  webLogin,
+  DEMO_PASSWORD,
+} from '../support/harness.js';
 
 const api = '/api/v1';
 const TZ = 'Asia/Kolkata';
@@ -107,10 +116,12 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
     const { count } = await h.owner.weeklyOff.updateMany({ where: { tenantId: A.tenantId }, data: { weekday } });
     expect(count).toBeGreaterThan(0);
   });
-  beforeEach(async () => {
+  const clean = async () => {
     await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId } });
     await h.owner.$executeRaw`DELETE FROM location_samples WHERE tenant_id = ${A.tenantId}::uuid`;
-  });
+    await h.owner.locationLatest.deleteMany({ where: { tenantId: A.tenantId } });
+  };
+  beforeEach(clean);
   afterAll(async () => h?.close());
 
   it('hours over midnight: a shift from a working day into the weekly off is kept to its end, nothing around it', async () => {
@@ -197,6 +208,62 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
     // the next shift of that working day is its own
     await attend(MON, at(MON, '22:00'), addMin(at(MON, '22:00'), 120));
     expect(await kept(at(MON, '22:30'))).toEqual([`${MON} 22:30`]);
+  });
+
+  it('a check-in on the weekly off that is dated the day before opens it only as the late check-in of a running shift', async () => {
+    for (const gps of [NIGHT, NONE]) {
+      await setGps(gps);
+      // the shift of Saturday ended at 00:30
+      await clean();
+      await attend(SAT, at(SUN, '04:33'), null, at(SUN, '00:30'));
+      expect(await kept(at(SUN, '04:40'), at(SUN, '05:30'), at(SUN, '11:00'))).toEqual([]);
+      expect((await said(at(SUN, '05:00'))).slice(0, 4)).toEqual([false, 'NOT_TRACKING_DAY', SUN, false]);
+      // a correction that put the check-in on the day off
+      await clean();
+      const row = await attend(SAT, at(SUN, '10:00'), null, at(SUN, '06:00'));
+      await h.owner.attendanceDay.update({
+        where: { id: row.id },
+        data: { source: 'CORRECTION', flags: ['CORRECTED'] },
+      });
+      expect(await kept(at(SUN, '10:30'), at(SUN, '23:00'))).toEqual([]);
+      // twenty minutes past midnight for 22:00 to 06:00
+      await clean();
+      await attend(SAT, at(SUN, '00:20'), at(SUN, '06:00'), at(SUN, '06:00'));
+      expect(await kept(at(SUN, '00:10'), at(SUN, '00:30'), at(SUN, '05:30'))).toEqual([
+        `${SUN} 00:30`,
+        `${SUN} 05:30`,
+      ]);
+    }
+  });
+
+  it('hours that began on the weekly off: no alert, and those minutes are not expected', async () => {
+    await setGps({ ...NIGHT, offlineAlertMinutes: 30 });
+    await attend(MON, at(MON, '02:00'), at(MON, '23:00'));
+    const minutes = async () => {
+      const r = await h
+        .http()
+        .get(`${api}/admin/tracking/compliance?date=${MON}&pageSize=100`)
+        .set((await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD)).headers)
+        .expect(200);
+      return (r.body.data as { userId: string; expectedMinutes: number }[]).find((x) => x.userId === A.userId)!
+        .expectedMinutes;
+    };
+    // 06:00 to 23:00, not from 02:00
+    expect(await minutes()).toBe(17 * 60);
+    const alerts = async (day: string, now: Date) => {
+      await h.owner.trackingAlert.deleteMany({ where: { tenantId: A.tenantId } });
+      return h.app
+        .get(PrismaService)
+        .withTenant(A.tenantId, (tx) => h.app.get(TrackingAdminService).offlineAlerts(tx, A.tenantId, day, '', now));
+    };
+    await h.owner.attendanceDay.updateMany({ where: { tenantId: A.tenantId }, data: { checkOutAt: null } });
+    expect(await alerts(MON, at(MON, '05:00'))).toMatchObject({ offline: 0, gpsOff: 0 });
+    // the control: the hours of Monday itself
+    expect(await alerts(MON, at(MON, '23:00'))).toMatchObject({ offline: 1 });
+    // work on the weekly off: nothing is taken, so nobody is told
+    await h.owner.attendanceDay.deleteMany({ where: { tenantId: A.tenantId } });
+    await attend(SUN, at(SUN, '20:00'), null);
+    expect(await alerts(SUN, at(SUN, '23:00'))).toMatchObject({ offline: 0, gpsOff: 0 });
   });
 
   it('hours inside one day and working nights: as before', async () => {
