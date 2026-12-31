@@ -621,10 +621,9 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
         expect(shown.totals.cells).toMatchObject({ subject: { kind: 'NODE', id: x }, actual: '48.00' });
         const before = new Set((await logged()).map((r) => r.id));
         const file = await reportFile(h, { tenantId: f.tenantId, userId: leadId }, 'RPT-23', input, 2);
-        // the figures of the file write the access log themselves, as the person who asked for it (`behind` stays empty)
-        const added = (await logged()).filter((r) => !before.has(r.id));
-        expect(added.length).toBeGreaterThan(0);
-        expect(new Set(added.map((r) => r.actorUserId))).toEqual(new Set([leadId]));
+        // reading a file writes nothing: whose distance it holds comes with it, for the one entry at its end (P11-B193)
+        expect((await logged()).filter((r) => !before.has(r.id))).toEqual([]);
+        expect(file.located.filter((id) => id !== leadId)).toEqual([p.A]);
         expect(row(file.rows)).toEqual({
           subject: 'GX',
           target: '120.00',
@@ -634,13 +633,15 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           frozen: true,
           reasons: { gap: 'PARTIAL', achievement_pct: 'PARTIAL' },
         });
+        expect(file.totals.people).toHaveLength(2);
         expect(file.totals).toMatchObject({
           cells: { actual: '30.00', gap: null },
           hidden: true,
-          // somebody is missing, the figures do not say why; the people come with the batches
+          // somebody is missing, the figures do not say why
           hiddenWhy: null,
-          people: null,
-          behind: [],
+          // whose work is in the node's figures, as far as the export key opens them: B and D have no place any more
+          people: expect.arrayContaining([p.A, p.C]),
+          behind: [p.A],
           structureChanged: false,
         });
       } finally {

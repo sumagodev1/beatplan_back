@@ -108,6 +108,7 @@ export class ReportFigureRows {
     // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
     const a = await this.breakdown.inside(tx, run.c, input, {
       ...this.more(run, b),
+      ownTotals: b.by === 'CHILD_NODES' && !!node,
       ...(o.file ? { silent: true as const, read: { after: markOf(o.file.after), limit: o.pageSize } } : {}),
     });
 
@@ -149,7 +150,7 @@ export class ReportFigureRows {
         ...(line.changed ? { changedSinceClosure: true as const } : {}),
       };
     });
-    // with a chosen node the totals are that node's own figures, never the sum of the rows; the cell says whose they are
+    // totals of a chosen node are its own figures, never the sum of the rows (§4.2c); the cell says whose they are
     const totals = this.line(
       kpiColumns.filter((x) => x.total),
       a.totals,

@@ -307,10 +307,13 @@ describeDb('Phase 11 B6c — reports of people and areas: hand-made values, move
     });
 
     it('where the levels are the children, the level rows are the child rows', async () => {
-      for (const node of ['East', 'West']) {
+      const own = { East: 'East 17 11 64.71', West: 'West 9 7 77.78' };
+      for (const node of ['East', 'West'] as const) {
         const byLevel = await run('RPT-16', nodes(node, [area]));
         const children = await run('RPT-16', nodes(node));
         expect(byLevel.rows.map(line).sort(), node).toEqual(children.rows.map(line).sort());
+        // the work of Cid (East) and Dot (West) is in no child row, but in the figures of the chosen node (§4.2c)
+        expect([line(byLevel.totals), line(children.totals)], node).toEqual(Array(2).fill(own[node]));
       }
     });
 

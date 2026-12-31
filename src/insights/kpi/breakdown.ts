@@ -60,6 +60,8 @@ export type BreakdownMore = {
   read?: { after: RowMark | null; limit: number };
   /** Nothing is written to the location log: the answer names the people instead (`located`) */
   silent?: true;
+  /** The totals are the figures of the subject itself, also work that is in no row (RPT-16, 17 with a chosen node) */
+  ownTotals?: boolean;
 };
 /**
  * The last row that a file has read: its id, the value it was ordered by, and how many rows were read. The next rows
@@ -204,15 +206,10 @@ export class KpiBreakdownService {
     const start = !read ? (input.page - 1) * input.pageSize : read.after ? place(read.after) : 0;
     const page = order.slice(start, start + (read ? read.limit : input.pageSize));
     // rows of levels can lie in each other: their sum is no figure, so the totals are the subject's own (as /kpis/values)
-    const whole = more.levels ? await f.evaluate(tx, plan, null) : e;
-    const values = await f.values(
-      tx,
-      plan,
-      e,
-      [...page.map((r) => r.id), ...(more.levels ? [] : [TOTAL])],
-      rows.options,
-    );
-    const totals = more.levels ? (await f.values(tx, plan, whole, [TOTAL])).get(TOTAL)! : values.get(TOTAL)!;
+    const own = more.ownTotals || !!more.levels;
+    const whole = own ? await f.evaluate(tx, plan, null) : e;
+    const values = await f.values(tx, plan, e, [...page.map((r) => r.id), ...(own ? [] : [TOTAL])], rows.options);
+    const totals = own ? (await f.values(tx, plan, whole, [TOTAL])).get(TOTAL)! : values.get(TOTAL)!;
     if (whole !== e) for (const id of whole.seen) e.seen.add(id);
     if (!more.silent) await f.logLocation(tx, plan, e);
     const hidden =
