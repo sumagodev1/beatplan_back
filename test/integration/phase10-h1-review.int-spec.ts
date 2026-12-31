@@ -564,6 +564,17 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     });
     const withStatus = rows.filter(([codes]) => codes.length).length;
     expect(t.attended! + t.absent! + t.leave! + t.weeklyOff! + t.holiday!).toBe(withStatus);
+    // P11-B199: the export has the absence in days as its last column, day by day as the totals count it
+    const ex = (await web('post', '/admin/attendance/exports', { from, to: day(17) }).expect(200)).body.data;
+    const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
+    const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
+    expect(csv[0]!.split(',').slice(-2)).toEqual(['leave_days', 'absent_days']);
+    const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
+    const absent = new Map(
+      csv.filter((l) => l.startsWith(`${code},`)).map((l) => [l.split(',')[3], l.split(',').at(-1)] as const),
+    );
+    expect([absent.get(day(5)), absent.get(day(6)), absent.get(day(7)), absent.get(day(0))]).toEqual(['1', '1', '', '']);
+    expect([...absent.values()].reduce((n, v) => n + Number(v || 0), 0)).toBe(t.absentDays);
   });
 
   it('Phase 11: a half-day leave without a check-in is half a leave day in the totals and the export', async () => {
@@ -608,17 +619,24 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
     const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
     const head = csv[0]!.split(',');
-    expect(head[head.length - 1]).toBe('leave_days');
+    // leave_days, then absent_days (P11-B199) at the end
+    expect(head.slice(-2)).toEqual(['leave_days', 'absent_days']);
     const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
     const byDate = new Map(
       csv
         .filter((l) => l.startsWith(`${code},`))
         .map((l) => {
           const c = l.split(',');
-          return [c[3], c[c.length - 1]] as const;
+          return [c[3], `${c[c.length - 2]}|${c[c.length - 1]}`] as const;
         }),
     );
-    expect(Object.fromEntries(byDate)).toEqual({ [day(0)]: '1', [day(1)]: '0.5', [day(2)]: '0.5', [day(3)]: '' });
+    // leave | absence: the other half of each unworked half-day leave is absent
+    expect(Object.fromEntries(byDate)).toEqual({
+      [day(0)]: '1|',
+      [day(1)]: '0.5|0.5',
+      [day(2)]: '0.5|0.5',
+      [day(3)]: '|',
+    });
   });
   // ───────────── Phase 11 review of B0 (#3 / #6) ─────────────
   /** the next working day (not Sunday, the seeded weekly off) at least `ahead` days from today */
