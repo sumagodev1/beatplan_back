@@ -60,6 +60,7 @@ import {
   type PlanWithPeriod,
   versionConflict,
 } from './plan-store.js';
+import { orElse } from '../prisma/or-else.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ItemIn = In<typeof PlanItemInput>;
@@ -1050,7 +1051,7 @@ export class PlansService implements OnModuleInit {
                            AND (b.actor_user_id IS NOT NULL OR b.decision = 'REASSIGN')
                          ORDER BY b.chain_count DESC, b.created_at DESC LIMIT 1),
                        (SELECT o.created_by <> p.owner_user_id AND o.created_by <> ALL(${own}::uuid[])
-                          FROM plan_items o WHERE o.id = COALESCE(r.origin_item_id, r.from_item_id)))
+                          FROM plan_items o WHERE o.id = ${orElse('r.origin_item_id', 'r.from_item_id')}))
                   WHEN r.decision = 'REASSIGN' THEN r.actor_user_id IS DISTINCT FROM p.owner_user_id
                   WHEN r.decision IS NOT NULL THEN r.actor_user_id <> p.owner_user_id
                   WHEN root.source = 'REASSIGNED' THEN root.created_by IS DISTINCT FROM p.owner_user_id
@@ -1060,7 +1061,7 @@ export class PlansService implements OnModuleInit {
                              FROM carry_forward_records x
                             WHERE x.new_user_id = p.owner_user_id AND x.to_item_id = root.id
                             ORDER BY x.created_at DESC, x.chain_count DESC LIMIT 1) r ON TRUE
-       WHERE root.id = COALESCE(i.source_item_id, i.id)), FALSE)`;
+       WHERE root.id = ${orElse('i.source_item_id', 'i.id')}), FALSE)`;
   }
 
   /**
@@ -2106,7 +2107,7 @@ export class PlansService implements OnModuleInit {
                             WHERE r.entity_key = 'plan' AND r.record_id = p.id AND r.status <> 'PENDING'
                               AND x.action IN ('APPROVE', 'REJECT', 'RETURN', 'CANCEL') AND x.actor_user_id IS NOT NULL
                             ORDER BY x.created_at DESC, x.id DESC LIMIT 1) a ON v.actor_user_id IS NULL
-        LEFT JOIN users u ON u.id = COALESCE(v.actor_user_id, a.actor_user_id)
+        LEFT JOIN users u ON u.id = ${orElse('v.actor_user_id', 'a.actor_user_id')}
        WHERE p.owner_user_id = ${ownerUserId}::uuid AND p.kind = ${kind} AND p.deleted_at IS NULL
          AND pp.start_date <= ${d}::date AND pp.end_date >= ${d}::date
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
