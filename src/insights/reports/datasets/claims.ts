@@ -62,13 +62,17 @@ const claims = (): ReportDataset => ({
          WHERE ${inDays(run, Prisma.sql`i.date`)}
            ${type ? Prisma.sql`AND i.type_code = ANY(${type}::text[])` : Prisma.empty}
            ${violation === null ? Prisma.empty : violation ? Prisma.sql`AND ${bad}` : Prisma.sql`AND NOT ${bad}`}`;
-    // a claim stands at its first item date; one that has no item yet at the start of its period
+    // a claim stands at its first item date; one that has no item yet at the start of its period. Looked up for each
+    // claim on its own (index on the claim), so the plan does not hang on an estimate of how many there are
     const one = Prisma.sql`
-      SELECT cl.id, min(i.date) AS first, count(DISTINCT i.type_code) AS types, min(i.type_code) AS type,
+      SELECT min(i.date) AS first, count(DISTINCT i.type_code) AS types, min(i.type_code) AS type,
              sum(i.distance_km) AS distance, sum(i.auto_distance_km) AS gps_km,
              COALESCE(bool_and(${receipt}), FALSE) AS receipt, COALESCE(bool_or(${type ? Prisma.sql`i.type_code = ANY(${type}::text[])` : Prisma.sql`TRUE`}), FALSE) AS typed
-        FROM (${claimsOf}) cl LEFT JOIN expense_items i ON i.claim_id = cl.id
-       GROUP BY cl.id`;
+        FROM expense_items i WHERE i.claim_id = cl.id`;
+    // only claims that can stand in the period: with an item on one of its days, or whose own period begins on one.
+    // The day below decides; without this every claim the organization ever had would be added up
+    const near = Prisma.sql`(cl.id IN (SELECT n.claim_id FROM expense_items n WHERE ${inDays(run, Prisma.sql`n.date`)})
+      OR ${inDays(run, Prisma.sql`cl.period_from`)})`;
     return Prisma.sql`
       SELECT cl.id::text AS key, cl.user_id, COALESCE(x.first, cl.period_from) AS day, cl.number AS claim,
              x.first AS item_date, CASE WHEN x.types = 1 THEN x.type WHEN x.types > 1 THEN ${MIXED} END AS type,
@@ -77,7 +81,7 @@ const claims = (): ReportDataset => ({
              cl.paid_at AS paid_on, (cl.submitted_at IS NOT NULL AND cl.decided_at IS NULL
                AND COALESCE(${cat}, '') = 'IN_PROGRESS')::int AS pending,
              cl.id::text AS "__claim"
-        FROM (${claimsOf}) cl JOIN (${one}) x ON x.id = cl.id
+        FROM (${claimsOf} AND ${near}) cl CROSS JOIN LATERAL (${one}) x
        WHERE ${inDays(run, Prisma.sql`COALESCE(x.first, cl.period_from)`)}
          ${type ? Prisma.sql`AND x.typed` : Prisma.empty}
          ${

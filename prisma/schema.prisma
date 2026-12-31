@@ -2443,6 +2443,7 @@ model ApprovalRequest {
   @@index([tenantId, status, createdAt])
   @@index([tenantId, requesterUserId, createdAt])
   @@index([tenantId, recordId])
+  @@index([tenantId, createdAt])
   @@map("approval_requests")
 }
 
@@ -4594,6 +4595,7 @@ model ExpenseItem {
 
   @@unique([tenantId, id])
   @@index([tenantId, claimId])
+  @@index([tenantId, date])
   @@map("expense_items")
 }
 
