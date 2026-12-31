@@ -37,6 +37,7 @@ import {
   correctedDay,
   geofenceCheck,
   isOvernight,
+  localInstant,
   recordedTime,
   type GeofenceAnchor,
   type GeofenceResult,
@@ -350,9 +351,40 @@ export class AttendanceService implements OnModuleInit {
         recordedDate: recordedDay,
         recordedAt: t.at.toISOString(),
       });
+    // P11-B183: the day of an overnight shift is past only once that shift has ended (this server's clock). The day close
+    // runs in the evening, before such a shift begins or soon after: its ABSENT row is replaced until the shift's end as
+    // it is the same evening. A leave, weekly off or holiday is not: what was granted changes only on the day itself.
+    const shift = cls?.shift;
+    const nightEnd =
+      shift && isOvernight(shift.start, shift.end) ? localInstant(addDays(p.date, 1), shift.end, b.tz) : null;
+    const nightRuns = !!nightEnd && now < nightEnd;
+    // One row per shift: a phone that does not know this rule dated the same night the next day.
+    const sameNight =
+      nightEnd &&
+      recordedDay !== p.date &&
+      (await tx.attendanceDay.findFirst({
+        where: {
+          userId: actor.userId,
+          date: dayToDate(recordedDay),
+          deletedAt: null,
+          checkInAt: { not: null, lt: nightEnd },
+        },
+        select: { id: true },
+      }));
+    if (sameNight)
+      throw reject('DUPLICATE', 'Attendance already marked for this shift', {
+        reason: 'ALREADY_CHECKED_IN',
+        date: recordedDay,
+        dayId: sameNight.id,
+      });
     // A day already closed by the server (day close ABSENT / WEEKLY_OFF / HOLIDAY, approved leave) is never replaced
     // for a past day: past days change only through an attendance correction.
-    if (existing && p.date < todayIn(b.tz, now) && ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source))
+    if (
+      existing &&
+      p.date < todayIn(b.tz, now) &&
+      ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source) &&
+      !(nightRuns && existing.source === 'JOB')
+    )
       throw reject('INVALID_TRANSITION', 'This day is already closed. Request an attendance correction instead.', {
         reason: 'DAY_CLOSED',
         dayId: existing.id,

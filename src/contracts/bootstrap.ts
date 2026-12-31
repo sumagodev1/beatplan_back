@@ -157,8 +157,15 @@ export const BootstrapVisitRules = z
  * CLIENT_IDS: `clientId` on task comments and the profile confirmation, `operationId` of issue comments kept for good.
  * DEVICE_CONSENT_TIME: `deviceAcceptedAt` on both consent routes, `deviceConfirmedAt` on the profile confirmation.
  * UNSENT_COUNTS: `unsent` in the device heartbeat and the sync push (P11-C51).
+ * LATE_SHIFT_CHECK_IN: a check-in after midnight may be dated the day on which its overnight shift began, also when the
+ * day close has already written that day ABSENT (P11-B183).
  */
-export const SERVER_CAPABILITIES = ['CLIENT_IDS', 'DEVICE_CONSENT_TIME', 'UNSENT_COUNTS'] as const;
+export const SERVER_CAPABILITIES = [
+  'CLIENT_IDS',
+  'DEVICE_CONSENT_TIME',
+  'UNSENT_COUNTS',
+  'LATE_SHIFT_CHECK_IN',
+] as const;
 
 export const BootstrapForm = z
   .object({
