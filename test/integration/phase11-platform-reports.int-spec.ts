@@ -173,6 +173,103 @@ describeDb('Phase 11 — RPT-19 and RPT-20 (contract §4.4)', () => {
     expect((await row('&planKey=STARTER')).total).toBe(0);
   });
 
+  it('status changes count nothing twice: a new plan, an old overdue subscription, a suspension, metering again', async () => {
+    const industry = `CHG${randomUUID().slice(0, 6)}`;
+    const a = await onboard({ company: { industry }, subscription: { planKey: 'GROWTH' } });
+    const b = await onboard({ company: { industry }, subscription: { planKey: 'STARTER' } });
+    const [d1, d2] = [plus(today, -2), plus(today, -1)];
+    await usage(a.id, d1, { completedVisits: 4 });
+    await usage(a.id, d2, { completedVisits: 6 });
+    await usage(b.id, d2, { completedVisits: 1 });
+    // a: GROWTH ends unpaid, STARTER begins and is unpaid too; b: paid
+    const old = await h.owner.tenantSubscription.findFirstOrThrow({ where: { tenantId: a.id } });
+    await h.owner.tenantSubscription.update({
+      where: { id: old.id },
+      data: { status: 'EXPIRED', paymentStatus: 'OVERDUE', endDate: asDate(d1) },
+    });
+    const starter = await h.owner.subscriptionPlan.findUniqueOrThrow({ where: { key: 'STARTER' } });
+    await h.owner.tenantSubscription.create({
+      data: {
+        tenantId: a.id,
+        planId: starter.id,
+        billingCycle: old.billingCycle,
+        status: 'ACTIVE',
+        startDate: asDate(d2),
+        endDate: asDate(plus(today, 300)),
+        levelsBand: old.levelsBand,
+        paymentStatus: 'OVERDUE',
+      },
+    });
+    await h.owner.tenantSubscription.updateMany({ where: { tenantId: b.id }, data: { paymentStatus: 'PAID' } });
+    // a suspension and its end in the period
+    await h.owner.tenant.update({ where: { id: a.id }, data: { status: 'SUSPENDED' } });
+    await h.owner.tenant.update({ where: { id: a.id }, data: { status: 'ACTIVE' } });
+
+    const r19 = (await get(`/rpt-19?industry=${industry}`).expect(200)).body.data;
+    expect(r19.totals).toEqual({ organizations: 2, visits: 11 });
+    const rowsOf = (id: string) =>
+      (r19.rows as { tenantId: string; date: string; planKey: string }[]).filter((r) => r.tenantId === id);
+    // one row per organization and day, with the plan of today
+    expect(rowsOf(a.id).map((r) => [r.date, r.planKey])).toEqual([
+      [d1, 'STARTER'],
+      [d2, 'STARTER'],
+    ]);
+    expect((await get(`/rpt-19?industry=${industry}&planKey=GROWTH`).expect(200)).body.data.total).toBe(0);
+    expect((await get(`/rpt-19?industry=${industry}&planKey=STARTER`).expect(200)).body.data.totals).toEqual({
+      organizations: 2,
+      visits: 11,
+    });
+
+    const r20 = (await get(`/rpt-20?q=${a.code}`).expect(200)).body.data;
+    expect(r20.total).toBe(1);
+    expect(r20.rows[0]).toMatchObject({ planKey: 'STARTER', subscriptionStatus: 'ACTIVE', paymentStatus: 'OVERDUE' });
+
+    const dash = async (q: string) =>
+      (await h.http().get(`/api/v1/platform/dashboard?industry=${industry}${q}`).set(viewer.headers).expect(200)).body
+        .data as {
+        tenantsByStatus: Record<string, number>;
+        paymentsOverdue: number;
+        subscriptionsByPlan: { planKey: string; status: string; count: number }[];
+      };
+    const d = await dash('');
+    // a is overdue once, b is paid; both organizations once by status; the old subscription stays as EXPIRED history
+    expect(d.paymentsOverdue).toBe(1);
+    expect(d.tenantsByStatus).toEqual({ ACTIVE: 2 });
+    expect(d.subscriptionsByPlan).toEqual([
+      { planKey: 'GROWTH', status: 'EXPIRED', count: 1 },
+      { planKey: 'STARTER', status: 'ACTIVE', count: 2 },
+    ]);
+    // the platform filters of the dashboard: plan, status, country
+    expect((await dash('&planKey=GROWTH')).tenantsByStatus).toEqual({});
+    expect((await dash('&planKey=STARTER')).paymentsOverdue).toBe(1);
+    expect((await dash('&status=SUSPENDED')).tenantsByStatus).toEqual({});
+    expect((await dash('&country=US')).paymentsOverdue).toBe(0);
+
+    // metering the same day again replaces its row: still one row, the newer count
+    const user = await h.owner.user.findFirstOrThrow({ where: { tenantId: b.id } });
+    const customer = await h.owner.customer.create({
+      data: { id: randomUUID(), tenantId: b.id, code: 'C1', name: 'C1', status: 'ACTIVE', source: 'SYSTEM' } as never,
+    });
+    const start = Date.parse(`${d2}T00:00:00Z`) - IST;
+    await h.owner.visit.create({
+      data: {
+        tenantId: b.id,
+        id: randomUUID(),
+        userId: user.id,
+        customerId: customer.id,
+        plannedDate: asDate(d2),
+        status: 'COMPLETED',
+        completedAt: new Date(start + 3_600_000),
+      } as never,
+    });
+    for (let i = 0; i < 2; i++) {
+      const run = await runJobAndWait(h, sa.headers, 'usage.metering', { tenantId: b.id, asOf: d2, reason: 'B10' });
+      expect(run.body.data.status, JSON.stringify(run.body)).toBe('SUCCEEDED');
+    }
+    const again = (await get(`/rpt-19?q=${b.code}`).expect(200)).body.data;
+    expect(again.rows.map((r: { date: string; visits: number }) => [r.date, r.visits])).toEqual([[d2, 1]]);
+  });
+
   it('files in all three formats, in the chosen language, a name is never translated or run, audited', async () => {
     const t = await onboard({ company: { name: '=PAID' } });
     await usage(t.id, plus(today, -1));

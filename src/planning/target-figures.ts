@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { AuthContext } from '../common/decorators/auth-context.js';
+import type { IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { derive, kpiAccess, type KpiFormula, PLANNED_SOURCES } from '../insights/kpi/catalogue.js';
 import { type LoadedKpi, readMeta, versionOn } from '../insights/kpi/definitions.js';
@@ -52,9 +53,20 @@ export type TargetAsk = FigureCaller & {
   kpis: boolean;
   /** Keys every figure needs besides its own (`FigureOptions.alsoKeys`: the export keys of the RPT-23 file) */
   alsoKeys?: readonly string[];
+  /**
+   * false: no entry in the location access log here — nobody has seen anything yet (a job reads for a notice it may
+   * not send). The answer's `located` names whose location data each type used, for the entry when it is shown.
+   */
+  logAccess?: false;
+};
+/** Whose location data the figures used (§2.8b), as the access log names it: the person asked about, the days, by type */
+export type TargetLocated = {
+  subject: string | null;
+  days: { from: IsoDay; to: IsoDay };
+  byType: ReadonlyMap<string, readonly string[]>;
 };
 /** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
-export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[] } | null;
+export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[]; located: TargetLocated } | null;
 
 /** Codes of the figures this class adds to the request; no KPI of an organization can have them (codes are snake_case). */
 const OWN = '#';
@@ -131,6 +143,7 @@ export class TargetFigures {
           const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
           const items = new Map<string, TargetFigure>();
           const codes = new Set(p0.c.kpis.map((k) => k.code));
+          const byType = new Map<string, string[]>();
           for (const { code: type, kpiKey, draftValue } of a.types) {
             const draft = draftValue !== undefined;
             const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
@@ -152,6 +165,7 @@ export class TargetFigures {
             const e = await f.evaluate(tx, p, null);
             const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
             for (const who of e.seen) e0.seen.add(who);
+            byType.set(type, [...e.seen].sort());
             const planned = vals.get(plannedCode(type));
             const own = plan.length ? { ownPlanned: true as const } : {};
             if (draft) {
@@ -162,8 +176,13 @@ export class TargetFigures {
             } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
           }
           const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
-          await f.logLocation(tx, p0, e0);
-          return { items, kpis };
+          if (a.logAccess !== false) await f.logLocation(tx, p0, e0);
+          const located: TargetLocated = {
+            subject: subject.kind === 'USER' ? subject.id : null,
+            days: { from: p0.days.from, to: p0.days.to },
+            byType,
+          };
+          return { items, kpis, located };
         },
         { alsoKeys: a.alsoKeys },
       );

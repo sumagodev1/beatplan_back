@@ -26,6 +26,7 @@ import { upgradeDemoAdminKeys, upgradeDemoBeatTeamAssignment } from './seed-demo
 import { seedDemoField } from './seed-demo-field.js';
 import { seedDemoEntities, seedDemoTeamDay } from './seed-demo-phase10.js';
 import { seedDemoPlanning } from './seed-demo-planning.js';
+import { seedDemoInsights } from './seed-demo-insights.js';
 import { recomputeReportsTo } from '../src/hierarchy/hierarchy-sql.js';
 import { applyOrgSetup } from '../src/org-setup/org-defaults.js';
 import { areaKm2, bboxOf } from '../src/geo/geo.js';
@@ -1109,11 +1110,14 @@ export async function seedDemo(prisma: PrismaClient) {
   const ctx10 = { ...demo, password: DEMO.password };
   const entities = await seedDemoEntities(prisma, ctx10, k10);
   const team = await seedDemoTeamDay(prisma, ctx10, k10);
+  // Phase 11 (B10): four weeks of finished field days for the dashboards, reports and the guides' pictures
+  const insights = await seedDemoInsights(prisma, demo, k10);
   return {
     ...demo,
     upgrades: { nskB3TeamAssignment: nskB3, phase11AdminKeys: adminKeys },
     planning,
     field,
     phase10: { ...entities, ...team },
+    insights,
   };
 }

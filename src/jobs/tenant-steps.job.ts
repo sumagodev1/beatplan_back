@@ -26,6 +26,12 @@ export type TenantStep = {
    * steps of EVERY organization, and all organizations share one {@link StepRound} (one budget for the whole round).
    */
   late?: true;
+  /**
+   * Work for people at a time of day that must not wait behind other organizations (the shortfall look at 08:00): in a
+   * run of the job it runs after the other steps of every organization, with a {@link StepRound} of its own shared by
+   * all organizations, which take turns as for `late` (whoever got no turn begins the next round).
+   */
+  ownRound?: true;
   /** the whole step in one transaction */
   run?: (tx: Tx, tenantId: string, day: IsoDay, nowHhMm: string, now: Date) => Promise<Record<string, number>>;
   /**
@@ -70,6 +76,8 @@ export abstract class TenantStepsJob implements ScheduledJob {
   /** the organization where the late steps of the last round ran out of budget, and whether it worked in that round */
   private lateFrom: string | undefined;
   private lateWorked = false;
+  /** the same for each step with a round of its own */
+  private readonly ownFrom = new Map<string, { at?: string; worked: boolean }>();
 
   constructor(
     protected readonly prisma: PrismaService,
@@ -105,7 +113,7 @@ export abstract class TenantStepsJob implements ScheduledJob {
       now?: Date;
       only?: string[];
       scheduled?: boolean;
-      pass?: 'work' | 'late';
+      pass?: 'work' | 'late' | 'own';
       round?: StepRound;
     } = {},
   ): Promise<Record<string, number>> {
@@ -122,7 +130,7 @@ export abstract class TenantStepsJob implements ScheduledJob {
     const modules = new Set(operating ? await this.entitlements.enabledModules(tenantId) : []);
     for (const s of [...this.steps].sort((a, b) => a.order - b.order)) {
       if (o.only && !o.only.includes(s.key)) continue;
-      if (o.pass && (o.pass === 'late') !== !!s.late) continue;
+      if (o.pass && o.pass !== (s.late ? 'late' : s.ownRound ? 'own' : 'work')) continue;
       if (!operating && !s.retention) continue;
       if (s.modules?.some((m) => !modules.has(m))) {
         totals.stepsSkipped = (totals.stepsSkipped ?? 0) + 1;
@@ -160,44 +168,64 @@ export abstract class TenantStepsJob implements ScheduledJob {
     let failed = 0;
     let skipped = 0;
     const late = this.steps.some((s) => s.late);
+    const own = [...this.steps].filter((s) => s.ownRound).sort((a, b) => a.order - b.order);
     // first the work of every organization, then the late steps of all of them with one budget (B3d review): today's
-    // figures of the last organization never wait behind the backfill of the first
-    const passes: ('work' | 'late' | undefined)[] = late ? ['work', 'late'] : [undefined];
-    const round: StepRound = { startedMs: performance.now() };
-    for (const pass of passes) {
+    // figures of the last organization never wait behind the backfill of the first; then each step with a round of its
+    // own, every organization in turn
+    type Pass = { pass?: 'work' | 'late' | 'own'; only?: string[]; round: StepRound; from?: string; worked: boolean };
+    const passes: Pass[] =
+      late || own.length
+        ? [
+            { pass: 'work', round: { startedMs: performance.now() }, worked: false },
+            ...(late
+              ? [{ pass: 'late' as const, round: { startedMs: 0 }, from: this.lateFrom, worked: this.lateWorked }]
+              : []),
+            ...own.map((s) => ({
+              pass: 'own' as const,
+              only: [s.key],
+              round: { startedMs: 0 },
+              from: this.ownFrom.get(s.key)?.at,
+              worked: !!this.ownFrom.get(s.key)?.worked,
+            })),
+          ]
+        : [{ round: { startedMs: performance.now() }, worked: false }];
+    for (const p of passes) {
+      const turns = p.pass === 'late' || p.pass === 'own';
       let list = tenants;
-      if (pass === 'late') {
-        round.startedMs = performance.now();
-        const at = this.lateFrom ? tenants.findIndex((t) => t.id === this.lateFrom) : -1;
-        const k = at < 0 ? 0 : (at + (this.lateWorked ? 1 : 0)) % tenants.length;
+      if (turns) {
+        p.round.startedMs = performance.now();
+        const at = p.from ? tenants.findIndex((t) => t.id === p.from) : -1;
+        const k = at < 0 ? 0 : (at + (p.worked ? 1 : 0)) % tenants.length;
         if (k > 0) list = [...tenants.slice(k), ...tenants.slice(0, k)];
       }
       for (const t of list) {
-        if (pass !== 'late') attempted++;
+        if (!turns) attempted++;
         try {
           const r = await this.prisma.withSessionLock(`${this.key}:${t.id}`, () =>
             this.runTenant(t.id, {
               day: ctx.asOfFixed ? ctx.asOf : undefined,
               scheduled: ctx.trigger === 'SCHEDULE',
-              pass,
-              round,
+              pass: p.pass,
+              only: p.only,
+              round: p.round,
             }),
           );
           if (!r.locked) {
-            if (pass !== 'late') skipped++;
+            if (!turns) skipped++;
             continue;
           }
           for (const [k, v] of Object.entries(r.value)) totals[k] = (totals[k] ?? 0) + v;
-          if (r.value.stepsFailed && pass !== 'late') failed++;
+          if (r.value.stepsFailed && !turns) failed++;
         } catch (err) {
-          if (pass !== 'late') failed++;
+          if (!turns) failed++;
           logger.error({ err, tenantId: t.id, job: this.key }, 'job failed for organization');
         }
       }
-    }
-    if (late) {
-      this.lateFrom = round.stoppedAt;
-      this.lateWorked = !!round.stoppedWorked;
+      if (p.pass === 'late') {
+        this.lateFrom = p.round.stoppedAt;
+        this.lateWorked = !!p.round.stoppedWorked;
+      }
+      if (p.pass === 'own') this.ownFrom.set(p.only![0]!, { at: p.round.stoppedAt, worked: !!p.round.stoppedWorked });
     }
     return { organizations: tenants.length, attempted, failed, skipped, ...totals };
   }
