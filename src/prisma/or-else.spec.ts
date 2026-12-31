@@ -2,15 +2,15 @@ import { globSync, readFileSync } from 'node:fs';
 import { orElse } from './or-else.js';
 
 /** Something with the name of a column in it: `a.x`, `${t}.x`, "x", or a first argument without a table */
-const COLUMN = /(?:\b[a-z_]\w*|\})\.\s*(?:[a-z_]\w*|"\w+")|"\w+"|^COALESCE\(\s*[a-z_]\w*\s*,/i;
-const BEFORE = /(?:<>|<=|>=|(?<![:<>=!])=|<|(?<!=)>|\bIN\s*\()\s*$/i;
+const COLUMN = /(?:\b[a-z_]\w*|\})\.\s*(?:[a-z_]\w*|"\w+")|"\w+"|^COALESCE\s*\(\s*[a-z_]\w*\s*,/i;
+const BEFORE = /(?:<>|<=|>=|(?<![:<>=!])=|<|(?<!=)>|\bIN\s*\(|(?:<>|<=|>=|=|<|>)\s*(?:ANY|ALL|SOME)\s*\()\s*$/i;
 const AFTER = /^\s*(?:::\w+)?\s*(?:=(?!>)|<>|<=|>=|<|>|@>|<@|&&|\b(?:NOT\s+)?(?:IN|LIKE|ILIKE|BETWEEN)\b)/i;
 /** `SET x = COALESCE(…)`: a value, not a condition */
 const ASSIGNED = /(?:\bSET|,)\s+"?\w+"?\s*=\s*$/i;
 
 /** Every COALESCE beside a comparison, with a column on one of the two sides, as one line of text. */
 function compared(text: string): string[] {
-  return [...text.matchAll(/\bCOALESCE\(/gi)].flatMap((m) => {
+  return [...text.matchAll(/\bCOALESCE\s*\(/gi)].flatMap((m) => {
     let end = m.index + m[0].length;
     for (let open = 1; open && end < text.length; end++) open += text[end] === '(' ? 1 : text[end] === ')' ? -1 : 0;
     const before = text.slice(Math.max(0, m.index - 80), m.index);
@@ -83,6 +83,8 @@ describe('COALESCE beside a comparison: PostgreSQL uses no index for it on a tab
       'x.id IN (COALESCE(e.a, w.b))',
       'ON ${t}.id = COALESCE(${a}, ${b})',
       'AND i."id" >= COALESCE("a", "b")',
+      'ON i.id = COALESCE (e.a, w.b)',
+      'WHERE i.id = ANY(COALESCE(e.list, w.list))',
     ])
       expect(compared(x), x).toHaveLength(1);
     for (const x of [
