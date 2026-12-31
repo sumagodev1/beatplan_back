@@ -68,6 +68,16 @@ describe('redactAudit (P11-C83)', () => {
     });
   });
 
+  it('a name that only ends in _long / Long is hidden beside a latitude or with decimals (P11-B204)', () => {
+    const v = { how_long: 30, howLong: '45', shopLong: 72.87, x: { shop_lat: 1, shop_long: 2 } };
+    expect(redactAudit(v)).toEqual({
+      how_long: 30,
+      howLong: '45',
+      shopLong: AUDIT_HIDDEN,
+      x: { shop_lat: AUDIT_HIDDEN, shop_long: AUDIT_HIDDEN },
+    });
+  });
+
   it('contact data only for reports; settings that name a position word are shown', () => {
     const v = { mobile: '9000000001', email: 'a@b.c', name: 'A', accuracyThresholdM: 50, geofences: [{ lat: 1 }] };
     expect(redactAudit(v)).toEqual({ ...v, geofences: [{ lat: AUDIT_HIDDEN }] });

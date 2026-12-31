@@ -8,7 +8,7 @@
  * A field is hidden when one of the words of its name (camelCase, snake_case or kebab-case) is in the list, so that
  * `checkInLat`, `check_out_accuracy_m` and `checkInGeofence` are all found.
  */
-import { isPositionName } from '../../rbac/position-names.js';
+import { positionKeyIn } from '../../rbac/position-names.js';
 
 export const AUDIT_HIDDEN = '[hidden]';
 
@@ -98,8 +98,9 @@ const RESULT_VALUES: ReadonlySet<string> = new Set(['INSIDE', 'OUTSIDE']);
 /** Is a field of this name hidden? */
 export function hiddenField(name: string, o: Pick<RedactOptions, 'contact'> = {}): boolean {
   if (SHOWN_SETTINGS.has(name)) return false;
-  // also a name the position rules know (`shop_latitude`, `lat2`, `shopLong`, G2 of the P11-B202 review)
-  if (isPositionName(name)) return true;
+  // also a name the position rules know (`shop_latitude`, `lat2`, G2 of the P11-B202 review); one that only ends in
+  // …Long / …_long (`how_long` may be a duration) with its value and neighbours, in `redactAudit` (P11-B204)
+  if (positionKeyIn(name, undefined, {})) return true;
   return wordsOf(name).some((w) => POSITION_WORDS.has(w) || (o.contact === true && CONTACT_WORDS.has(w)));
 }
 
@@ -131,7 +132,7 @@ export function redactAudit<T>(value: T, o: RedactOptions = {}): T {
         if (isSetting(at) || SHOWN_SETTINGS.has(k)) return [k, isPlain(x) || Array.isArray(x) ? walk(x, at, false) : x];
         if (RESULT_KEYS.has(k) && typeof x === 'string') return [k, x];
         if (!inside && SETTING_SECTIONS.has(k) && isPlain(x)) return [k, walk(x, at, false)];
-        if (inside || hiddenField(k, o)) {
+        if (inside || hiddenField(k, o) || positionKeyIn(k, x, v)) {
           if (isPlain(x) || Array.isArray(x)) return [k, walk(x, at, true)];
           return [k, typeof x === 'string' && RESULT_VALUES.has(x) ? x : AUDIT_HIDDEN];
         }

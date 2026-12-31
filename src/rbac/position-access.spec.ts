@@ -262,6 +262,23 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
+  it('a name that only ends in _long / Long is a position beside a latitude or with decimals (P11-B204)', () => {
+    const { value } = hidePositions({
+      task: { how_long: 30, howLong: '45', name: 'Audit' },
+      shop: { shop_lat: 19, shop_long: 72 },
+      alone: { shopLong: 72.87, visit_long: '72.5', pair_long: '19.07, 72.87' },
+      doubt: { how_long: 1.5 },
+    });
+    expect(value).toEqual({
+      task: { how_long: 30, howLong: '45', name: 'Audit' },
+      shop: { shop_lat: null, shop_long: null },
+      alone: { shopLong: null, visit_long: null, pair_long: null },
+      doubt: { how_long: null },
+    });
+    // a name alone (a column of the report builder) keeps the stricter reading
+    expect(isPositionName('how_long')).toBe(true);
+  });
+
   it('two numbers in one text under a position name are a position; under another name they stay (G2)', () => {
     const { value } = hidePositions({
       custom: {

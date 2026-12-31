@@ -9,7 +9,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from './permission-keys.js';
-import { isPositionName } from './position-names.js';
+import { isPositionName, positionKeyIn } from './position-names.js';
 import { ScopeService, type Visible } from './scope.service.js';
 
 /**
@@ -261,8 +261,8 @@ export function geoKeysOf(schema: unknown): Set<string> {
  * Any position in a stored document (event data, form values, custom fields, a hand-over payload), at any depth and in
  * lists: a place field (`isPlaceField`, or any object under a key of `geoKeys`, the `geo` fields of the form) becomes null
  * as a whole; a single coordinate (`isCoordinate`: a number, also written as text or as a list of numbers) under a
- * position name inside another object (`lat` of a step's evidence, `checkInLat` of a record; `long` beside a latitude)
- * becomes null. The document itself and an object directly in a list (a row of a
+ * position name inside another object (`lat` of a step's evidence, `checkInLat` of a record; `long` beside a latitude;
+ * `shop_long` beside a latitude or with decimals, `positionKeyIn`) becomes null. The document itself and an object directly in a list (a row of a
  * repeated group) are never replaced: clients read their fields. `hidden`: at least one was there.
  */
 export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } = {}): { value: T; hidden: boolean } {
@@ -278,7 +278,7 @@ export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } =
     const latitude = Object.keys(o).some((k) => LAT_KEY.test(k) && isCoordinate(o[k]));
     return Object.fromEntries(
       Object.entries(o).map(([k, y]) => {
-        if ((isPositionName(k) || (latitude && LNG_KEY.test(k))) && isCoordinate(y)) {
+        if ((positionKeyIn(k, y, o) || (latitude && LNG_KEY.test(k))) && isCoordinate(y)) {
           hidden = true;
           return [k, null];
         }
@@ -291,7 +291,7 @@ export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } =
 }
 /** An object with a number under a position name (a place, whatever else it holds) */
 const hasPosition = (o: Record<string, unknown>): boolean =>
-  Object.entries(o).some(([k, y]) => (isPositionName(k) || LNG_KEY.test(k)) && isCoordinate(y));
+  Object.entries(o).some(([k, y]) => (positionKeyIn(k, y, o) || LNG_KEY.test(k)) && isCoordinate(y));
 
 /** A file description for this caller: the position in the photo's EXIF of somebody else is null (§4.2d). */
 export function fileMetaFor<
