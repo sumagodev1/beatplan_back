@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import { vi } from 'vitest';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { PeriodFactsService } from '../../src/insights/facts/period-facts.service.js';
@@ -178,6 +179,10 @@ describeDb('Phase 11 — review of the closure on the last day (P11-B198)', () =
     const facts = h.app.get(FactsService);
     const original = facts.writeSources.bind(facts);
     // only the write of the last day alone fails (the week's facts of step 2 go through the same function)
+    const warned: string[] = [];
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => {
+      warned.push(String(m));
+    });
     let failed = 0;
     const spy = vi.spyOn(facts, 'writeSources').mockImplementation(async (tx, c, pairs) => {
       if (pairs.days.length && pairs.days.every((d) => d === FIX.to)) {
@@ -196,6 +201,11 @@ describeDb('Phase 11 — review of the closure on the last day (P11-B198)', () =
     }
     expect(await h.owner.weekClosure.count({ where: { periodId: f.periods.week, status: 'DONE' } })).toBe(1);
     expect(failed).toBe(1);
+    // the log names the code of the database error, never its message (G3)
+    const line = warned.find((m) => m.includes('left to the facts job'));
+    warn.mockRestore();
+    expect(line).toContain('22012');
+    expect(line).not.toContain('division by zero');
     // the facts job calculates that day later: its marks are set aside, step 7 left them
     expect(
       await h.owner.kpiDirtyMark.count({ where: { tenantId: f.tenantId, date: last, reason: 'failed:closure' } }),

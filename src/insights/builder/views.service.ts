@@ -310,7 +310,14 @@ export class ViewsService {
     for (const [i, x] of list.entries()) {
       const f = byKey.get(x.field);
       if (x.value === undefined) {
-        filters.push(x);
+        // a filter without a value ("is empty") on a field I may not use, or one no longer in the dataset, is withheld
+        // as well (G1 of the P11-B202 review): `{ hidden: true }` in its place, so a copy goes without it and it cannot
+        // be saved away for everybody
+        const closed = f ? !fieldOpen(f, m.viewer) : !owner;
+        if (closed) {
+          filters.push({ ...x, value: HIDDEN as never });
+          dropped.push(!f || f.sensitivity === 'RESTRICTED' ? 'a field' : texts.text(f.labels, f.term));
+        } else filters.push(x);
         continue;
       }
       // a field no longer in the dataset (removed from its form): nobody knows what it held, only the owner sees it
@@ -356,11 +363,18 @@ export class ViewsService {
     return [...out, ...ids.filter((x) => !valid.includes(x))];
   }
 
+  /**
+   * A view of a standard report as this person may read it: an id filter outside their access is `{ restricted: true }`
+   * (`restricted`: a run gives no rows); a column or the sort closed to them (G1 of the P11-B202 review) is left out of
+   * the query and named in `dropped` (not for the owner), but is no restriction: a run leaves the column out and its
+   * rows stay.
+   */
   private async maskStandard(tx: Tx, m: Me, row: Row) {
     const q = StandardViewQuery.parse(row.query);
     const { open } = await this.reports.opened(tx, m.auth, m.viewer, row.reportCode!, 'VIEW');
     const filters: Record<string, unknown> = { ...q.filters };
     const dropped: string[] = [];
+    let restricted = false;
     for (const key of STANDARD_IDS) {
       const id = q.filters[key];
       if (id === undefined) continue;
@@ -370,9 +384,24 @@ export class ViewsService {
         if (!isNotFound(e)) throw e;
         filters[key] = RESTRICTED;
         dropped.push(key);
+        restricted = true;
       }
     }
-    return { query: { ...q, filters }, dropped };
+    // the owner reads their view as saved (as a builder view); a run leaves closed columns out for them too
+    const closed = this.mine(m, row)
+      ? { columns: [], sort: null }
+      : await this.reports.closedParts(
+          tx,
+          await this.figures.context(tx, m.auth, m.authz, m.modules, new Date()),
+          row.reportCode!,
+          q,
+        );
+    const gone = new Set(closed.columns.map((x) => x.key));
+    dropped.push(...closed.columns.map((x) => x.label), ...(closed.sort === null ? [] : [closed.sort]));
+    const shown: Standard = { ...q, filters: filters as Standard['filters'] };
+    if (q.columns && gone.size) shown.columns = q.columns.filter((k) => !gone.has(k));
+    if (closed.sort !== null) delete shown.sort;
+    return { query: shown, dropped: [...new Set(dropped)], restricted };
   }
 
   // ───────────────────────────── writing ─────────────────────────────
@@ -656,7 +685,7 @@ export class ViewsService {
       name,
       report: row.reportCode!,
       query: StandardViewQuery.parse(row.query),
-      restricted: masked.dropped.length > 0,
+      restricted: masked.restricted,
     };
   }
 
@@ -675,7 +704,7 @@ export class ViewsService {
       const found = await this.find(tx, m, id);
       const out = { row: found.row, language: m.language };
       if (found.row.source === 'BUILDER') return { ...out, restricted: false };
-      return { ...out, restricted: (await this.maskStandard(tx, m, found.row)).dropped.length > 0 };
+      return { ...out, restricted: (await this.maskStandard(tx, m, found.row)).restricted };
     });
     const view = {
       id: row.id,

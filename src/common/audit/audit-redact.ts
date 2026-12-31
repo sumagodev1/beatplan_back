@@ -8,6 +8,8 @@
  * A field is hidden when one of the words of its name (camelCase, snake_case or kebab-case) is in the list, so that
  * `checkInLat`, `check_out_accuracy_m` and `checkInGeofence` are all found.
  */
+import { isPositionName } from '../../rbac/position-names.js';
+
 export const AUDIT_HIDDEN = '[hidden]';
 
 /** Words of a field name that mean a position or something that tells one */
@@ -96,6 +98,8 @@ const RESULT_VALUES: ReadonlySet<string> = new Set(['INSIDE', 'OUTSIDE']);
 /** Is a field of this name hidden? */
 export function hiddenField(name: string, o: Pick<RedactOptions, 'contact'> = {}): boolean {
   if (SHOWN_SETTINGS.has(name)) return false;
+  // also a name the position rules know (`shop_latitude`, `lat2`, `shopLong`, G2 of the P11-B202 review)
+  if (isPositionName(name)) return true;
   return wordsOf(name).some((w) => POSITION_WORDS.has(w) || (o.contact === true && CONTACT_WORDS.has(w)));
 }
 
