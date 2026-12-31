@@ -23,7 +23,7 @@ import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { ReportAccess } from '../reports/report-access.js';
+import { PICKER_OF, ReportAccess } from '../reports/report-access.js';
 import { ReportsService } from '../reports/reports.service.js';
 import { idsOutside } from './builder-scope.js';
 import { BuilderTexts } from './builder-texts.js';
@@ -38,8 +38,11 @@ type Standard = z.output<typeof StandardViewQuery>;
 type Share = z.output<typeof SavedViewShare>;
 type Row = SavedReportView;
 
-/** The id filters of a standard report (§8.2): values a shared view may not show to a viewer outside them */
-const STANDARD_IDS = ['nodeId', 'territoryNodeId', 'teamId', 'userId'] as const;
+/**
+ * The id filters of a standard report (§8.2): values a shared view may not show to a viewer outside them. Every common
+ * filter of the reports (`PICKER_OF`), so that a new one cannot be forgotten here (P11-B192).
+ */
+export const STANDARD_IDS = Object.keys(PICKER_OF) as (keyof typeof PICKER_OF)[];
 const ORGANIZATION: Record<string, string> = { en: 'Organization', hi: 'संगठन', mr: 'संस्था' };
 const notFound = () => new AppError('NOT_FOUND', 'Not found');
 const RESTRICTED = { restricted: true } as const;
