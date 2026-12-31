@@ -355,7 +355,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     }
     const file = this.reports.file(report);
     const { run, ds, sort } = file.report;
-    const rows = await this.reader.rows(tx, run, ds, d.input.q);
+    const { sql: rows } = await this.reader.rows(tx, run, ds, d.input.q);
     return {
       ...file,
       q: d.input.q,

@@ -24,7 +24,8 @@ const doneStates = Prisma.sql`
 export const countedVisitsCte = (from: Prisma.Sql, where: Prisma.Sql = NONE): Prisma.Sql => Prisma.sql`
   done AS (${doneStates}),
   vv AS (
-    SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, ${visitPlannedSql(Prisma.sql`v`)} AS planned
+    SELECT v.id, v.user_id, v.planned_date AS date, v.outcome, v.productive, v.customer_id, v.duration_min,
+           ${visitPlannedSql(Prisma.sql`v`)} AS planned
       FROM ${from}
      WHERE v.deleted_at IS NULL AND NOT ('UNPLANNED_REJECTED' = ANY(v.flags))
        AND EXISTS (SELECT 1 FROM done WHERE done.version = v.workflow_version AND done.code = v.status) ${where})`;
@@ -39,7 +40,8 @@ export const countedItemsCte = (
   where: Prisma.Sql = NONE,
 ): Prisma.Sql => Prisma.sql`
   ii AS (
-    SELECT i.id, i.user_id, i.date, i.item_type, i.state,
+    SELECT i.id, i.user_id, i.date, i.item_type, i.state, i.plan_id, i.customer_id, i.beat_id, i.visit_id, i.sequence,
+           i.time_from, i.time_to,
            ${plannedOnceSql(Prisma.sql`i`, Prisma.sql`pl`, [...liveKeys])} AS once,
            ${missedExceptionSql(Prisma.sql`i`)} AS missed_ex,
            EXISTS (SELECT 1 FROM carry_forward_records cf

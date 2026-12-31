@@ -26,11 +26,16 @@ const LARGE_MS = Number(process.env.PERF_REPORT_LARGE_AREA_CEILING_MS ?? 5_000);
 /**
  * Building the data takes much longer than measuring. PERF_STAGE=build stops after it and writes who logs in to
  * PERF_STATE; PERF_STAGE=measure reads that file and builds nothing (with a setup that does not reset the database).
+ * PERF_STAGE=plans adds the planned work and the small organization to data that was built without them.
  */
 const STAGE = process.env.PERF_STAGE;
+const BUILDS = STAGE === 'build' || STAGE === 'plans';
 const STATE = process.env.PERF_STATE ?? '';
-type State = { code: string; adminEmail: string; mobile: string; today: IsoDay };
+const PERSON_MS = Number(process.env.PERF_REPORT_PERSON_CEILING_MS ?? 500);
+type State = { code: string; adminEmail: string; mobile: string; today: IsoDay; small?: Login };
 const D = (day: string) => new Date(`${day}T00:00:00Z`);
+/** Who logs in to the small organization */
+type Login = { code: string; adminEmail: string };
 type Page = { pagination: { total: number }; rows: { cells: Record<string, unknown> }[] };
 
 /**
@@ -43,9 +48,81 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   let app: PrismaClient;
   let admin: WebSession;
   let manager: WebSession;
+  let smallAdmin: WebSession | null = null;
+  /** The large organization */
+  let big = '';
   let month: { from: IsoDay; to: IsoDay };
   const times: Record<string, number> = {};
   const log = (s: string) => process.stdout.write(`[perf] phase11 reports ${s}\n`);
+
+  const PLAN_TABLES = ['plans', 'plan_items', 'exception_events', 'carry_forward_records', 'customers', 'visits'];
+  /**
+   * The planned work of the visits of the last 200 days, in weekly plans: of 8 visits 7 were planned, and 1 more item of
+   * 16 was missed, with its exception and the decision to carry it forward. Then an organization with 6 people whose
+   * rows lie among all of these.
+   */
+  const plannedWork = async (large: string): Promise<Login> => {
+    const S = await seedTestTenant(h, 'P11RS');
+    for (const x of PLAN_TABLES) await h.owner.$executeRawUnsafe(`ALTER TABLE ${x} DISABLE TRIGGER USER`);
+    const since = addDays(S.today, -Math.min(DAYS, 200));
+    await h.owner.$executeRaw`
+      INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, check_in_at, check_out_at, completed_at)
+      SELECT gen_random_uuid(), u.tenant_id, ${S.customerIds[0]}::uuid, u.id, d, 'COMPLETED', d + interval '5 hours',
+             d + interval '6 hours', d + interval '6 hours'
+        FROM users u CROSS JOIN generate_series(${since}::date, ${addDays(S.today, -1)}::date, interval '1 day') d
+       WHERE u.tenant_id = ${S.tenantId}::uuid`;
+    for (const t of [large, S.tenantId]) {
+      const wf = await h.owner.workflowDefinition.findFirstOrThrow({
+        where: { tenantId: t, key: 'plan', isPublished: true },
+      });
+      const live = (wf.definition as { states: { code: string; category: string }[] }).states.find(
+        (x) => x.category === 'IN_PROGRESS',
+      )!.code;
+      await h.owner.$executeRaw`
+        INSERT INTO customers (id, tenant_id, code, name, updated_at)
+        SELECT gen_random_uuid(), ${t}::uuid, 'RPC-' || g, 'Customer ' || g, now()
+          FROM generate_series(1, ${t === large ? 50_000 : 50}::int) g`;
+      await h.owner.$executeRaw`
+        INSERT INTO planning_periods (id, tenant_id, kind, start_date, end_date)
+        SELECT gen_random_uuid(), ${t}::uuid, 'WEEK', d, d + interval '6 days'
+          FROM generate_series(date_trunc('week', ${since}::date), ${S.today}::date, interval '7 days') d
+        ON CONFLICT DO NOTHING`;
+      await h.owner.$executeRaw`
+        INSERT INTO plans (id, tenant_id, period_id, kind, owner_user_id, status, workflow_version)
+        SELECT gen_random_uuid(), u.tenant_id, pp.id, 'WEEK', u.id, ${live}, ${wf.version}
+          FROM users u JOIN planning_periods pp ON pp.tenant_id = u.tenant_id AND pp.kind = 'WEEK'
+           AND pp.end_date >= ${since}::date AND pp.start_date < ${S.today}::date
+         WHERE u.tenant_id = ${t}::uuid`;
+      await h.owner.$executeRawUnsafe('ANALYZE plans');
+      await h.owner.$executeRaw`
+        WITH c AS (SELECT array_agg(id) AS ids FROM customers WHERE tenant_id = ${t}::uuid)
+        INSERT INTO plan_items (id, tenant_id, plan_id, user_id, date, item_type, customer_id, sequence, state, visit_id)
+        SELECT gen_random_uuid(), v.tenant_id, pl.id, v.user_id, v.planned_date, 'VISIT',
+               CASE WHEN x.missed THEN c.ids[1 + (hashtext(v.id::text) & 1023) % cardinality(c.ids)] ELSE v.customer_id END,
+               1, CASE WHEN x.missed THEN 'MISSED' ELSE 'EXECUTED' END, CASE WHEN NOT x.missed THEN v.id END
+          FROM c CROSS JOIN visits v JOIN planning_periods pp ON pp.tenant_id = v.tenant_id AND pp.kind = 'WEEK'
+           AND v.planned_date BETWEEN pp.start_date AND pp.end_date
+          JOIN plans pl ON pl.period_id = pp.id AND pl.owner_user_id = v.user_id
+         CROSS JOIN LATERAL (VALUES (FALSE, (hashtext(v.id::text) & 7) <> 0), (TRUE, (hashtext(v.id::text) & 15) = 1)) x(missed, made)
+         WHERE v.tenant_id = ${t}::uuid AND v.planned_date >= ${since}::date AND v.deleted_at IS NULL AND x.made`;
+      await h.owner.$executeRaw`
+        INSERT INTO exception_events (id, tenant_id, kind, user_id, customer_id, plan_item_id, date, reason_code, status, source)
+        SELECT gen_random_uuid(), i.tenant_id, 'MISSED', i.user_id, i.customer_id, i.id, i.date, 'OTHER', 'CLOSED', 'JOB'
+          FROM plan_items i WHERE i.tenant_id = ${t}::uuid AND i.state = 'MISSED'`;
+      await h.owner.$executeRaw`
+        INSERT INTO carry_forward_records (id, tenant_id, origin_item_id, from_item_id, decision, customer_id, original_user_id,
+               original_date, new_user_id, new_date, chain_count, created_at)
+        SELECT gen_random_uuid(), i.tenant_id, i.id, i.id, 'CARRY_FORWARD', i.customer_id, i.user_id, i.date, i.user_id,
+               i.date + 1, 1, i.date + interval '14 hours'
+          FROM plan_items i WHERE i.tenant_id = ${t}::uuid AND i.state = 'MISSED'`;
+    }
+    for (const x of PLAN_TABLES) {
+      await h.owner.$executeRawUnsafe(`ALTER TABLE ${x} ENABLE TRIGGER USER`);
+      await h.owner.$executeRawUnsafe(`VACUUM ANALYZE ${x}`);
+    }
+    log(`${await h.owner.planItem.count()} planned items`);
+    return { code: S.code, adminEmail: S.adminEmail };
+  };
 
   beforeAll(async () => {
     h = await createHarness();
@@ -53,10 +130,20 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     const start = async (x: State) => {
       const last = addDays(`${x.today.slice(0, 8)}01`, -1);
       month = { from: `${last.slice(0, 8)}01`, to: last };
+      big = (await h.owner.tenant.findUniqueOrThrow({ where: { code: x.code } })).id;
       admin = await webLogin(h, x.code, x.adminEmail, DEMO_PASSWORD);
       manager = await webLogin(h, x.code, x.mobile, DEMO_PASSWORD);
+      if (x.small) smallAdmin = await webLogin(h, x.small.code, x.small.adminEmail, DEMO_PASSWORD);
     };
-    if (STAGE === 'measure') return start(JSON.parse(readFileSync(STATE, 'utf8')) as State);
+    if (STAGE === 'measure' || STAGE === 'plans') {
+      const x = JSON.parse(readFileSync(STATE, 'utf8')) as State;
+      if (STAGE === 'plans') {
+        const { id } = await h.owner.tenant.findUniqueOrThrow({ where: { code: x.code } });
+        x.small = await plannedWork(id);
+        writeFileSync(STATE, JSON.stringify(x));
+      }
+      return start(x);
+    }
     const T = await seedTestTenant(h, 'P11RP');
     const t = T.tenantId;
     const id = `'${t}'::uuid`;
@@ -194,7 +281,8 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       },
     });
     const { mobile } = await h.owner.user.findUniqueOrThrow({ where: { id: T.managerId } });
-    const state: State = { code: T.code, adminEmail: T.adminEmail, mobile, today: T.today };
+    const small = await plannedWork(t);
+    const state: State = { code: T.code, adminEmail: T.adminEmail, mobile, today: T.today, small };
     if (STATE) writeFileSync(STATE, JSON.stringify(state));
     await start(state);
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: t } });
@@ -217,10 +305,9 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   const looked = async (): Promise<number> => {
     // a connection hands in its counts with the first transaction that ends a second after the last time
     await new Promise((done) => setTimeout(done, 1_100));
-    const { tenantId } = await h.owner.hierarchyNode.findFirstOrThrow({ where: { parentId: null } });
     const prisma = h.app.get(PrismaService);
     await Promise.all(
-      Array.from({ length: 20 }, () => prisma.withTenant(tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
+      Array.from({ length: 20 }, () => prisma.withTenant(big, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
     );
     const [r] = await h.owner.$queryRaw<{ n: number }[]>`
       SELECT sum(t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
@@ -248,7 +335,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     return page;
   };
 
-  it.runIf(STAGE === 'build')('the data is built', async () => {
+  it.runIf(BUILDS)('the data is built', async () => {
     expect(await h.owner.kpiDailyFact.count()).toBeGreaterThanOrEqual(N * DAYS);
   });
 
@@ -262,13 +349,14 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     ['RPT-06', 92, 'distance', { mock: true }],
     ['RPT-07', 92, 'compliance', { below: 80 }],
   ] as const;
+  const ALL_REPORTS = '01,02,03,04,05,06,07,08,09,10,11,12,13,22'.replace(/\d+/g, (n) => `RPT-${n}`);
   const memory = (when: string) => {
     const m = process.memoryUsage();
     const mb = (n: number) => Math.round(n / 1_048_576);
     log(`memory of the server with the test ${when}: ${mb(m.rss)} MB, heap ${mb(m.heapUsed)} MB`);
   };
 
-  it.skipIf(STAGE === 'build').each(REPORTS)(
+  it.skipIf(BUILDS).each(REPORTS)(
     '%s: a month, with totals ≤ 2 s: first page, last page, another order, a filter, one area',
     async (code, _longest, key, own) => {
       slow.length = 0;
@@ -302,7 +390,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   const large = async (wanted: Big[], what = '') => {
     slow.length = 0;
     const top = await h.owner.hierarchyNode.findFirstOrThrow({
-      where: { treeKey: 'ORG_REPORTING', parentId: null },
+      where: { tenantId: big, treeKey: 'ORG_REPORTING', parentId: null },
     });
     const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
     const nodes = [{ id: top.id, name: 'everybody' }];
@@ -344,7 +432,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     expect(slow).toEqual([]);
   };
 
-  it.skipIf(STAGE === 'build')(
+  it.skipIf(BUILDS)(
     'a month of a large area, of everybody, and of a tree that began or was arranged anew within the month',
     () => {
       // a new tree began on the third day; one that was arranged anew has two entries per node, before and after that day
@@ -373,7 +461,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
    * place of somebody else, two fifths of all people further on (so out of, into, or within the 60 areas).
    */
   const JOINED = Number(process.env.PERF_JOINED_DAYS ?? 30);
-  it.skipIf(STAGE === 'build').each([
+  it.skipIf(BUILDS).each([
     [`joined on ${JOINED} days`, Prisma.sql`p.r % ${JOINED}::int`, null],
     ['all moved on one day', null, Prisma.sql`14`],
     [`moved on ${JOINED} days`, null, Prisma.sql`p.r % ${JOINED}::int`],
@@ -429,42 +517,64 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     1_800_000,
   );
 
-  it.skipIf(STAGE === 'build')(
-    'a month of everybody right after an import, before PostgreSQL has any statistics',
-    async () => {
-      slow.length = 0;
-      const top = await h.owner.hierarchyNode.findFirstOrThrow({ where: { treeKey: 'ORG_REPORTING', parentId: null } });
-      const own = Prisma.sql`relnamespace = 'public'::regnamespace`;
-      // autovacuum stays away meanwhile: these tables keep their visibility map, which a freshly imported table does not
-      // have, so a VACUUM would read a few nearly empty pages and take 4 million visits for 1 753
-      const autovacuum = (how: string) =>
-        h.owner.$executeRawUnsafe(`DO $$ DECLARE t REGCLASS; BEGIN
-          FOR t IN SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace LOOP
-            EXECUTE format('ALTER TABLE %s ${how}', t); END LOOP; END $$`);
-      await autovacuum('SET (autovacuum_enabled = off)');
+  /** Asks as right after a large import: before PostgreSQL has any statistics */
+  const withoutStatistics = async (ask: () => Promise<void>) => {
+    const own = Prisma.sql`relnamespace = 'public'::regnamespace`;
+    // autovacuum stays away meanwhile: these tables keep their visibility map, which a freshly imported table does not
+    // have, so a VACUUM would read a few nearly empty pages and take 4 million visits for 1 753
+    const autovacuum = (how: string) =>
+      h.owner.$executeRawUnsafe(`DO $$ DECLARE t REGCLASS; BEGIN
+        FOR t IN SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace LOOP
+          EXECUTE format('ALTER TABLE %s ${how}', t); END LOOP; END $$`);
+    await autovacuum('SET (autovacuum_enabled = off)');
+    try {
       await h.owner.$executeRaw`DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class WHERE ${own})`;
       await h.owner
         .$executeRaw`UPDATE pg_class SET reltuples = -1, relpages = 0, relallvisible = 0 WHERE relkind = 'r' AND ${own}`;
-      try {
-        for (const [code, longest] of REPORTS)
-          for (const [name, node] of [
-            ['the organization', {}],
-            ['the top node', { nodeId: top.id }],
+      await ask();
+    } finally {
+      await autovacuum('RESET (autovacuum_enabled)');
+      await h.owner.$executeRaw`ANALYZE`;
+    }
+  };
+
+  /**
+   * The same month for one person, 50 people and everybody, and for a small organization: a report about few people must
+   * not read what the others have, in its own or in another organization (the review of d126fc5: RPT-09 and 13 read
+   * every visit of the installation).
+   */
+  it.skipIf(BUILDS).each(['with', 'without'] as const)(
+    'every report for one person, 50 people, everybody and a small organization, %s statistics',
+    async (how) => {
+      slow.length = 0;
+      const one = await h.owner.user.findFirstOrThrow({ where: { tenantId: big, employeeCode: 'RP-77' } });
+      const area = await h.owner.hierarchyNode.findFirstOrThrow({ where: { tenantId: big, code: 'PAREA-1' } });
+      const top = await h.owner.hierarchyNode.findFirstOrThrow({
+        where: { tenantId: big, treeKey: 'ORG_REPORTING', parentId: null },
+      });
+      const all = async () => {
+        for (const code of (process.env.PERF_CODES ?? ALL_REPORTS).split(','))
+          for (const [name, session, limit, filters] of [
+            ['one person', admin, PERSON_MS, { userId: one.id }],
+            ['50 people', admin, how === 'with' ? PERSON_MS : MONTH_MS, { nodeId: area.id }],
+            ['a small organization', smallAdmin, PERSON_MS, {}],
+            ['everybody', admin, LARGE_MS, {}],
+            ['the top node', admin, LARGE_MS, { nodeId: top.id }],
           ] as const) {
-            const period = LONGEST ? { from: addDays(month.to, 1 - longest), to: month.to } : month;
-            const title = `${code} ${LONGEST ? longest : 'month'} of ${name} without statistics`;
-            await measure(title, LARGE_MS, LONG_RUNS, () => run(admin, code, { filters: { period, ...node } }));
+            if (!session) continue;
+            const page = await measure(`${code} ${how} statistics, ${name}`, limit, LONG_RUNS, () =>
+              run(session, code, { filters: { period: month, ...filters } }),
+            );
+            log(`${code} ${name}: ${page?.pagination.total} rows`);
           }
-      } finally {
-        await autovacuum('RESET (autovacuum_enabled)');
-        await h.owner.$executeRaw`ANALYZE`;
-      }
+      };
+      await (how === 'with' ? all() : withoutStatistics(all));
       expect(slow).toEqual([]);
     },
     1_800_000,
   );
 
-  it.skipIf(STAGE === 'build')(
+  it.skipIf(BUILDS)(
     'RPT-07: a month by the reason of the gaps, stored or read from the positions',
     async () => {
       slow.length = 0;
@@ -493,7 +603,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     1_800_000,
   );
 
-  it.skipIf(STAGE === 'build').each(REPORTS)(
+  it.skipIf(BUILDS).each(REPORTS)(
     '%s: the longest period of the report, first and last page and another order',
     async (code, longest, key) => {
       slow.length = 0;

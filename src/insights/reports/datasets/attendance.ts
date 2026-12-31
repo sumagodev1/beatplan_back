@@ -38,6 +38,8 @@ export const attendanceDays: ReportDataset = {
     'correction',
   ],
   filters: ['status', 'flag', 'work_type'],
+  // without statistics PostgreSQL compares each day of everybody with each person
+  hashed: true,
   source(run) {
     const [status, flag, work] = ['status', 'flag', 'work_type'].map((k) => codesOf(run, k));
     return Prisma.sql`

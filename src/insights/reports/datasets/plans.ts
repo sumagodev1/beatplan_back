@@ -139,6 +139,9 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         : {},
     filters: ['by', 'state'],
     figures: true,
+    // two sets of a row per person and week are joined; both hold only the plans and facts of the period. Of one beat
+    // there are few rows, whose plans are looked up by id
+    hashed: (run) => !run.beatId,
     within: 'SOURCE',
     keptPaths: true,
     gap: (run) => (run.beatId ? null : engine.gap(run.c.since, run.days, run.c.today)),
@@ -202,6 +205,9 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
           )
         : none;
       const why = lostSql(run, Prisma.sql`x.user_id`, Prisma.sql`x.day`, Prisma.sql`x."__why"`);
+      // plans pile up with the years: only those of these periods are read, by the index on the period
+      const ofPeriod = Prisma.sql`pl.period_id = ANY(ARRAY(SELECT o.id FROM planning_periods o
+        WHERE o.end_date >= ${run.days.from}::date AND o.start_date <= ${run.days.to}::date))`;
       const whole = Prisma.sql`pp.kind = 'WEEK' OR ${byDay(run.own)}::boolean`;
       return Prisma.sql`
         SELECT y.*, COALESCE(y."__lost", CASE WHEN y.adherence IS NULL THEN 'NO_BASE' END) AS "adherence__r",
@@ -238,18 +244,20 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
                         JOIN ${bucketSql(list)} b ON b.d0 <= pp.end_date AND b.d1 >= pp.start_date
                        CROSS JOIN LATERAL generate_series(GREATEST(b.d0, pp.start_date)::timestamp,
                                                           LEAST(b.d1, pp.end_date)::timestamp, interval '1 day') AS g(day)
-                       WHERE pl.owner_user_id IS NOT NULL AND ${livePlan} AND pl.kind = 'WEEK'
-                         AND pp.end_date >= ${run.days.from}::date AND pp.start_date <= ${run.days.to}::date
+                       WHERE pl.owner_user_id IS NOT NULL AND ${ofPeriod} AND ${livePlan} AND pl.kind = 'WEEK'
                          ${among(run, Prisma.sql`pl.owner_user_id`)}) p
                      WHERE ${planned} GROUP BY p.user_id, p.d0`
                   }) p ON p.user_id = a.user_id AND p.d0 = a.d0
                   JOIN ${bucketSql(list)} b ON b.d0 = COALESCE(a.d0, p.d0)) x
-              LEFT JOIN LATERAL (
-                SELECT pl.status FROM plans pl JOIN planning_periods pp ON pp.id = pl.period_id
-                 WHERE pl.owner_user_id = x.user_id AND ${livePlan} AND (${whole})
-                   AND pp.start_date <= x.day AND pp.end_date >= x.day AND pl.kind IN ('WEEK', 'DAY')
+              LEFT JOIN (
+                SELECT DISTINCT ON (pl.owner_user_id, b.d0) pl.owner_user_id AS user_id, b.d0, pl.status
+                  FROM plans pl JOIN planning_periods pp ON pp.id = pl.period_id
+                  JOIN ${bucketSql(list)} b ON pp.start_date <= b.d0 AND pp.end_date >= b.d0
+                 WHERE ${ofPeriod} AND ${livePlan} AND (${whole}) AND pl.kind IN ('WEEK', 'DAY')
+                       ${among(run, Prisma.sql`pl.owner_user_id`)}
                  -- the plan of the day before that of its week
-                 ORDER BY pl.kind = 'WEEK', pl.created_at DESC, pl.id LIMIT 1) s ON TRUE
+                 ORDER BY pl.owner_user_id, b.d0, pl.kind = 'WEEK', pl.created_at DESC, pl.id) s
+                ON s.user_id = x.user_id AND s.d0 = x.day
              WHERE (x."__planned" OR ${Prisma.join(
                KEYS.map((k) => raw(`x."${k}" <> 0`)),
                ' OR ',
@@ -286,8 +294,9 @@ export const dayCopySql = Prisma.sql`LEFT JOIN LATERAL (
   SELECT c.* FROM plan_items c WHERE c.source_item_id = i.id AND c.deleted_at IS NULL
    ORDER BY c.visit_id IS NULL, c.created_at DESC, c.id LIMIT 1) dc ON TRUE`;
 /** The visit of item `i`, only while it belongs to the person of the item (after a hand-over it is somebody else's) */
-export const visitOfItemSql = Prisma.sql`LEFT JOIN visits v ON v.id = ${orElse('i.visit_id', 'dc.visit_id')}
-  AND v.user_id = i.user_id AND v.deleted_at IS NULL`;
+export const visitOfItemSql = Prisma.sql`LEFT JOIN LATERAL (
+  SELECT vi.* FROM visits vi WHERE vi.id = ${orElse('i.visit_id', 'dc.visit_id')} AND vi.user_id = i.user_id
+     AND vi.deleted_at IS NULL OFFSET 0) v ON TRUE`;
 
 /** Start and end always come from the same item: the daily copy when it has a start, else the weekly item */
 const plannedTime = Prisma.sql`NULLIF(CASE WHEN dc.time_from IS NOT NULL THEN concat_ws('–', dc.time_from, dc.time_to)
@@ -322,18 +331,21 @@ const planItems: ReportDataset = {
     const { today } = run.c;
     // without a plan there is no state of one, no item and no beat to ask for
     const onlyPlanned = plan !== null || item !== null || run.beatId !== null;
+    // read here once: 300,000 rows of a month are not looked up by their visit again
+    const ofVisit = Prisma.sql`v.status AS visit_state, v.check_in_at AS check_in, v.check_out_at AS check_out,
+      v.duration_min AS minutes, v.outcome, v.id::text AS "__visit"`;
     const planned = Prisma.sql`
       SELECT 'i|' || i.id AS key, i.user_id, i.date AS day, 'PLANNED' AS kind, i.customer_id AS customer, i.beat_id,
-             ii.counted, ${plannedTime} AS planned_time,
-             i.state AS item_state, v.id AS visit_id, COALESCE(dc.sequence, i.sequence) AS planned_no, i.id AS "__item"
-        FROM (SELECT ii.*, ${itemMeasures(today).planned_visits} AS counted FROM ii) ii JOIN plan_items i ON i.id = ii.id
+             i.counted, ${plannedTime} AS planned_time, i.state AS item_state,
+             COALESCE(dc.sequence, i.sequence) AS planned_no, i.id AS "__item", ${ofVisit}
+        FROM (SELECT ii.*, ${itemMeasures(today).planned_visits} AS counted FROM ii) i
         ${plan ? Prisma.sql`JOIN plans pl ON pl.id = i.plan_id AND pl.status = ANY(${plan}::text[])` : Prisma.empty}
         ${dayCopySql} ${visitOfItemSql}
        WHERE TRUE ${item ? Prisma.sql`AND i.state = ANY(${item}::text[])` : Prisma.empty}
          ${run.beatId ? Prisma.sql`AND i.beat_id = ${run.beatId}::uuid` : Prisma.empty}`;
     const unplanned = Prisma.sql`
       SELECT 'v|' || v.id, v.user_id, v.planned_date, 'UNPLANNED', v.customer_id, NULL::uuid, vv.id IS NOT NULL, NULL,
-             NULL, v.id, NULL::int, NULL::uuid
+             NULL, NULL::int, NULL::uuid, ${ofVisit}
         FROM visits v LEFT JOIN vv ON vv.id = v.id
        WHERE ${unplannedSql(run)}`;
     return Prisma.sql`
@@ -344,11 +356,9 @@ const planItems: ReportDataset = {
       )},
       ${countedVisitsCte(Prisma.sql`visits v`, Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}`)}
       SELECT x.key, x.user_id, x.day, x.kind, x.customer, (SELECT b.name FROM beats b WHERE b.id = x.beat_id) AS beat,
-             x.counted, x.planned_time, x.item_state, x.planned_no, v.status AS visit_state, v.check_in_at AS check_in,
-             v.check_out_at AS check_out, v.duration_min AS minutes, v.outcome, x."__item"::text AS "__item",
-             v.id::text AS "__visit"
+             x.counted, x.planned_time, x.item_state, x.planned_no, x.visit_state, x.check_in, x.check_out, x.minutes,
+             x.outcome, x."__item"::text AS "__item", x."__visit"
         FROM (${planned} ${onlyPlanned ? Prisma.empty : Prisma.sql`UNION ALL ${unplanned}`}) x
-        LEFT JOIN visits v ON v.id = x.visit_id
        WHERE TRUE ${counted === undefined ? Prisma.empty : Prisma.sql`AND x.counted = ${counted}`}`;
   },
   async late(run, tx, rows) {
@@ -371,8 +381,10 @@ const planItems: ReportDataset = {
              WHERE f.origin_item_id = ${orElse('i.origin_item_id', 'i.id')} AND f.id <> i.id AND f.deleted_at IS NULL
                AND f.source_item_id IS NULL AND f.source <> 'FOLLOW_UP' AND f.created_at >= i.created_at
             UNION ALL
-            SELECT r.new_date, r.new_user_id, r.created_at FROM carry_forward_records r
-             WHERE r.origin_item_id = ${orElse('i.origin_item_id', 'i.id')} AND r.to_item_id IS NULL AND r.closed_at IS NULL
+            -- first by the item: without statistics PostgreSQL would read all waiting records of the organization per row
+            SELECT r.new_date, r.new_user_id, r.created_at FROM (
+              SELECT c.* FROM carry_forward_records c WHERE c.origin_item_id = ${orElse('i.origin_item_id', 'i.id')} OFFSET 0) r
+             WHERE r.to_item_id IS NULL AND r.closed_at IS NULL
                AND r.decision <> 'FOLLOW_UP' AND r.created_at >= i.created_at) x
            ORDER BY x.created_at DESC LIMIT 1) m
         LEFT JOIN users u ON u.id = m.user_id

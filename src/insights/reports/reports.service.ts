@@ -645,7 +645,7 @@ export class ReportsService {
     const people = ds.groups
       ? (
           await tx.$queryRaw<{ id: string }[]>`
-            SELECT DISTINCT r.user_id::text AS id FROM (${await this.reader.rows(tx, run, ds.groups.of, o.q)}) r
+            SELECT DISTINCT r.user_id::text AS id FROM (${(await this.reader.rows(tx, run, ds.groups.of, o.q)).sql}) r
              WHERE r."__row" AND r.user_id IS NOT NULL`
         ).map((r) => r.id)
       : page.rows.flatMap((r) => r.userId ?? []);

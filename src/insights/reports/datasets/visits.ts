@@ -174,10 +174,10 @@ const outcomeVisits: ReportDataset = {
       )}
       ${fields.length ? Prisma.sql`, ${visitFieldsCte(fields)}` : Prisma.empty}
       SELECT y.* FROM (
-        SELECT x.id::text AS key, x.user_id, x.date AS day, v.customer_id AS customer, COALESCE(x.outcome, ${NO_CODE}) AS outcome,
-               x.productive, v.duration_min AS minutes, ${Prisma.join(money, ', ')}, fu.on_day AS follow_up_on,
+        SELECT x.id::text AS key, x.user_id, x.date AS day, x.customer_id AS customer, COALESCE(x.outcome, ${NO_CODE}) AS outcome,
+               x.productive, x.duration_min AS minutes, ${Prisma.join(money, ', ')}, fu.on_day AS follow_up_on,
                fu.found IS NOT NULL AS "__followed"
-          FROM vv x JOIN visits v ON v.id = x.id
+          FROM vv x
           ${
             fields.length
               ? Prisma.sql`LEFT JOIN (SELECT fv.visit_id, ${Prisma.join(
@@ -192,7 +192,7 @@ const outcomeVisits: ReportDataset = {
              ORDER BY ev.at DESC, ev.id LIMIT 1) fu ON TRUE
          WHERE TRUE ${
            cls
-             ? Prisma.sql`AND EXISTS (SELECT 1 FROM customers c WHERE c.id = v.customer_id AND c.customer_class = ANY(${cls}::text[]))`
+             ? Prisma.sql`AND EXISTS (SELECT 1 FROM customers c WHERE c.id = x.customer_id AND c.customer_class = ANY(${cls}::text[]))`
              : Prisma.empty
          }) y
        WHERE TRUE ${outcome ? Prisma.sql`AND y.outcome = ANY(${outcome}::text[])` : Prisma.empty}
