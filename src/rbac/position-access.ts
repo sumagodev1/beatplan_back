@@ -9,6 +9,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from './permission-keys.js';
+import { isPositionName } from './position-names.js';
 import { ScopeService, type Visible } from './scope.service.js';
 
 /**
@@ -190,15 +191,7 @@ export function distanceOverSql(d: Prisma.Sql, result: Prisma.Sql, exact: Prisma
       AND (${d})::numeric > ${limitM}::numeric)`;
 }
 
-/**
- * A name that holds a position or its accuracy: lat, lng, lon, latitude, longitude, accuracy(M), gps, gps_location,
- * coords, coordinates, a numbered one (lat2, latitude_1, lng_2), and …Lat / …Lng / …Lon / …Long / …Latitude /
- * …Longitude with a capital or after `_` (the web makes `shop_latitude` of "Shop latitude"). Harmless words stay: a
- * shelf's `position`, `long_description` / `longDescription`, `geo` of a region, `belong`, `along` (position-access.spec).
- */
-const POSITION_NAME =
-  /^(lat|lng|lon|latitude|longitude|accuracy|accuracyM|accuracy_m|gps|gps_location|gpsLocation|coords|coordinates)$|^(lat|lng|lon|long|latitude|longitude)_?[0-9]+$|(Lat|Lng|Lon|Long|Latitude|Longitude|AccuracyM|_lat|_lng|_lon|_long|_latitude|_longitude|_accuracy_m)$/;
-export const isPositionName = (k: string): boolean => POSITION_NAME.test(k);
+export { isPositionName };
 
 /**
  * Keys a place value may carry besides its position (a `geo` field of a form: lat, lng, accuracy, capturedAt). An object
@@ -224,6 +217,8 @@ const LNG_KEY = /^(lng|lon|long|longitude)$/i;
  * latitude; a column of the report builder stands alone, so it takes the stricter reading (P11-B192).
  */
 export const isPlaceKey = (k: string): boolean => isPositionName(k) || LNG_KEY.test(k);
+/** Two numbers in one text, separated by a comma, a semicolon or spaces */
+const PAIR_TEXT = /^\s*[-+]?\d+(\.\d+)?\s*(,|;|\s)\s*[-+]?\d+(\.\d+)?\s*$/;
 /** A number written as text ("19.99"), as an old upload or a document from outside may hold it */
 const numericText = (y: unknown): boolean => typeof y === 'string' && y.trim() !== '' && Number.isFinite(Number(y));
 /**
@@ -233,6 +228,8 @@ const numericText = (y: unknown): boolean => typeof y === 'string' && y.trim() !
 const isCoordinate = (y: unknown): boolean =>
   (typeof y === 'number' && Number.isFinite(y)) ||
   numericText(y) ||
+  // a pair in one text, "19.07, 72.87" / "19.07;72.87" / "19.07 72.87": only ever read under a position name (G2)
+  (typeof y === 'string' && PAIR_TEXT.test(y)) ||
   (Array.isArray(y) && y.length > 0 && y.every((z) => (typeof z === 'number' && Number.isFinite(z)) || numericText(z)));
 const isPlaceField = (o: Record<string, unknown>): boolean => {
   const keys = Object.keys(o);
