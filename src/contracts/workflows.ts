@@ -159,6 +159,11 @@ export const RecordWorkflowView = z
     pendingApprovalRequestId: z.uuid().nullable(),
     available: z.array(AvailableTransition),
     history: z.array(TransitionLogEntry),
+    /**
+     * §4.2d (P11-B192): a place in the evidence of a step of somebody I may not follow with `gps.timeline.view` is left
+     * out (`evidence.gps: null`); clients show "hidden" instead of "not given"
+     */
+    positionsHidden: z.literal(true).optional(),
   })
   .meta({ id: 'RecordWorkflowView' });
 
