@@ -280,13 +280,18 @@ export class ReportReader {
        WHERE ${ds.open(run)} ${like ? Prisma.sql`AND (${Prisma.join(found, ' OR ')})` : Prisma.empty}`;
   }
 
-  /** The source of the rows, of the asked customer only. */
+  /**
+   * The source of the rows, of the asked customer only. Those are few, and made once: inside the statement around them
+   * PostgreSQL without statistics would begin with the people and make them again for each.
+   */
   private async source(tx: Tx, run: ReportRun, ds: ReportDataset): Promise<Prisma.Sql> {
     const s = await ds.source!(run, tx);
     if (!run.customerId) return s;
     const key = ds.customer;
     if (!key) throw new Error(`Report dataset ${ds.key} has no customer`);
-    return Prisma.sql`SELECT o.* FROM (${s}) o WHERE ${at('o', key)} = ${run.customerId}::uuid`;
+    return Prisma.sql`
+      WITH own AS MATERIALIZED (SELECT o.* FROM (${s}) o WHERE ${at('o', key)} = ${run.customerId}::uuid)
+      SELECT own.* FROM own`;
   }
 
   /** The column with the customer of a row, when the organization has customers at all. */
