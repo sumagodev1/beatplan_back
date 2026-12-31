@@ -180,6 +180,9 @@ export function plan(
     issues.push({ path, code, ...(params ? { params } : {}) });
   };
   const hidden: string[] = [];
+  /** References of a stored view that were left out (a column's field, `aggregate:<n>`, `rollup:<n>`): a sort or a chart
+   * series on them goes with them (P11-B192) */
+  const leftOut = new Set<string>();
   const label = (f: FieldDef) => texts.text(f.labels, f.term);
   // §5.4: "with the label (or 'a field')": a restricted field of the organization does not even say its name
   const refusedName = (f: FieldDef) => (f.sensitivity === 'RESTRICTED' ? 'a field' : label(f));
@@ -239,8 +242,12 @@ export function plan(
   const groups: Group[] = [];
   q.columns.forEach((c, i) => {
     const path = `columns.${i}.field`;
+    const before = hidden.length;
     const f = lookup(c.field, path, true);
-    if (!f) return;
+    if (!f) {
+      if (hidden.length > before) leftOut.add(c.field);
+      return;
+    }
     if (outputs.some((o) => o.key === f.key)) return issue(path, 'DUPLICATE');
     const s = slot(f);
     outputs.push({ key: f.key, label: c.label ?? label(f), type: f.type, kind: 'FIELD', alias: s.alias, field: f });
@@ -284,8 +291,12 @@ export function plan(
       outputs.push(out);
       return;
     }
+    const before = hidden.length;
     const f = lookup(a.field, `${path}.field`, true);
-    if (!f) return;
+    if (!f) {
+      if (hidden.length > before) leftOut.add(`aggregate:${i}`);
+      return;
+    }
     // §5.3: AVG of a percentage is refused (and SUM: a sum of percentages means nothing)
     if (!aggregatesOf(f).includes(a.fn)) return issue(`${path}.fn`, 'AGGREGATE_NOT_ALLOWED', { fn: a.fn });
     const s = slot(f);
@@ -319,8 +330,10 @@ export function plan(
     const relLabel = texts.text(rel.labels);
     // related records need the person's keys and scope too: a column of a stored view is left out, else refused
     const closed = (name: string) => {
-      if (mode === 'STORED') hidden.push(name);
-      else
+      if (mode === 'STORED') {
+        hidden.push(name);
+        leftOut.add(`rollup:${i}`);
+      } else
         throw new AppError('FORBIDDEN', 'You may not use these records', {
           reason: 'FIELD_NOT_ALLOWED',
           field: name === 'a field' ? null : r.relation,
@@ -426,6 +439,8 @@ export function plan(
   const sortSlots: { s: Slot; dir: 'ASC' | 'DESC' }[] = [];
   q.sort.forEach((x, i) => {
     const path = `sort.${i}.by`;
+    // a stored view: the order by a part that was left out goes with it
+    if (leftOut.has(x.by)) return;
     const out = outputs.find((o) => o.key === x.by);
     if (out) {
       if (out.field && (out.kind === 'FIELD' || out.kind === 'GROUP') && !sortableOf(out.field))
@@ -443,11 +458,14 @@ export function plan(
   });
 
   // ── chart ──────────────────────────────────────────────
-  if (q.chart) {
+  // a stored view: a series of an aggregate that was left out goes with it, the chart with its last series
+  const ys = q.chart ? q.chart.y.filter((y) => !leftOut.has(y)) : [];
+  const chart = q.chart && ys.length ? { ...q.chart, y: ys } : null;
+  if (chart) {
     if (!groups.length) issue('chart', 'NEEDS_GROUPS');
     else {
-      if (!groups.some((g) => g.out.key === q.chart!.x)) issue('chart.x', 'UNKNOWN_FIELD');
-      q.chart.y.forEach((y, i) => {
+      if (!groups.some((g) => g.out.key === chart.x)) issue('chart.x', 'UNKNOWN_FIELD');
+      chart.y.forEach((y, i) => {
         const a = aggs.find((x) => x.out.key === y && x.out.kind === 'AGGREGATE');
         if (!a) issue(`chart.y.${i}`, 'UNKNOWN_FIELD');
         // §4.2d: no chart series of a limited distance (MIN / MAX of it); a count of rows is no distance
@@ -602,7 +620,7 @@ export function plan(
     rollupOwners,
     count,
     values,
-    chart: q.chart ?? null,
+    chart,
   };
 }
 

@@ -475,7 +475,7 @@ export class BuilderService {
         total = first ? Number(first.__total) : 0;
       }
     }
-    const chart = p.chart ? await this.chart(tx, c, d, q, texts, scope, o) : null;
+    const chart = p.chart ? await this.chart(tx, c, d, { ...q, chart: p.chart }, texts, scope, o) : null;
     if (p.location) await this.logLocation(tx, c, p, scope);
     if (o.page === 1)
       await this.audit.record(tx, {

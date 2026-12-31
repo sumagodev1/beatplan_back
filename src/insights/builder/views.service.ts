@@ -269,7 +269,8 @@ export class ViewsService {
       if (!rd) dropped.push('a field');
       rollups.push({ ...r, filters: f });
     }
-    return { query: { ...q, filters, rollups }, dropped };
+    const shown = owner ? { ...q, filters, rollups } : withoutClosed({ ...q, filters, rollups }, d, rds, m, texts, dropped);
+    return { query: shown, dropped };
   }
 
   /**
@@ -705,6 +706,77 @@ const isWithheld = (v: unknown): boolean =>
   ((v as { restricted?: unknown }).restricted === true || (v as { hidden?: unknown }).hidden === true);
 
 /** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
+/**
+ * §5.4, P11-B192: what of somebody else's view a person may not use is not in the view they read, and not in their copy:
+ * a column, group or aggregate of a field they may not open, and a rollup of records they may not open, with its own
+ * label; a sort and a chart series on such a part go with it (the places of aggregates and rollups are counted anew). A
+ * field no longer in the dataset goes the same way. `dropped` gets its name, "a field" for a restricted one.
+ */
+function withoutClosed(
+  q: Query,
+  d: DatasetDef,
+  rds: readonly (DatasetDef | null)[],
+  m: Me,
+  texts: BuilderTexts,
+  dropped: string[],
+): Query {
+  const byKey = new Map(d.fields.map((f) => [f.key, f]));
+  const name = (f: FieldDef | undefined) =>
+    !f || f.sensitivity === 'RESTRICTED' ? 'a field' : texts.text(f.labels, f.term);
+  const open = (key: string) => {
+    const f = byKey.get(key);
+    if (f && fieldOpen(f, m.viewer)) return true;
+    dropped.push(name(f));
+    return false;
+  };
+  const columns = q.columns.filter((c) => open(c.field));
+  const groupBy = q.groupBy.filter((g) => open(g.field));
+  const aggPlace = new Map<number, number>();
+  const aggregates = q.aggregates.filter((a, i) => {
+    if (a.field !== undefined && !open(a.field)) return false;
+    aggPlace.set(i, aggPlace.size);
+    return true;
+  });
+  const rollPlace = new Map<number, number>();
+  const rollups = q.rollups.filter((r, i) => {
+    const rd = rds[i];
+    const f = rd && r.field !== undefined ? rd.fields.find((x) => x.key === r.field) : undefined;
+    const ok = !!rd && (r.field === undefined || (!!f && fieldOpen(f, m.viewer)));
+    if (!ok) {
+      dropped.push(rd && f ? name(f) : 'a field');
+      return false;
+    }
+    rollPlace.set(i, rollPlace.size);
+    return true;
+  });
+  const gone = new Set([...q.columns, ...q.groupBy].map((x) => x.field));
+  for (const x of [...columns, ...groupBy]) gone.delete(x.field);
+  /** a reference of sort or chart as it reads now; null: its part is not there any more */
+  const moved = (by: string): string | null => {
+    const [kind, n] = by.split(':');
+    if ((kind === 'aggregate' || kind === 'rollup') && n !== undefined && /^[0-9]+$/.test(n)) {
+      const to = (kind === 'aggregate' ? aggPlace : rollPlace).get(Number(n));
+      return to === undefined ? null : `${kind}:${to}`;
+    }
+    if (gone.has(by)) return null;
+    const f = byKey.get(by);
+    return f && !fieldOpen(f, m.viewer) ? null : by;
+  };
+  const sort = q.sort.flatMap((x) => {
+    const by = moved(x.by);
+    return by === null ? [] : [{ ...x, by }];
+  });
+  let chart = q.chart;
+  if (chart) {
+    const y = chart.y.map(moved).filter((v): v is string => v !== null);
+    chart = moved(chart.x) === null || !y.length ? undefined : { ...chart, y };
+  }
+  const out: Query = { ...q, columns, groupBy, aggregates, rollups, sort };
+  if (chart) out.chart = chart;
+  else delete out.chart;
+  return out;
+}
+
 function withoutWithheld(source: string, query: unknown): unknown {
   if (source === 'BUILDER') {
     const q = query as Query;
