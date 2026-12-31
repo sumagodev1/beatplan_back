@@ -95,10 +95,24 @@ describe('who opens a report', () => {
     expect(columnOpen(c, viewer(['gps.timeline.view'], []))).toBe(false);
     expect(columnOpen(c, viewer(['gps.timeline.view'], ['gps_tracking']))).toBe(true);
     // only where the column says so does the key for all reports take their place, and never that of the module
-    const open = { ...c, byDataView: true as const };
-    expect(columnOpen(open, viewer([S, DATA], ['gps_tracking']))).toBe(true);
+    const VISIT = 'visit.record.view';
+    const open = { ...c, key: 'visits', requires: [VISIT], module: 'visits', byDataView: true as const };
+    expect(columnOpen(open, viewer([S, DATA], ['visits']))).toBe(true);
     expect(columnOpen(open, viewer([S, DATA], []))).toBe(false);
-    expect(columnOpen(open, viewer([S], ['gps_tracking']))).toBe(false);
-    expect(columnSets(open, viewer([DATA, 'gps.timeline.view']))).toEqual([['gps.timeline.view'], [DATA]]);
+    expect(columnOpen(open, viewer([S], ['visits']))).toBe(false);
+    expect(columnSets(open, viewer([DATA, VISIT]))).toEqual([[VISIT], [DATA]]);
+  });
+
+  it('nothing takes the place of the key for locations, also where the key for all reports opens a column (P11-B204)', () => {
+    const c = {
+      key: 'score',
+      labels: { en: 'x' },
+      type: 'NUMBER' as const,
+      requires: ['visit.record.view', 'gps.timeline.view'],
+      byDataView: true as const,
+    };
+    expect(columnOpen(c, viewer([S, DATA]))).toBe(false);
+    expect(columnOpen(c, viewer([S, DATA, 'visit.record.view']))).toBe(false);
+    expect(columnSets(c, viewer([DATA, 'gps.timeline.view']))).toEqual([[DATA, 'gps.timeline.view']]);
   });
 });
