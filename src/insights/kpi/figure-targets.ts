@@ -7,6 +7,7 @@ import type { MasterEntry } from '../../planning/planning-masters.js';
 import { targetValuesSql } from '../../planning/target-workflow.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { KpiFormula } from './catalogue.js';
+import { plainUnit, type UnitSource } from './target-unit.js';
 import { type Cell, FigureEngine } from './figure-engine.js';
 import { calculate, type Leaf } from './figure-math.js';
 import type { Days } from './figure-period.js';
@@ -27,15 +28,21 @@ export type TargetType = {
   /** The only type measured with this KPI: `kpi_snapshots` has one row per KPI, so only then its target is this type's */
   alone: boolean;
 };
-/** The list is typed by the organization: a unit it does not know is read as the unit of the KPI. */
+/**
+ * The list is typed by the organization. P11-B191: the KPI's unit wins when its number is certainly in it (`plainUnit`:
+ * km, minutes, percent); otherwise the typed unit when it is one of the KPI units, otherwise the unit of the KPI.
+ */
 export const targetTypeOf = (
   m: MasterEntry,
   all: Iterable<MasterEntry>,
-  unitOf: (kpi: string) => string | undefined,
+  kpiOf: (kpi: string) => UnitSource | undefined,
 ): TargetType => ({
   code: m.code,
   kpiKey: typeof m.metadata.kpiKey === 'string' ? m.metadata.kpiKey : '',
-  unit: KpiUnit.safeParse(m.metadata.unit).data ?? KpiUnit.catch('COUNT').parse(unitOf(String(m.metadata.kpiKey))),
+  unit:
+    KpiUnit.safeParse(plainUnit(kpiOf(String(m.metadata.kpiKey)))).data ??
+    KpiUnit.safeParse(m.metadata.unit).data ??
+    KpiUnit.catch('COUNT').parse(kpiOf(String(m.metadata.kpiKey))?.unit),
   additive: m.metadata.aggregation !== 'AVG',
   alone: [...all].filter((x) => x.metadata.kpiKey === m.metadata.kpiKey).length === 1,
 });
