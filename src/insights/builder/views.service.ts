@@ -287,7 +287,8 @@ export class ViewsService {
     const shown = owner
       ? { ...q, filters, rollups }
       : withoutClosed({ ...q, filters, rollups }, d, rds, m, texts, dropped);
-    return { query: shown, dropped };
+    // each name once (two aggregates of one field, a sort on a column that is left out too)
+    return { query: shown, dropped: [...new Set(dropped)] };
   }
 
   /**
@@ -490,8 +491,19 @@ export class ViewsService {
     return this.saved(() =>
       this.prisma.withTenant(auth.tenantId, async (tx) => {
         const m = await this.me(tx, auth, authz, modules);
-        const { row } = await this.find(tx, m, id);
+        const { row, d } = await this.find(tx, m, id);
         this.mayEdit(m, row);
+        // P11-B197 (review): somebody else's view is shown without the parts the editor may not see (a column, group,
+        // aggregate or sort of a closed field; a filter value outside their access). Its query sent back would drop
+        // them for the owner and everybody it is shared with, or widen it: only its name and sharing may change then
+        if (input.query !== undefined && !this.mine(m, row)) {
+          const masked = await this.mask(tx, m, row, d);
+          if (masked.dropped.length)
+            throw new AppError('FORBIDDEN', 'This view has parts you may not see; save a copy to change it', {
+              reason: 'WITHHELD_PARTS',
+              withheld: masked.dropped,
+            });
+        }
         const query =
           input.query === undefined ? undefined : await this.checked(tx, m, row.source, row.reportCode, input.query);
         const sharing = await this.share(tx, m, input.share, row);
@@ -561,6 +573,15 @@ export class ViewsService {
         const { row, d } = await this.find(tx, m, id);
         const masked = await this.mask(tx, m, row, d);
         const query = withoutWithheld(row.source, masked.query);
+        // nothing of the view is left that I may see: the reason a run gives too, not an empty or a group-only copy
+        if (row.source === 'BUILDER' && masked.dropped.length) {
+          const q = query as Query;
+          if (!q.columns.length && !q.aggregates.length && !q.rollups.length)
+            throw new AppError('FORBIDDEN', 'You may not see any column of this view', {
+              reason: 'FIELD_NOT_ALLOWED',
+              label: masked.dropped[0],
+            });
+        }
         const checked = await this.checked(tx, m, row.source, row.reportCode, query);
         await this.room(tx, m);
         const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language)));
@@ -722,7 +743,6 @@ const isWithheld = (v: unknown): boolean =>
   !Array.isArray(v) &&
   ((v as { restricted?: unknown }).restricted === true || (v as { hidden?: unknown }).hidden === true);
 
-/** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
 /**
  * §5.4, P11-B192: what of somebody else's view a person may not use is not in the view they read, and not in their copy:
  * a column, group or aggregate of a field they may not open, with its own label; a sort and a chart series on such a part
@@ -766,7 +786,10 @@ function withoutClosed(
   });
   const gone = new Set([...q.columns, ...q.groupBy].map((x) => x.field));
   for (const x of [...columns, ...groupBy]) gone.delete(x.field);
-  /** a reference of sort or chart as it reads now; null: its part is not there any more */
+  /**
+   * a reference of sort or chart as it reads now; null: its part is not there any more. A sort on a closed field that is
+   * no column is named too (a left-out column or aggregate was named above)
+   */
   const moved = (by: string): string | null => {
     const [kind, n] = by.split(':');
     if (kind === 'aggregate' && n !== undefined && /^[0-9]+$/.test(n)) {
@@ -775,7 +798,9 @@ function withoutClosed(
     }
     if (gone.has(by)) return null;
     const f = byKey.get(by);
-    return f && !fieldOpen(f, m.viewer) ? null : by;
+    if (!f || fieldOpen(f, m.viewer)) return by;
+    dropped.push(name(f));
+    return null;
   };
   const sort = q.sort.flatMap((x) => {
     const by = moved(x.by);
@@ -792,6 +817,7 @@ function withoutClosed(
   return out;
 }
 
+/** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
 function withoutWithheld(source: string, query: unknown): unknown {
   if (source === 'BUILDER') {
     const q = query as Query;

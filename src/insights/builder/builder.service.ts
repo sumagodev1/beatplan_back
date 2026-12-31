@@ -534,6 +534,9 @@ export class BuilderService {
     const x = p.outputs[0]!;
     const aggs = p.outputs.slice(1);
     return {
+      // the key of each series is the key of its column in this answer (a stored view keeps the places of its
+      // aggregates, also when some are left out for the reader), with its label: `y` of a point is in this order
+      series: chart.y.map((key, i) => ({ key, label: aggs[i]!.label })),
       points: rows
         .filter((r) => Number(r.__level) === 1)
         .map((r) => ({
@@ -562,10 +565,10 @@ export class BuilderService {
     );
   }
 
-  /** Names of the people, customers and nodes of the rows. */
   /**
-   * The names of the ids of an answer. A person that a row names besides its own (who decided, who assigned, who the
-   * work came from) may be outside the caller's scope: then the name is shown as text, without the id (§4.2a).
+   * The names of the ids of an answer (people, customers, nodes). A person that a row names besides its own (who
+   * decided, who assigned, who the work came from) may be outside the caller's scope: then the name is shown as text,
+   * without the id (§4.2a).
    */
   private async names(
     tx: Tx,

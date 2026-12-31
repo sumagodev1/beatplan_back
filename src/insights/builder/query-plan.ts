@@ -28,7 +28,8 @@ import type { BuilderTexts } from './builder-texts.js';
  * - A name in the SQL comes only from the catalogue or from here (`f0`, `g1`, `a2`): a field key of the request is only
  *   ever looked up. Every value is a parameter.
  * - Every column, filter, group, aggregate and sort is checked for the field's sensitivity: own query → 403
- *   FIELD_NOT_ALLOWED; a stored view (§5.4) leaves out its columns and aggregates (`hidden`), the rest is refused.
+ *   FIELD_NOT_ALLOWED; a stored view (§5.4) leaves out its columns, groups, aggregates, rollups and sorts on such a
+ *   field (`hidden`, each name once), a filter on one is refused.
  * - Scope is part of the SQL (`scope` of the caller); aggregates and subtotals count rows in scope only.
  */
 export type Query = z.output<typeof ReportQuery>;
@@ -254,8 +255,13 @@ export function plan(
   });
   q.groupBy.forEach((g, i) => {
     const path = `groupBy.${i}.field`;
-    const f = lookup(g.field, path);
-    if (!f) return;
+    const before = hidden.length;
+    // a stored view: a group of a field I may not open is left out, as in its detail (P11-B197)
+    const f = lookup(g.field, path, true);
+    if (!f) {
+      if (hidden.length > before) leftOut.add(g.field);
+      return;
+    }
     if (!groupableOf(f)) return issue(path, 'NOT_GROUPABLE');
     if (g.bucket && !isDate(f.type)) return issue(`groupBy.${i}.bucket`, 'NOT_A_DATE_FIELD');
     if (groups.some((x) => x.s.f.key === f.key)) return issue(path, 'DUPLICATE');
@@ -449,18 +455,23 @@ export function plan(
       return;
     }
     if (x.by.startsWith('aggregate:') || x.by.startsWith('rollup:')) return issue(path, 'UNKNOWN_FIELD');
-    // a field that is not shown: only rows can be ordered by it, and only with its permission
-    const f = lookup(x.by, path);
-    if (!f) return;
+    // a field that is not shown: only rows can be ordered by it, and only with its permission (a stored view: the order
+    // goes and the field is named, as in its detail and copy)
+    const before = hidden.length;
+    const f = lookup(x.by, path, true);
+    if (!f) {
+      if (hidden.length > before) leftOut.add(x.by);
+      return;
+    }
     if (grouped) return issue(path, 'NOT_IN_GROUPS');
     if (!sortableOf(f)) return issue(path, 'NOT_SORTABLE');
     sortSlots.push({ s: slot(f), dir: x.dir });
   });
 
   // ── chart ──────────────────────────────────────────────
-  // a stored view: a series of an aggregate that was left out goes with it, the chart with its last series
+  // a stored view: a series of an aggregate that was left out goes with it, the chart with its last series or its group
   const ys = q.chart ? q.chart.y.filter((y) => !leftOut.has(y)) : [];
-  const chart = q.chart && ys.length ? { ...q.chart, y: ys } : null;
+  const chart = q.chart && ys.length && !leftOut.has(q.chart.x) ? { ...q.chart, y: ys } : null;
   if (chart) {
     if (!groups.length) issue('chart', 'NEEDS_GROUPS');
     else {
@@ -599,7 +610,7 @@ export function plan(
   return {
     ds,
     used,
-    hidden,
+    hidden: [...new Set(hidden)],
     grouped,
     outputs,
     days,
@@ -821,12 +832,6 @@ function aggregateSql(a: Agg): Prisma.Sql {
   }
 }
 
-/**
- * Groups with subtotals per level (§5.3): GROUP BY ROLLUP. `__level` = the number of group fields a row has (0 = the
- * totals). Rows are ordered level by level, the subtotal of a group before its members; a level is ordered by its own
- * value, or by an aggregate of its subtotal row when the sort says so. `__groups` = groups of the finest level, so that
- * more than the limit is refused instead of shown in part.
- */
 /** The rows of a grouped file without their order: the groups of every level (not the totals); aggregates alone: one */
 function groupedCount(inner: Prisma.Sql, filtered: Prisma.Sql, groups: Group[], ctx: SourceContext) {
   const n = groups.length;
@@ -841,6 +846,12 @@ function groupedCount(inner: Prisma.Sql, filtered: Prisma.Sql, groups: Group[], 
     )}) > 0`;
 }
 
+/**
+ * Groups with subtotals per level (§5.3): GROUP BY ROLLUP. `__level` = the number of group fields a row has (0 = the
+ * totals). Rows are ordered level by level, the subtotal of a group before its members; a level is ordered by its own
+ * value, or by an aggregate of its subtotal row when the sort says so. `__groups` = groups of the finest level, so that
+ * more than the limit is refused instead of shown in part.
+ */
 function groupedSql(
   inner: Prisma.Sql,
   filtered: Prisma.Sql,

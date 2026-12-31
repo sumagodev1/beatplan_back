@@ -259,7 +259,17 @@ export const ReportQueryResult = z
      */
     restricted: z.boolean(),
     period: z.object({ from: z.string(), to: z.string() }).nullable(),
-    chart: z.object({ points: z.array(z.object({ x: BuilderCell, y: z.array(z.string().nullable()) })) }).nullable(),
+    chart: z
+      .object({
+        /**
+         * The series in the order of `y` of each point: `key` = the key of the aggregate's column in THIS answer (a run of
+         * a stored view keeps the places of its aggregates, `aggregate:<n>` of the saved query, also when some are left out
+         * for the reader; a series on a left-out total is absent, never moved to another one), with its label
+         */
+        series: z.array(z.object({ key: z.string(), label: z.string() })),
+        points: z.array(z.object({ x: BuilderCell, y: z.array(z.string().nullable()) })),
+      })
+      .nullable(),
   })
   .meta({ id: 'ReportQueryResult' });
 
