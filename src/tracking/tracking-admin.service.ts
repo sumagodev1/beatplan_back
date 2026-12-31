@@ -515,7 +515,9 @@ export class TrackingAdminService implements OnModuleInit {
           : undefined;
       const first = notBefore ? localInstant(q.date, notBefore, tz) : null;
       const begin = opened && first && first > opened ? first : opened;
-      if (day && begin && !rule?.off) {
+      // no tracking on the day (stored rule, else the current policy): no expected minutes, no gaps
+      const off = rule ? rule.off : p.mode === 'DISABLED';
+      if (day && begin && !off) {
         const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
         const marks = [
           begin.getTime(),
