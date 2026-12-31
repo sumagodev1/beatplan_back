@@ -43,6 +43,7 @@ import {
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 import { versionAtClosure } from './closed-weeks.js';
 import { FigureTargets, type TargetRows, type TargetType, targetTypeOf } from './figure-targets.js';
+import { unitSourceOf } from './target-unit.js';
 
 type Values = z.output<typeof KpiValues>;
 export type KpiValueView = Values['items'][number];
@@ -414,7 +415,7 @@ export class FiguresService {
         if (!input.targetType)
           broken ??= invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
         const found = types.get(input.targetType ?? '');
-        if (found) type = targetTypeOf(found, types.values(), (code) => byCode.get(code)?.unit);
+        if (found) type = targetTypeOf(found, types.values(), (code) => unitSourceOf(byCode.get(code)));
         else
           broken ??= invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },

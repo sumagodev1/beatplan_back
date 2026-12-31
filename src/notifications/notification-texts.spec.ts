@@ -26,6 +26,8 @@ import {
   formatVars,
   humanizeCode,
   type LabelLookup,
+  type Figure,
+  formatFigure,
   labelCodes,
   money,
 } from './notification-format.js';
@@ -155,7 +157,13 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   'plan.rejected': { planId: 'p', date: DAY, comment: 'Add the two new outlets' },
   'plan.cancelled': { planId: 'p', date: DAY },
   'assignment.new': { kind: 'CUSTOMER', count: 3, name: assignmentName(['Shree Traders', 'A', 'B']) },
-  'target.shortfall': { metric: 'Sales', achieved: 40, target: 100, name: 'Priya Deshmukh' },
+  // P11-B190: the type's labels and the figures with their unit, as the shortfall step sends them
+  'target.shortfall': {
+    metric: { en: 'Sales', hi: 'बिक्री', mr: 'विक्री' },
+    achieved: { figure: 42500, unit: 'CURRENCY', rounding: 'floor' },
+    target: { figure: 100000, unit: 'CURRENCY', rounding: 'ceil' },
+    name: 'Priya Deshmukh',
+  },
   'export.ready': { report: 'Visit register', jobId: 'j' },
   'export.failed': { report: 'Visit register', jobId: 'j' },
   'policy.productive_rule_option': {},
@@ -176,6 +184,7 @@ const ctx = (locale: string) => ({
   dateFormat: ORG_SETTINGS_DEFAULTS.dateFormat,
   timeFormat: ORG_SETTINGS_DEFAULTS.timeFormat,
   timezone: 'Asia/Kolkata',
+  currency: ORG_SETTINGS_DEFAULTS.currency,
 });
 /** Codes the payload carries (status / master / kind values): none may be printed. */
 const codesOf = (data: Record<string, unknown>) =>
@@ -248,5 +257,108 @@ describe('notification texts (simulator re-test)', () => {
     expect(humanizeCode('CARRY_FORWARD_LIMIT')).toBe('Carry forward limit');
     expect(assignmentName(['Only'])).toBe('Only');
     expect(money('INR', 1234.5)).toBe('₹1,234.50');
+  });
+
+  describe('figures of a notice in the recipient language (P11-B190)', () => {
+    const fig = (figure: number, unit: string | null, more: Partial<Figure> = {}): Figure => ({
+      figure,
+      unit,
+      ...more,
+    });
+    const all = (f: Figure, currency?: string) =>
+      ['en', 'hi', 'mr'].map((locale) => formatFigure(f, { locale, ...(currency ? { currency } : {}) }));
+
+    it('distance in km, two digits at most (the words of the phone)', () => {
+      expect(all(fig(38.5, 'DISTANCE'))).toEqual(['38.5 km', '38.5 कि.मी.', '38.5 कि.मी.']);
+      expect(all(fig(120000, 'DISTANCE'))).toEqual(['1,20,000 km', '1,20,000 कि.मी.', '1,20,000 कि.मी.']);
+    });
+
+    it('minutes as the phone shows them: under an hour minutes, else hours and minutes', () => {
+      expect(all(fig(125, 'DURATION'))).toEqual(['2 h 5 min', '2 घंटे 5 मिनट', '2 तास 5 मिनिटे']);
+      expect(all(fig(120, 'DURATION'))).toEqual(['2 h 0 min', '2 घंटे 0 मिनट', '2 तास 0 मिनिटे']);
+      expect(all(fig(45, 'DURATION'))).toEqual(['45 min', '45 मिनट', '45 मिनिटे']);
+      expect(all(fig(0, 'DURATION'))).toEqual(['0 min', '0 मिनट', '0 मिनिटे']);
+      // some time but under half a minute (or under one, rounded down): the phone's words, never "0 min"
+      expect(all(fig(0.3, 'DURATION'))).toEqual(['less than 1 min', '1 मिनट से कम', '1 मिनिटापेक्षा कमी']);
+      expect(formatFigure(fig(0.8, 'DURATION', { rounding: 'floor' }), { locale: 'mr' })).toBe('1 मिनिटापेक्षा कमी');
+      expect(all(fig(0.6, 'DURATION'))[0]).toBe('1 min');
+      expect(all(fig(-75, 'DURATION'))[0]).toBe('-1 h 15 min');
+    });
+
+    it('percent with its sign, money in the organization currency, counts plain', () => {
+      expect(all(fig(37.456, 'PERCENT'))).toEqual(['37.46 %', '37.46 %', '37.46 %']);
+      expect(all(fig(1234.5, 'CURRENCY'), 'INR')).toEqual(['₹1,234.50', '₹1,234.50', '₹1,234.50']);
+      expect(all(fig(1234.5, 'CURRENCY'), 'USD')[0]).toBe('$1,234.50');
+      expect(all(fig(1234.5, 'CURRENCY'))[0]).toBe('1,234.5');
+      expect(all(fig(1200, 'COUNT'))).toEqual(['1,200', '1,200', '1,200']);
+    });
+
+    it("no known unit: the plain number with the organization's own unit text", () => {
+      expect(all(fig(30000, null, { unitText: 'M' }))).toEqual(['30,000 M', '30,000 M', '30,000 M']);
+      expect(all(fig(40, null))).toEqual(['40', '40', '40']);
+    });
+
+    it('a missed target never reads as reached: the smaller figure down, the larger up', () => {
+      const pair = (a: number, t: number, unit: string, currency?: string) => {
+        const c = { locale: 'en', ...(currency ? { currency } : {}) };
+        return [
+          formatFigure(fig(a, unit, { rounding: 'floor' }), c),
+          formatFigure(fig(t, unit, { rounding: 'ceil' }), c),
+        ];
+      };
+      expect(pair(99.996, 100, 'PERCENT')).toEqual(['99.99 %', '100 %']);
+      expect(pair(119.996, 120, 'DISTANCE')).toEqual(['119.99 km', '120 km']);
+      expect(pair(119.6, 120, 'DURATION')).toEqual(['1 h 59 min', '2 h 0 min']);
+      expect(pair(99.995, 100, 'CURRENCY', 'INR')).toEqual(['₹99.99', '₹100.00']);
+      expect(pair(19.999, 20, 'COUNT')).toEqual(['19.99', '20']);
+      // a target with more digits than shown goes up, so it can never meet the achieved figure going down
+      expect(pair(100.001, 100.004, 'PERCENT')).toEqual(['100 %', '100.01 %']);
+    });
+
+    it('a language without words of its own uses English words; numbers stay the organization style', () => {
+      expect(formatFigure(fig(125, 'DURATION'), { locale: 'ta' })).toBe('2 h 5 min');
+      expect(formatFigure(fig(38.5, 'DISTANCE'), { locale: 'gu' })).toBe('38.5 km');
+    });
+
+    it("the shortfall notice in each language, with the organization's word for a target", () => {
+      const c = NOTIFICATION_CATALOGUE.find((x) => x.key === 'target.shortfall')!;
+      const at = (unit: string, achieved: number, target: number, name?: string) => ({
+        metric: { en: 'Distance', hi: 'दूरी', mr: 'अंतर' },
+        achieved: fig(achieved, unit, { rounding: 'floor' }),
+        target: fig(target, unit, { rounding: 'ceil' }),
+        ...(name ? { name } : {}),
+      });
+      const out = (l: 'en' | 'hi' | 'mr', data: Record<string, unknown>, word: Record<string, string>) => {
+        const v = formatVars(labelCodes(data, lookup), ctx(l));
+        // title and text take the organization's words the same way (`renderText` with the terms of the language)
+        return [renderText(c.title[l], v, { target: word[l]! }), renderText(c.body[l], v, { target: word[l]! })];
+      };
+      const goal = { en: 'Goal', hi: 'उद्देश्य', mr: 'उद्दिष्ट' };
+      const km = at('DISTANCE', 38.5, 120);
+      expect(out('en', km, goal)).toEqual(['Goal shortfall', 'Distance: 38.5 km of 120 km so far']);
+      expect(out('hi', km, goal)).toEqual(['उद्देश्य: प्रगति कम', 'दूरी: अब तक 120 कि.मी. में से 38.5 कि.मी.']);
+      expect(out('mr', km, goal)).toEqual(['उद्दिष्ट: प्रगती कमी', 'अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्ट 120 कि.मी.']);
+      // durations: the Marathi text no longer puts "पैकी" after a duration
+      const time = at('DURATION', 125, 2400);
+      expect(out('mr', time, goal)[1]).toBe('अंतर: आतापर्यंत 2 तास 5 मिनिटे, उद्दिष्ट 40 तास 0 मिनिटे');
+      expect(out('hi', time, goal)[1]).toBe('दूरी: अब तक 40 घंटे 0 मिनट में से 2 घंटे 5 मिनट');
+      expect(out('en', time, goal)[1]).toBe('Distance: 2 h 5 min of 40 h 0 min so far');
+      expect(out('mr', at('DURATION', 45, 120), goal)[1]).toBe('अंतर: आतापर्यंत 45 मिनिटे, उद्दिष्ट 2 तास 0 मिनिटे');
+      // an organization word that is plural (or of any gender) fits the title and the text
+      const quotas = { en: 'Quotas', hi: 'कोटे', mr: 'उद्दिष्टे' };
+      expect(out('en', km, quotas)[0]).toBe('Quotas shortfall');
+      expect(out('hi', km, quotas)[0]).toBe('कोटे: प्रगति कम');
+      expect(out('mr', km, quotas)).toEqual(['उद्दिष्टे: प्रगती कमी', 'अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्टे 120 कि.मी.']);
+      // with the name of somebody else's target, and without it the text closes up
+      expect(out('mr', at('DISTANCE', 38.5, 120, 'Priya Deshmukh'), goal)[1]).toBe(
+        'Priya Deshmukh अंतर: आतापर्यंत 38.5 कि.मी., उद्दिष्ट 120 कि.मी.',
+      );
+      expect(out('mr', km, goal)[1]).not.toMatch(/^\s|\s{2}/);
+      // an organization's own text with {{achieved}} and {{target}} keeps working: they are words now
+      const v = formatVars(labelCodes(km, lookup), ctx('en'));
+      expect(renderText('Only {{achieved}} / {{target}} for {{metric}}', v)).toBe('Only 38.5 km / 120 km for Distance');
+      // the push: title and metric only, as before
+      expect(renderText(c.pushVariables.map((x) => `{{${x}}}`).join(' '), v)).toBe('Distance');
+    });
   });
 });

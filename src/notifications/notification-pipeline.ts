@@ -181,6 +181,7 @@ export class NotificationPipeline {
       dateFormat: settings.dateFormat,
       timeFormat: settings.timeFormat,
       timezone: settings.timezone,
+      currency: settings.currency,
     });
     const templates = await this.templates(tx, entry.key);
     const switches = await channelSwitches(tx);
