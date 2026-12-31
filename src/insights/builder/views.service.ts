@@ -525,7 +525,9 @@ export class ViewsService {
         // P11-B197 (review): somebody else's view is shown without the parts the editor may not see (a column, group,
         // aggregate or sort of a closed field; a filter value outside their access). Its query sent back would drop
         // them for the owner and everybody it is shared with, or widen it: only its name and sharing may change then
-        if (input.query !== undefined && !this.mine(m, row)) {
+        // P11-B207: the owner too, when their view comes back with values they no longer may use ({ hidden: true }
+        // after losing a key): the answer says what is closed, not "invalid", and the stored view stays whole
+        if (input.query !== undefined && (!this.mine(m, row) || withheldIn(row.source, input.query))) {
           const masked = await this.mask(tx, m, row, d);
           if (masked.dropped.length)
             throw new AppError('FORBIDDEN', 'This view has parts you may not see; save a copy to change it', {
@@ -764,6 +766,28 @@ function parse<T extends z.ZodType>(schema: T, value: unknown, at: string): z.ou
 function sameSet(a: readonly string[], b: readonly string[]) {
   const x = new Set(a);
   return x.size === new Set(b).size && b.every((v) => x.has(v));
+}
+
+/** Does a query sent back carry a withheld value (`{ hidden: true }`, `{ restricted: true }`) in a filter? */
+function withheldIn(source: string, query: unknown): boolean {
+  if (typeof query !== 'object' || query === null) return false;
+  const q = query as { filters?: unknown; rollups?: unknown };
+  const values = (list: unknown): unknown[] =>
+    Array.isArray(list)
+      ? list.flatMap((x) => {
+          const v = typeof x === 'object' && x !== null ? (x as { value?: unknown }).value : undefined;
+          return Array.isArray(v) ? (v as unknown[]) : [v];
+        })
+      : [];
+  if (source === 'BUILDER') {
+    const rollups = Array.isArray(q.rollups)
+      ? q.rollups.flatMap((r) =>
+          values(typeof r === 'object' && r !== null ? (r as { filters?: unknown }).filters : null),
+        )
+      : [];
+    return [...values(q.filters), ...rollups].some(isWithheld);
+  }
+  return typeof q.filters === 'object' && q.filters !== null && Object.values(q.filters).some(isWithheld);
 }
 
 const isWithheld = (v: unknown): boolean =>
