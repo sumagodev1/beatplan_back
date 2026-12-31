@@ -47,11 +47,13 @@ describeDb('Phase 11 — planned work that is read for a few visits', () => {
   afterAll(async () => h?.close());
 
   const readSoFar = async (): Promise<number> => {
-    // a connection hands in its counts with the first transaction that ends a second after the last time
-    await new Promise((done) => setTimeout(done, 1_100));
+    // a connection hands in its counts late, also those of the setup above: ask every connection for them now
     const prisma = h.app.get(PrismaService);
     await Promise.all(
-      Array.from({ length: 20 }, () => prisma.withTenant(f.A.tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
+      Array.from({ length: 20 }).flatMap(() => [
+        prisma.withTenant(f.A.tenantId, (tx) => tx.$executeRaw`SELECT pg_stat_force_next_flush(), pg_sleep(0.1)`),
+        h.owner.$executeRaw`SELECT pg_stat_force_next_flush(), pg_sleep(0.1)`,
+      ]),
     );
     const [r] = await h.owner.$queryRaw<{ n: number }[]>`
       SELECT (t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
