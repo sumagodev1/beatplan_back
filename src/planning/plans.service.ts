@@ -74,6 +74,16 @@ const lab = (j: unknown): Record<string, string> =>
 const day = (d: Date | null) => (d ? dateToDay(d) : null);
 const itemHasVisit = (itemIds: string[], message = 'These items have a visit; act on the visit instead') =>
   new AppError('CONFLICT', message, { reason: 'ITEM_HAS_VISIT', itemIds });
+/**
+ * Order of a plan's history, newest first: entries of the same moment (one transaction) by the plan's version they were
+ * written at, which every change raises; the id only last (entries of the same version and moment).
+ */
+const HISTORY_ORDER = [
+  { createdAt: 'desc' },
+  { version: 'desc' },
+  { id: 'desc' },
+] as const satisfies Prisma.PlanVersionOrderByWithRelationInput[];
+
 /** Work handed over to somebody else stays in the first person's plan as history: nobody changes or removes it. */
 export const workHandedOver = (itemIds: string[]) =>
   new AppError('CONFLICT', 'This work was handed over to someone else and can no longer be changed here', {
@@ -488,7 +498,7 @@ export class PlansService implements OnModuleInit {
   }
 
   async versionEntries(tx: Tx, planId: string) {
-    const rows = await tx.planVersion.findMany({ where: { planId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    const rows = await tx.planVersion.findMany({ where: { planId }, orderBy: HISTORY_ORDER });
     const users = await tx.user.findMany({
       where: { id: { in: [...new Set(rows.map((r) => r.actorUserId).filter((x): x is string => !!x))] } },
       select: { id: true, name: true },
@@ -2101,7 +2111,7 @@ export class PlansService implements OnModuleInit {
         FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
         JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = p.workflow_version
         LEFT JOIN LATERAL (SELECT x.action, x.reason, x.actor_user_id, x.created_at FROM plan_versions x
-                            WHERE x.plan_id = p.id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) v ON TRUE
+                            WHERE x.plan_id = p.id ORDER BY x.created_at DESC, x.version DESC, x.id DESC LIMIT 1) v ON TRUE
         -- decided through the approval inbox: the history row has no person (the engine moved the plan), the request does
         LEFT JOIN LATERAL (SELECT x.actor_user_id FROM approval_requests r JOIN approval_actions x ON x.request_id = r.id
                             WHERE r.entity_key = 'plan' AND r.record_id = p.id AND r.status <> 'PENDING'
@@ -2239,7 +2249,7 @@ export class PlansService implements OnModuleInit {
     const [rows, items, versions, policies] = await Promise.all([
       this.rows(tx, c, plans),
       this.itemViews(tx, ids),
-      tx.planVersion.findMany({ where: { planId: { in: ids } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+      tx.planVersion.findMany({ where: { planId: { in: ids } }, orderBy: HISTORY_ORDER }),
       this.policyViews(tx, c.tenantId, plans),
     ]);
     const changes = (await this.changeRows(tx, { planIds: ids })) as { planId: string }[];

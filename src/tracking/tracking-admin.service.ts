@@ -1,4 +1,4 @@
-import { complianceMany, complianceRuleOf, gapLimitSec } from './compliance.js';
+import { type ComplianceRule, complianceMany, complianceRuleOf, gapLimitSec } from './compliance.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { visitInCategory } from '../visits/visit-states.js';
@@ -480,16 +480,37 @@ export class TrackingAdminService implements OnModuleInit {
           OR: [{ endedAt: null }, { endedAt: { gte: from } }],
         },
       });
-      // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min)
-      const gapMs = gapLimitSec(expectedIntervalSec(p)) * 1000;
+      // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min). The rule of the day as
+      // its daily fact stored it (as RPT-07 and the stored gaps): a later change of the hours, the interval or the step
+      // alters no past day; the current policy only for a day without one
+      const fact = await tx.kpiDailyFact.findFirst({
+        where: { userId: q.userId, date: dayToDate(q.date), edition: 'LIVE' },
+        select: { trackingRule: true },
+      });
+      const stored =
+        fact?.trackingRule && typeof fact.trackingRule === 'object' && !Array.isArray(fact.trackingRule)
+          ? (fact.trackingRule as Partial<ComplianceRule>)
+          : null;
+      const rule = stored
+        ? {
+            intervalSec: typeof stored.intervalSec === 'number' ? stored.intervalSec : 0,
+            fieldWorkStep: stored.fieldWorkStep === true,
+            notBefore: typeof stored.notBefore === 'string' ? stored.notBefore : undefined,
+          }
+        : null;
+      const gapMs = gapLimitSec(rule ? rule.intervalSec : expectedIntervalSec(p)) * 1000;
       const gaps: { from: string; to: string; reason: 'NO_DATA' | 'OFFLINE' | 'GPS_OFF' }[] = [];
       // they begin where the expected minutes do: at the opening of field work, not before the day's first hour in
       // which positions are taken (hours over midnight that began on a day off, `closedMornings`)
       const now = new Date();
-      const opened = day ? fieldWorkOpenedAt(day, p.fieldWorkStep, todayIn(tz, now)) : null;
-      const notBefore = opened
-        ? (await this.tracking.closedMornings(tx, [{ userId: q.userId, day: q.date, p }])).get(`${q.userId}|${q.date}`)
-        : undefined;
+      const opened = day ? fieldWorkOpenedAt(day, rule ? rule.fieldWorkStep : p.fieldWorkStep, todayIn(tz, now)) : null;
+      const notBefore = rule
+        ? rule.notBefore
+        : opened
+          ? (await this.tracking.closedMornings(tx, [{ userId: q.userId, day: q.date, p }])).get(
+              `${q.userId}|${q.date}`,
+            )
+          : undefined;
       const first = notBefore ? localInstant(q.date, notBefore, tz) : null;
       const begin = opened && first && first > opened ? first : opened;
       if (day && begin) {

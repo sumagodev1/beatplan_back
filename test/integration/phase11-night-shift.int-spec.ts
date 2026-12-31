@@ -3,7 +3,7 @@ import { AttendanceService } from '../../src/attendance/attendance.service.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { localInstant } from '../../src/attendance/attendance-rules.js';
 import { addDays, dayToDate } from '../../src/common/dates.js';
-import type { Prisma } from '../../src/generated/prisma/client.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { TrackingAdminService } from '../../src/tracking/tracking-admin.service.js';
 import { TrackingService } from '../../src/tracking/tracking.service.js';
@@ -374,9 +374,17 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
         );
       };
       const fromStored = await one();
-      await h.owner
-        .$executeRaw`UPDATE kpi_daily_facts SET tracking_gaps = NULL WHERE tenant_id = ${A.tenantId}::uuid AND date = ${day}::date`;
-      expect(await one()).toEqual(fromStored);
+      const where = { tenantId: A.tenantId, userId: A.userId, date: dayToDate(day), edition: 'LIVE' };
+      const { trackingGaps } = await h.owner.kpiDailyFact.findFirstOrThrow({ where, select: { trackingGaps: true } });
+      await h.owner.kpiDailyFact.updateMany({ where, data: { trackingGaps: Prisma.DbNull } });
+      try {
+        expect(await one()).toEqual(fromStored);
+      } finally {
+        await h.owner.kpiDailyFact.updateMany({
+          where,
+          data: { trackingGaps: trackingGaps === null ? Prisma.DbNull : (trackingGaps as Prisma.InputJsonValue) },
+        });
+      }
       return fromStored;
     };
 
@@ -407,6 +415,11 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
       });
       try {
         await facts(MON);
+        expect(await stored(MON)).toEqual(['06:00-07:00']);
+        expect(await timeline(MON)).toEqual(['06:00-07:00']);
+        expect(await report(MON)).toEqual(['1 60 30']);
+        // the hours changed afterwards to end at 05:00: the past day keeps its rule, on every screen alike
+        await setGps({ ...NIGHT, trackingEnd: '05:00' });
         expect(await stored(MON)).toEqual(['06:00-07:00']);
         expect(await timeline(MON)).toEqual(['06:00-07:00']);
         expect(await report(MON)).toEqual(['1 60 30']);

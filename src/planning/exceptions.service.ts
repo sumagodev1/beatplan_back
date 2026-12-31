@@ -807,7 +807,8 @@ export class ExceptionsService implements OnModuleInit {
       WITH nd AS (SELECT * FROM unnest(${ids}::uuid[], ${dates}::date[]) AS nd(id, d)),
       ex AS (
         SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code, e.visit_id, w.id AS waited_id,
-               COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date,
+               COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date, p.id AS from_plan_id,
+               i.sequence AS from_sequence,
                (SELECT pp.id FROM planning_periods pp WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK'
                    AND pp.start_date <= nd.d AND pp.end_date >= nd.d LIMIT 1) AS new_period_id,
                i.beat_id, i.purpose, i.priority, i.time_from, i.time_to, i.expected_outcome
@@ -829,7 +830,10 @@ export class ExceptionsService implements OnModuleInit {
          ORDER BY ex.id, p.created_at DESC),
       tgt AS (
         SELECT plan.ex_id, plan.plan_id, gen_random_uuid() AS item_id,
-               row_number() OVER (PARTITION BY plan.plan_id, ex.new_date ORDER BY ex.date, ex.id) AS rn
+               -- the stops of a new day in their earlier order (plan, day, stop), the id only as the last key; after
+               -- the locks above, which keep the order of the ids
+               row_number() OVER (PARTITION BY plan.plan_id, ex.new_date
+                                  ORDER BY ex.from_plan_id, ex.date, ex.from_sequence NULLS LAST, ex.id) AS rn
           FROM plan JOIN ex ON ex.id = plan.ex_id),
       newitems AS (
         INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
