@@ -17,6 +17,7 @@ import {
 } from '../../src/contracts/records.js';
 import { TaskRecord } from '../../src/contracts/tasks.js';
 import { createHarness, describeDb, type Harness, login, syncOp } from '../support/harness.js';
+import { settled } from '../support/settled.js';
 
 /**
  * Simulator report C2a: every pull dataset's records carry EVERY top-level key of their contract schema (optional keys
@@ -180,6 +181,8 @@ describeDb('Phase 10 — pull records match their contract schemas (simulator re
     });
     const sql = readFileSync('prisma/migrations/20270205700000_phase10_attendance_resend/migration.sql', 'utf8');
     await h.owner.$executeRawUnsafe(sql.slice(sql.indexOf('DO $$')));
+    // a pull shows nothing that is younger than an open transaction of the server, also one of another test
+    await settled(h);
     const again = (
       await h
         .http()
