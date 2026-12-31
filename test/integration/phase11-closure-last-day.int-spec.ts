@@ -19,7 +19,14 @@ const CASES: Case[] = [
   // the job after midnight in India (the closure of before this fix)
   { code: 'KL2', timeZone: 'Asia/Kolkata', now: '2027-01-10T19:00:00.000Z', how: 'JOB', day: FIX.today, hhmm: '00:30' },
   // the job on Sunday 23:30 in New York (after weekCloseTime, still the last day there; Monday 04:30 by the clock of UTC)
-  { code: 'KL3', timeZone: 'America/New_York', now: '2027-01-11T04:30:00.000Z', how: 'JOB', day: FIX.to, hhmm: '23:30' },
+  {
+    code: 'KL3',
+    timeZone: 'America/New_York',
+    now: '2027-01-11T04:30:00.000Z',
+    how: 'JOB',
+    day: FIX.to,
+    hhmm: '23:30',
+  },
 ];
 
 describeDb('Phase 11 — a week closed on its last day counts all its days as past (P11-B198)', () => {
@@ -82,8 +89,8 @@ describeDb('Phase 11 — a week closed on its last day counts all its days as pa
         .send({ periodId: f.periods.week });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
     } else {
-      const out = await h
-        .app.get(PrismaService)
+      const out = await h.app
+        .get(PrismaService)
         .withTenant(f.tenantId, (t) => h.app.get(WeekClosureService).dueClosures(t, f.tenantId, c.day, c.hhmm));
       expect(out.weeksClosed).toBe(1);
     }

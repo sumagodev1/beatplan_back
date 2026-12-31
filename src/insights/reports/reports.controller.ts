@@ -62,7 +62,12 @@ export class ReportsController {
   })
   @ApiZodBody('ReportRunRequest')
   @ApiEnvelope('ReportResult')
-  async run(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code', PlainParam) code: string, @Body() body: unknown) {
+  async run(
+    @Auth() auth: AuthContext,
+    @Req() req: GuardedRequest,
+    @Param('code', PlainParam) code: string,
+    @Body() body: unknown,
+  ) {
     const input = parseOrThrow(ReportRunRequest, body);
     return this.reports.run(auth, authzOf(req), await this.modules(req), code, input);
   }

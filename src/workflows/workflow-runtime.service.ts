@@ -210,7 +210,13 @@ export class WorkflowRuntimeService implements OnModuleInit {
       );
       // §4.2d (P11-B192): the place in the evidence of a step is its actor's. Exact for the actor and whoever follows
       // them with gps.timeline.view, null for others (`positionsHidden`); an exact place of somebody else is logged
-      const pos = this.positions ? await this.positions.view(tx, auth, history.map((h) => h.actorUserId)) : null;
+      const pos = this.positions
+        ? await this.positions.view(
+            tx,
+            auth,
+            history.map((h) => h.actorUserId),
+          )
+        : null;
       const exactOthers = new Set<string>();
       let positionsHidden = false;
       const shown = history.map((h) => {
