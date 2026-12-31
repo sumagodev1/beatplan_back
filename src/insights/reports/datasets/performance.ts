@@ -3,6 +3,8 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { ScopeService } from '../../../rbac/scope.service.js';
+import { PERM } from '../../../rbac/permission-keys.js';
+import { byDataKey } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
@@ -49,15 +51,21 @@ async function people(scope: ScopeService, tx: Tx, run: ReportRun, tree: Tree, i
 }
 
 /**
- * Customers of the territory subtree of the node that the caller may see (`customer.record.view`); in a file also within
- * the scope of every export key (§6.1, review of c47bf95).
+ * Customers of the territory subtree of the node that the caller may see (`customer.record.view`, or `report.data.view`
+ * in its place); in a file also within the scope of every export key (§6.1, review of c47bf95).
  */
 async function customers(scope: ScopeService, tx: Tx, run: ReportRun, ids: string[]) {
-  const see = scope.visible(run.c.auth, [CUSTOMER_VIEW, ...run.fileKeys]);
+  const keys = [
+    ...(run.c.viewer.permissions.has(CUSTOMER_VIEW) ? [CUSTOMER_VIEW] : []),
+    // in place of the report's own view key, in its scope (§4.1, P11-B204)
+    ...(byDataKey(run.def, run.c.viewer) ? [PERM.reportDataView] : []),
+  ];
+  const see = keys.map((k) => scope.customerSql(scope.visible(run.c.auth, [k, ...run.fileKeys]), 'x'));
+  if (!see.length) return new Map<string, number>();
   const rows = await tx.$queryRaw<{ id: string; n: number }[]>`
     SELECT c.ancestor_id::text AS id, count(*)::int AS n
       FROM hierarchy_closure c JOIN customers x ON x.territory_node_id = c.descendant_id AND x.deleted_at IS NULL
-     WHERE c.ancestor_id = ANY(${ids}::uuid[]) AND ${scope.customerSql(see, 'x')}
+     WHERE c.ancestor_id = ANY(${ids}::uuid[]) AND (${Prisma.join(see, ' OR ')})
      GROUP BY c.ancestor_id`;
   return new Map(rows.map((r) => [r.id, r.n]));
 }
@@ -78,12 +86,10 @@ const nodeRows = (scope: ScopeService, key: string, tree: Tree, count: 'people' 
       ? new Map<string, number>()
       : count === 'people'
         ? await people(scope, tx, run, tree, ids)
-        : run.c.viewer.modules.has('customers') && run.c.viewer.permissions.has(CUSTOMER_VIEW)
-          ? await customers(scope, tx, run, ids)
-          : null;
+        : await customers(scope, tx, run, ids);
     for (const r of rows) {
       r.values.manager = names.get(r.key) ?? null;
-      r.values[count] = counts ? (counts.get(r.key) ?? 0) : null;
+      r.values[count] = counts.get(r.key) ?? 0;
     }
   },
 });

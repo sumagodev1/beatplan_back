@@ -393,11 +393,8 @@ describeDb('Phase 11 B6c — reports of people and areas: hand-made values, move
       expect((await run('RPT-23')).rows.map(shown).sort()).toEqual(EXPECTED);
     });
 
-    it('opened by the key for the data of all reports only: the targets, never a value beside them', async () => {
-      // the list and the targets; the actual is a figure and needs its own keys, target.record.view among them
-      expect((await run('RPT-23', {}, 'data')).rows.map(shown).sort()).toEqual(
-        EXPECTED.map((x) => x.replace(/^(\S+ \S+) .*/, '$1 NOT_OPEN NOT_OPEN NOT_OPEN')),
-      );
+    it('opened by the key for the data of all reports: the targets with the values beside them (P11-B204)', async () => {
+      expect((await run('RPT-23', {}, 'data')).rows.map(shown).sort()).toEqual(EXPECTED);
     });
 
     it('a manager: the subjects below them today', async () => {

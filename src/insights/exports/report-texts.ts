@@ -76,6 +76,12 @@ export const FILE_TEXTS = {
     'यह सप्ताह बंद होने के बाद टीम की संरचना सुधारी गई। यहाँ के कुल आँकड़े बंद किए गए आँकड़ों से अलग हो सकते हैं।',
     'हा आठवडा बंद झाल्यानंतर टीमची रचना दुरुस्त केली गेली. इथल्या बेरजा बंद केलेल्या आकड्यांपेक्षा वेगळ्या असू शकतात.',
   ),
+  // the totals carry `changedSinceClosure`: work of people whom the closure did not count is in their rows only (P11-B111)
+  totalsOfClosure: t(
+    'Figures were changed after this week was closed. The totals are those of the closed week, so the rows can add up to something else.',
+    'यह सप्ताह बंद होने के बाद आँकड़े बदले हैं। कुल आँकड़े बंद सप्ताह के हैं, इसलिए पंक्तियों का जोड़ अलग हो सकता है।',
+    'हा आठवडा बंद झाल्यानंतर आकडे बदलले आहेत. बेरजा बंद आठवड्याच्या आहेत, त्यामुळे ओळींची बेरीज वेगळी असू शकते.',
+  ),
 } as const;
 
 /**

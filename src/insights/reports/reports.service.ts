@@ -34,6 +34,7 @@ import {
   refuseReport,
   ReportAccess,
   reportSets,
+  withOpenOrder,
 } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
 import { type FigureAsk, ReportFigureRows } from './report-figure-rows.js';
@@ -167,7 +168,7 @@ export class ReportsService {
           columns: columns.map((c) => this.column(c, texts)),
           defaultColumns: defaults.filter((k) => has.has(k)),
           hiddenFields: d.columns.filter((c) => !has.has(c.key)).map((c) => texts.text(c.labels, c.term)),
-          defaultSort: d.defaultSort,
+          defaultSort: withOpenOrder(d, v).defaultSort,
         };
       };
       const behind = report.def.detail && detailOf(report.def, report.def.detail);
@@ -331,7 +332,7 @@ export class ReportsService {
     refuseLong(days);
     // the facts have no beat, so with one every value is counted live and nothing comes from the closure (§4.2b)
     const closed = beatId ? null : await this.figures.closedWeek(tx, days);
-    const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
+    const def = withOpenOrder(withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest }), c.viewer);
 
     const wanted = input.columns ?? (group === null ? report.defaultColumns : asked.defaultColumns);
     const byKey = new Map(def.columns.map((x) => [x.key, x]));
@@ -446,7 +447,13 @@ export class ReportsService {
     const days = { ...run.days, ...(await this.figures.days(tx, c, run.days)) };
     if (codes.length)
       try {
-        return await this.figures.plan(tx, c, { codes, period: run.days, filters: run.filters }, {});
+        return await this.figures.plan(tx, c, { codes, period: run.days, filters: run.filters }, {}).catch((e) => {
+          // only my own figures are open and I chose myself: they are the figures of a person, which take no filter
+          const { userId, ...others } = run.filters;
+          const mine = userId === c.auth.userId && !Object.values(others).some((x) => x !== undefined);
+          if (!mine || !(e instanceof AppError) || e.code !== 'VALIDATION_FAILED') throw e;
+          return this.figures.plan(tx, c, { codes, period: run.days, subject: { kind: 'ME' } }, {});
+        });
       } catch (e) {
         if (!(e instanceof AppError) || e.code !== 'NOT_FOUND') throw e;
       }

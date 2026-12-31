@@ -288,6 +288,8 @@ type DatasetBase = {
   pages?(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage>;
   /** With `pages`: the people open to the caller whose work is in the figures of the rows, for a file (§6.6) */
   behind?(tx: Tx, report: PreparedRun, o: { q?: string }): Promise<string[]>;
+  /** With `pages`: the keys behind its values that are no keys of a column; a file is checked by each of them (§6.6) */
+  keys?(tx: Tx, report: PreparedRun): Promise<string[]>;
   /**
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).

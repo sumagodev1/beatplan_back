@@ -12,7 +12,7 @@ import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { textIn } from '../../kpi/definitions.js';
 import { FigureReader } from '../../kpi/figure-reader.js';
-import { ReportAccess } from '../report-access.js';
+import { ReportAccess, reportFigures } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
 import type { FigureAsk, FigurePage } from '../report-figure-rows.js';
 import type { ReportRun } from '../report-types.js';
@@ -60,6 +60,7 @@ export class TargetReports implements OnModuleInit {
       filters: ['target_type', 'level'],
       pages: (tx, report, o) => this.page(tx, report, o),
       behind: (tx, report, o) => this.behind(tx, report, o),
+      keys: (tx, { run }) => this.targets().reportKeys(tx, run.c, codes(run.own.target_type)),
     });
     // the levels of the reporting tree, for the filter `level`
     this.datasets.registerTexts('hierarchy_levels', async (tx) => {
@@ -115,7 +116,7 @@ export class TargetReports implements OnModuleInit {
       whose && !subjects.some((s) => s.kind === 'NODE' && s.id === whose.id) ? [...subjects, whose] : subjects;
     const t = this.targets();
     // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
-    const { values, located } = await t.reportItems(tx, run.c, period, asked, types, {
+    const { values, located } = await t.reportItems(tx, reportFigures(run), period, asked, types, {
       surfaces: this.surfaces(run),
       silent: !!o.file,
     });
@@ -170,7 +171,8 @@ export class TargetReports implements OnModuleInit {
 
   /**
    * The keys that show a target here: the one of the targets screens, and `report.data.view`, which stands in its place in
-   * a report (§4.1). Each figure still needs its own keys, in their scope.
+   * a report (§4.1). The figures beside it: by their own keys, or by `report.data.view` too, never location data
+   * (`reportFigures`, P11-B204).
    */
   private surfaces(run: ReportRun): string[] {
     const { permissions } = run.c.viewer;
@@ -235,11 +237,9 @@ export class TargetReports implements OnModuleInit {
     const levels = codes(run.own.level);
     const node = run.filters.nodeId ?? null;
     const today = run.c.today;
-    // the scope of the figures, on the day of the run: rows and values, and the check of a file later, say the same
+    // the scope of the figures (and the caller's own node), on the day of the run: the check of a file says the same
     const opens = (col: Prisma.Sql, kind: 'NODE' | 'USER') =>
-      kind === 'NODE'
-        ? this.access.node(run.open, REPORTING_TREE, col, today)
-        : this.access.person(run.open, col, today);
+      kind === 'NODE' ? this.access.target(run.open, col, today) : this.access.person(run.open, col, today);
     const path = (id: Prisma.Sql) => Prisma.sql`(
       SELECT string_agg(lower(an.name) || chr(1) || an.id::text, chr(2) ORDER BY hc.depth DESC)
         FROM hierarchy_closure hc JOIN hierarchy_nodes an ON an.id = hc.ancestor_id

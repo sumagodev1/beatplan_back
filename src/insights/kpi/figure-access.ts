@@ -142,21 +142,38 @@ export class FigureAccess {
     tx: Tx,
     auth: AuthContext,
     surfaces: readonly string[],
-    requires: readonly string[],
+    requires: readonly string[] | null,
     s: NamedSubject,
     filters: Filters,
     today: IsoDay,
+    standIn: readonly string[] | null = null,
   ): Promise<Opening | null> {
     if (s.own) return { visible: { actorId: auth.userId, grants: [{ scope: 'OWN', maxDepth: null }] }, limit: null };
     let best: Opening | null = null;
-    for (const surface of surfaces) {
-      const visible = this.scope.visible(auth, [surface, ...requires], 'all');
+    for (const visible of this.ways(auth, surfaces, requires, standIn)) {
       if (!(await this.covers(tx, visible, s.subject, filters, today))) continue;
       const limit = this.limitOf(visible, s.subject);
       if (!limit) return { visible, limit };
       if (!best?.limit || limit.maxDepth > best.limit.maxDepth) best = { visible, limit };
     }
     return best;
+  }
+
+  /**
+   * The ways in: each surface with every key of the figure (`requires`, null = the caller lacks one of them), and the
+   * complete set `standIn` that a report allows in their place, each in its own scope. With both, one that sees the
+   * whole organization comes first.
+   */
+  private ways(
+    auth: AuthContext,
+    surfaces: readonly string[],
+    requires: readonly string[] | null,
+    standIn: readonly string[] | null,
+  ): Visible[] {
+    const own = requires ? surfaces.map((surface) => this.scope.visible(auth, [surface, ...requires], 'all')) : [];
+    if (!standIn) return own;
+    const all = [...own, this.scope.visible(auth, standIn, 'all')];
+    return [...all.filter(seesAll), ...all.filter((v) => !seesAll(v))];
   }
 
   /**
@@ -168,17 +185,17 @@ export class FigureAccess {
     tx: Tx,
     auth: AuthContext,
     surfaces: readonly string[],
-    requires: readonly string[],
+    requires: readonly string[] | null,
     of: { kind: 'USER' } | { kind: 'NODE'; treeKey: string },
     ids: readonly string[],
     today: IsoDay,
+    standIn: readonly string[] | null = null,
   ): Promise<Map<string, Opening | null>> {
     const out = new Map<string, Opening | null>(ids.map((id) => [id, null]));
     const table = Prisma.raw(of.kind === 'NODE' ? 'hierarchy_nodes' : 'users');
     const there =
       of.kind === 'NODE' ? Prisma.sql`x.tree_key = ${of.treeKey} AND x.deleted_at IS NULL` : Prisma.sql`TRUE`;
-    for (const surface of surfaces) {
-      const visible = this.scope.visible(auth, [surface, ...requires], 'all');
+    for (const visible of this.ways(auth, surfaces, requires, standIn)) {
       const id = Prisma.sql`x.id`;
       const open =
         of.kind === 'NODE'

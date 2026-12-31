@@ -11,6 +11,7 @@ import { TOTAL } from '../insights/kpi/figure-reader.js';
 import {
   type FigureContext,
   type FigurePlan,
+  type FigureWays,
   FiguresService,
   type KpiValueView,
 } from '../insights/kpi/figures.service.js';
@@ -191,14 +192,15 @@ export class TargetFigures {
     const of = a.kind === 'NODE' ? { kind: a.kind, treeKey: REPORTING_TREE } : { kind: a.kind };
     const opened = new Map<string, Map<string, Opening | null>>();
     const all = [...new Set(a.types.flatMap((t) => t.ids))];
-    const openTo = async (requires: readonly string[]) => {
-      const key = [...requires].sort().join(' ');
+    const openTo = async (w: FigureWays) => {
+      const key = JSON.stringify(w);
       let m = opened.get(key);
-      if (!m) opened.set(key, (m = await f.access.openMany(tx, c.auth, c.surfaces, requires, of, all, c.today)));
+      if (!m)
+        opened.set(key, (m = await f.access.openMany(tx, c.auth, c.surfaces, w.own, of, all, c.today, w.standIn)));
       return m;
     };
     // the subject itself: with none of its figures open, the target is still known by the other rule (NOT_OPEN)
-    for (const [id, o] of await openTo(c.alsoKeys)) if (o) items.set(id, new Map());
+    for (const [id, o] of await openTo({ own: c.alsoKeys, standIn: null })) if (o) items.set(id, new Map());
     const starts = await f.engine.reader.startsOf(tx, of, all);
     const first: FirstDay = (key, r) => {
       const start = starts.get(key);
@@ -214,16 +216,16 @@ export class TargetFigures {
         targetType: type.code,
       };
       // which keys the figures of this type need: the plan names them, whoever asks
-      const sets = new Map<string, readonly string[]>();
-      const probe = (requires: readonly string[]) => {
-        sets.set(requires.join(' '), requires);
+      const sets = new Map<string, FigureWays>();
+      const probe = (w: FigureWays) => {
+        sets.set(JSON.stringify(w), w);
         return null;
       };
       await f.plan(tx, c, ask, { opening: probe }).catch((err) => {
         if (!(err instanceof AppError) || err.code !== 'NOT_FOUND') throw err;
       });
       const ways = new Map<string, Map<string, Opening | null>>();
-      for (const [key, requires] of sets) ways.set(key, await openTo(requires));
+      for (const [key, w] of sets) ways.set(key, await openTo(w));
       // subjects with the same ways in are one question
       const groups = new Map<string, string[]>();
       for (const id of new Set(type.ids)) {
@@ -234,7 +236,7 @@ export class TargetFigures {
         const put = (id: string, v: TargetFigure) => items.get(id)?.set(type.code, v);
         let p: FigurePlan;
         try {
-          const opening = (requires: readonly string[]) => ways.get(requires.join(' '))?.get(ids[0]!) ?? null;
+          const opening = (w: FigureWays) => ways.get(JSON.stringify(w))?.get(ids[0]!) ?? null;
           p = await f.plan(tx, c, ask, { opening });
         } catch (err) {
           if (err instanceof AppError && err.code === 'NOT_FOUND') for (const id of ids) put(id, shut());
@@ -263,6 +265,14 @@ export class TargetFigures {
       }
     }
     return { items, seen: [...seen].sort() };
+  }
+
+  /** The keys behind the figures of these target types: that of the targets and those of each KPI, in every version. */
+  keysOf(c: FigureContext, types: readonly { code: string; kpiKey: string | null }[]): string[] {
+    const formulas = new Map(c.kpis.map((k) => [k.code, latest(k)]));
+    const kpis = [...c.kpis.filter((k) => types.some((t) => t.kpiKey === k.code)), ...this.added(c, types)];
+    const of = kpis.flatMap((k) => k.versions.flatMap((v) => derive(v.formula, formulas).requires));
+    return [...new Set([PERM.targetView, ...of])].sort();
   }
 
   private make(tx: Tx, c: FigureContext, a: InsideAsk): Promise<FigurePlan> {

@@ -111,6 +111,12 @@ export class TargetsService implements OnModuleInit {
     );
   }
 
+  /** The keys of the figures that `reportItems` shows for these types (null = all), whoever holds them (§6.6). */
+  async reportKeys(tx: Tx, c: FigureContext, typeCodes: readonly string[] | null): Promise<string[]> {
+    const types = [...(await this.types(tx)).values()].filter((t) => !typeCodes || typeCodes.includes(t.code));
+    return this.figures.keysOf(c, types);
+  }
+
   private typeOf(types: Map<string, TypeInfo>, code: string): TypeInfo {
     return types.get(code) ?? { code, labels: { en: code }, unit: 'COUNT', aggregation: 'SUM', kpiKey: null };
   }

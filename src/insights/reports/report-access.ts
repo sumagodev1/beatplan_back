@@ -10,12 +10,14 @@ import { narrowerThan } from '../exports/narrower.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { RequestContext } from '../../common/context/request-context.js';
 import { grantsFor } from '../../rbac/scope.js';
+import { REPORTING_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import { opensNodesOf, seesAll, type Visible } from '../../rbac/scope.service.js';
 import type { Viewer } from '../kpi/catalogue.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { Filters } from '../kpi/figure-reader.js';
+import { type FigureContext, NEVER_STOOD_IN } from '../kpi/figures.service.js';
 import type { LoadedReport } from './report-definitions.js';
-import type { ColumnDef, ReportDef } from './report-types.js';
+import type { ColumnDef, ReportDef, ReportRun } from './report-types.js';
 
 /**
  * Why a report is closed: the key that is missing, the module that is off, or (rows that are nodes of one tree) no opening
@@ -71,11 +73,46 @@ export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
   (c.modules ?? []).every((m) => v.modules.has(m)) &&
   columnSets(c, v).length > 0;
 
-/** The sets of keys by which the caller may see a column with keys of its own; its values are open in the scope of each. */
+/**
+ * The sets of keys by which the caller may see a column with keys of its own; its values are open in the scope of each.
+ * `report.data.view` never takes the place of a key for location data.
+ */
 export const columnSets = (c: ColumnDef, v: Viewer): string[][] =>
-  [c.requires ?? [], ...(c.byDataView ? [[PERM.reportDataView]] : [])].filter((keys) =>
-    keys.every((k) => v.permissions.has(k)),
-  );
+  [
+    c.requires ?? [],
+    ...(c.byDataView ? [[PERM.reportDataView, ...(c.requires ?? []).filter((k) => NEVER_STOOD_IN.includes(k))]] : []),
+  ].filter((keys) => keys.every((k) => v.permissions.has(k)));
+
+/** Does `report.data.view` open this report for the caller (beside, or in place of, its view keys)? */
+export const byDataKey = (def: Pick<ReportDef, 'openWithDataView'>, v: Viewer): boolean =>
+  def.openWithDataView && v.permissions.has(PERM.reportDataView);
+
+/**
+ * The context in which a report whose rows are figures asks for them (RPT-14, 16, 17, 23; P11-B204): `report.data.view`
+ * opens them in its scope as it opens the report, and a figure's own keys count together with those of the report. The
+ * screens of the figures, the dashboards and the targets never get it.
+ */
+export const reportFigures = (run: Pick<ReportRun, 'c' | 'def'>): FigureContext => ({
+  ...run.c,
+  surfaces: [PERM.reportStandardView],
+  report: {
+    viewKeys: run.def.viewKeys,
+    standIn: byDataKey(run.def, run.c.viewer) ? [PERM.reportStandardView, PERM.reportDataView] : null,
+  },
+});
+
+/**
+ * The report with an order that the caller may use: its default order, or, when that column is closed to them (or the
+ * figure is switched off), the name of the person, node or customer, else the first open column. Everything that falls back
+ * to the default order reads it from here, also the order of rows with equal values: it would tell something about a closed column.
+ */
+export function withOpenOrder<T extends Pick<ReportDef, 'columns' | 'defaultSort'>>(def: T, v: Viewer): T {
+  const by = def.columns.find((c) => c.key === def.defaultSort.key);
+  if (!by || columnOpen(by, v)) return def;
+  const able = def.columns.filter((c) => c.sortable && columnOpen(c, v));
+  const next = able.find((c) => ['PERSON', 'NODE', 'SUBJECT', 'CUSTOMER'].includes(c.type)) ?? able[0];
+  return next ? { ...def, defaultSort: { key: next.key, dir: 'ASC' } } : def;
+}
 
 /** Common filters → what is chosen. */
 export const PICKER_OF = {
@@ -141,6 +178,19 @@ export class ReportAccess {
     )})`;
   }
 
+  /**
+   * "The targets of this node are open to the caller" (RPT-23): the nodes of their figures, and for somebody who sees only
+   * their own work the node they are placed at, as on the screen of the targets. No figure of it is open to them.
+   */
+  target(open: readonly Visible[], node: Prisma.Sql, today: IsoDay): Prisma.Sql {
+    const own = open.filter((v) => v.grants.every((g) => g.scope === 'OWN'));
+    const placed = own.map(
+      (v) => Prisma.sql`${node} IN (SELECT a.node_id FROM node_user_assignments a
+         WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${REPORTING_TREE} AND ${validOn('a', today)})`,
+    );
+    return Prisma.sql`(${Prisma.join([this.node(open, REPORTING_TREE, node, today), ...placed], ' OR ')})`;
+  }
+
   /** Beat `alias` can be chosen by this opening: the beat list with the keys of the report (§4.2a). */
   beat(v: Visible, alias: string, today: IsoDay): Prisma.Sql {
     const b = Prisma.raw(alias);
@@ -172,6 +222,8 @@ export class ReportAccess {
   ): Promise<void> {
     const ids = Object.entries(f).filter(([, id]) => id !== undefined);
     if (!ids.length) return;
+    // myself, also when nobody else is open to me (no choice is offered then): whoever opens the report sees their own rows
+    if (open.length && ids.every(([key, id]) => key === 'userId' && id === auth.userId)) return;
     const able = await this.figures.takesFilters(tx, auth, open, today);
     for (const [key, id] of ids) {
       let ok = false;

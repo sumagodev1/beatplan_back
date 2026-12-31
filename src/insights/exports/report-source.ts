@@ -13,7 +13,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { Days } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { exportKeys, ReportAccess } from '../reports/report-access.js';
+import { byDataKey, exportKeys, ReportAccess } from '../reports/report-access.js';
 import { type ReportCursor, ReportReader, usedColumnsOf } from '../reports/report-reader.js';
 import type { ColumnDef, ReportDef } from '../reports/report-types.js';
 import { type PreparedRun, ReportsService, type RowSubject, subjectOf } from '../reports/reports.service.js';
@@ -121,12 +121,20 @@ export function openingsOfColumns(report: PreparedRun): string[][] {
   // off at the time (then everything is exact): a file made then is refused once the module is on for whoever may not
   // see them (review of B6d)
   if (run.def.columns.some((c) => c.type === 'METERS' && used.has(c.key))) out.push([POSITIONS_OPENING]);
-  // one bit each in an integer
-  if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
-  return out;
+  return withinBits(out, run.def.code);
 }
-/** Openings of a file of records in `Definition.openings`: one per key that opens the rows, and the named customers */
+/** One bit each in an integer */
+function withinBits(openings: string[][], code: string): string[][] {
+  if (openings.length > MAX_OPENINGS) throw new Error(`Report ${code} has more than ${MAX_OPENINGS} openings`);
+  return openings;
+}
+/**
+ * An opening of one key by itself: in a file of records each key that opens the rows, in a file of figures (RPT-14, 16,
+ * 17, 23) `report.data.view` and the keys behind the values, as far as the person held them when the file was made. So
+ * the file says by which way it was made: losing that key, or a smaller scope of it, closes the download (P11-B204).
+ */
 const KEY_OPENING = '@key:';
+/** Customers named in a file of records */
 const CUSTOMERS_OPENING = '@customers';
 /**
  * Stands in a file of records for rows that were read while every key was open for the whole organization: they may be
@@ -238,7 +246,10 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       module: def.module,
       columns: report.run.columns.map((c) => c.key),
       subject: subjectOf(report.ds),
-      openings: report.ds.subject === 'RECORD' ? openingsOfRecords(def) : openingsOfColumns(report),
+      openings:
+        report.ds.subject === 'RECORD'
+          ? openingsOfRecords(def)
+          : withinBits([...openingsOfColumns(report), ...(await this.figureKeys(tx, report))], def.code),
       ...(figureRows === null ? {} : { figureRows }),
     };
     return {
@@ -329,6 +340,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
           .filter((w) => (extra.hiddenWhy ?? (t.hidden ? ['NOT_VISIBLE'] : [])).includes(w))
           .map((w) => note(w === 'LEFT' ? 'hiddenLeft' : 'hiddenNotVisible')),
         ...(extra.structureChanged ? [note('structureChangedAfterClosure')] : []),
+        ...((t as { changedSinceClosure?: true }).changedSinceClosure ? [note('totalsOfClosure')] : []),
       ],
       located: t.behind.filter((u) => u !== me),
       // the people behind the totals; a file of customers names its customers (the rows), not the people
@@ -365,6 +377,17 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const report = await this.reports.prepare(tx, { ...c, language: locale }, code, run, 'EXPORT');
     if (!figuresFollowExportKeys(report)) throw notExportable();
     return report;
+  }
+
+  /** The keys by which the figures of this file are open to the person now, each an opening of its own (`KEY_OPENING`). */
+  private async figureKeys(tx: Tx, report: PreparedRun): Promise<string[][]> {
+    const { run, ds } = report;
+    if (!ds.breakdown && !ds.pages) return [];
+    const keys = [
+      ...(byDataKey(run.def, run.c.viewer) ? [PERM.reportDataView] : []),
+      ...((await ds.keys?.(tx, report)) ?? []),
+    ];
+    return [...new Set(keys)].filter((k) => run.c.viewer.permissions.has(k)).map((k) => [`${KEY_OPENING}${k}`]);
   }
 
   private async grantOf(tx: Tx, viewer: ExportViewer, d: Definition): Promise<Grant | null> {
@@ -517,8 +540,12 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return [
       run.open,
       ...(d.openings ?? [[]]).slice(1).map((cols): readonly Visible[] => {
-        if (cols[0]?.startsWith(KEY_OPENING))
-          return [this.scope.visible(run.c.auth, [cols[0].slice(KEY_OPENING.length)])];
+        if (cols[0]?.startsWith(KEY_OPENING)) {
+          const key = cols[0].slice(KEY_OPENING.length);
+          // a key that went would count as one's own records only: it opens nothing
+          if (!run.c.viewer.permissions.has(key)) return [];
+          return [this.scope.visible(run.c.auth, g.report.ds.subject === 'RECORD' ? [key] : [key, ...run.fileKeys])];
+        }
         if (cols[0] === CUSTOMERS_OPENING) {
           const see = g.report.ds.subject === 'RECORD' ? g.report.ds.customers(run) : null;
           return see ? [see] : [];
@@ -589,13 +616,22 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
             SELECT 1 FROM unnest(${nodes}::uuid[]) f(id) LEFT JOIN hierarchy_nodes n ON n.id = f.id
              WHERE n.id IS NULL
                 OR (n.tree_key = ${REPORTING_TREE}
-                    AND (${this.reportAccess.node(open, REPORTING_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)
+                    AND (${this.nodeOpen(g, open, REPORTING_TREE)}) IS NOT TRUE)
                 OR (n.tree_key = ${TERRITORY_TREE}
-                    AND (${this.reportAccess.node(open, TERRITORY_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)) AS gone`,
+                    AND (${this.nodeOpen(g, open, TERRITORY_TREE)}) IS NOT TRUE)) AS gone`,
       );
       if (r?.gone !== false) return false;
     }
     return true;
+  }
+
+  /** "Node `n` is open by one of these ways in", by the rule of the rows of this report. */
+  private nodeOpen(g: Grant, open: readonly Visible[], tree: string): Prisma.Sql {
+    const { run, ds } = g.report;
+    const id = Prisma.sql`n.id`;
+    return ds.pages && tree === REPORTING_TREE
+      ? this.reportAccess.target(open, id, run.c.today)
+      : this.reportAccess.node(open, tree, id, run.c.today);
   }
 
   /** Is each of these people (customers, nodes) open by one of these ways in today? */
@@ -608,8 +644,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   ) {
     const today = g.report.run.c.today;
     if (kind === 'NODE') {
-      const of = (tree: string) =>
-        Prisma.sql`(n.tree_key = ${tree} AND (${this.reportAccess.node(open, tree, Prisma.sql`n.id`, today)}) IS TRUE)`;
+      const of = (tree: string) => Prisma.sql`(n.tree_key = ${tree} AND (${this.nodeOpen(g, open, tree)}) IS TRUE)`;
       return withoutNestedLoops(
         tx,
         () => tx.$queryRaw<{ id: string; open: boolean }[]>`

@@ -62,6 +62,17 @@ export type BreakdownMore = {
   silent?: true;
   /** The totals are the figures of the subject itself, also work that is in no row (RPT-16, 17 with a chosen node) */
   ownTotals?: boolean;
+  /**
+   * The openings of the report itself. When no figure is open to the caller they decide who is a row (§4.1: closed
+   * figures are left out, not the rows); with a figure its own opening does.
+   */
+  open?: readonly Visible[];
+};
+/** Which people or nodes may be a row; `all`: everybody, removed nodes too */
+type OpenRows = {
+  all: boolean;
+  user: (id: Prisma.Sql, today: IsoDay) => Prisma.Sql;
+  node: (treeKey: string, id: Prisma.Sql, today: IsoDay) => Prisma.Sql;
 };
 /**
  * The last row that a file has read: its id, the value it was ordered by, and how many rows were read. The next rows
@@ -171,9 +182,10 @@ export class KpiBreakdownService {
       ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
     });
     const s = p.subject.subject;
-    if (s.kind === 'USER' && input.by !== 'DAY') refuse('by');
+    // a report of people for somebody who sees only themself: one row, their own (§2.8); one of nodes has none
+    if (s.kind === 'USER' && input.by !== 'DAY' && !ownTree) refuse('by');
     const sameTree = ownTree && s.kind === 'NODE' && s.treeKey === input.tree;
-    if (s.kind !== 'ORG' && input.tree && !sameTree) refuse('tree');
+    if (s.kind !== 'ORG' && input.tree && !sameTree && !(ownTree && s.kind === 'USER')) refuse('tree');
     return p;
   }
 
@@ -186,7 +198,7 @@ export class KpiBreakdownService {
   ): Promise<InsideAnswer & { belowBase: number }> {
     const f = this.figures;
     const tree = plan.subject.subject.kind === 'ORG' ? (input.tree ?? o.topTree) : undefined;
-    let rows = await this.rows(tx, plan, { ...input, tree }, more.levels);
+    let rows = await this.rows(tx, plan, { ...input, tree }, more);
     const e = await f.evaluate(tx, plan, rows.of, rows.first);
     const ids = rows.list.map((r) => r.id);
     let unsure: InsideAnswer['unsure'];
@@ -250,7 +262,7 @@ export class KpiBreakdownService {
     this.combination(input);
     const plan = await this.make(tx, c, input, {}, true);
     const tree = plan.subject.subject.kind === 'ORG' ? input.tree : undefined;
-    const rows = await this.rows(tx, plan, { ...input, tree }, more.levels);
+    const rows = await this.rows(tx, plan, { ...input, tree }, more);
     if (!more.atLeast) return rows.list.length;
     const e = await this.figures.evaluate(tx, plan, rows.of, rows.first);
     return (await this.atLeast(tx, plan, e, rows, more.atLeast)).rows.list.length;
@@ -356,7 +368,7 @@ export class KpiBreakdownService {
     return { rows: { ...rows, list }, unsure };
   }
 
-  private async rows(tx: Tx, p: FigurePlan, input: Input, levels?: readonly string[]): Promise<Rows> {
+  private async rows(tx: Tx, p: FigurePlan, input: Input, { levels, open }: BreakdownMore): Promise<Rows> {
     for (const i of p.items) i.asks = this.figures.asksOf(p, i);
     if (input.by === 'DAY') {
       const list: Rows['list'] = [];
@@ -370,7 +382,10 @@ export class KpiBreakdownService {
       };
     }
     // a row must be open for every figure of the answer; the depth is the smallest of all of them
-    const visible = p.items.map((i) => i.opening.visible);
+    const visible = this.openTo(
+      p.items.map((i) => i.opening.visible),
+      open ?? [],
+    );
     const limit = p.items
       .flatMap((i) => (i.opening.limit ? [i.opening.limit] : []))
       .reduce<Scoped['limit']>((a, b) => (a && a.maxDepth <= b.maxDepth ? a : b), null);
@@ -388,7 +403,8 @@ export class KpiBreakdownService {
           ? // without a chosen node: below the node the subject fell back to, and that node too (P11-B164)
             this.ofLevels(tx, p, treeKey, under, !input.subject, levels, d, visible, like, ids)
           : this.children(tx, p, treeKey, under, d, visible, like, ids);
-    const found = p.items.length ? await load(p.days, null) : [];
+    const none = s.kind === 'USER' && input.by !== 'PEOPLE';
+    const found = !none && (p.items.length || open?.length) ? await load(p.days, null) : [];
     const ids = found.map((r) => r.id);
     for (const d of ranges) {
       const key = `${d.from}|${d.to}`;
@@ -424,6 +440,20 @@ export class KpiBreakdownService {
     };
   }
 
+  /** Open for every one of the figures; without any figure for one of the report's own openings (none = nobody). */
+  private openTo(figures: readonly Visible[], report: readonly Visible[]): OpenRows {
+    const { scope } = this.figures.access;
+    const of = (one: (v: Visible) => Prisma.Sql) =>
+      figures.length
+        ? andAll(figures.map(one))
+        : Prisma.sql`(${Prisma.join([Prisma.sql`FALSE`, ...report.map(one)], ' OR ')})`;
+    return {
+      all: figures.length ? figures.every((v) => seesAll(v)) : report.some((v) => seesAll(v)),
+      user: (id, today) => of((v) => scope.figureUserSql(v, id, today)),
+      node: (treeKey, id, today) => of((v) => scope.figureNodeSql(v, treeKey, id, today)),
+    };
+  }
+
   /**
    * People in scope today who had a place in the subject on a counted day, and with coverage those with a customer there.
    * Somebody who is not active any more only with work in the period (§2.8a).
@@ -433,14 +463,14 @@ export class KpiBreakdownService {
     p: FigurePlan,
     scoped: Scoped,
     d: Days,
-    visible: readonly Visible[],
+    visible: OpenRows,
     like: string | null,
     ids: string[] | null,
   ): Promise<(Row & { first: IsoDay | null })[]> {
     const c = p.c;
     const days = this.counted(p, d);
     const first = days ? this.reader.firstPlaced(scoped, days, c.today) : Prisma.sql`NULL::date`;
-    const open = andAll(visible.map((v) => this.figures.access.scope.figureUserSql(v, Prisma.sql`u.id`, c.today)));
+    const open = visible.user(Prisma.sql`u.id`, c.today);
     const work = ids ? null : await this.working(tx, p, scoped, Prisma.sql`TRUE`);
     const rows = await tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
       SELECT * FROM (
@@ -451,7 +481,7 @@ export class KpiBreakdownService {
            ${p.filters.userId ? Prisma.sql`AND u.id = ${p.filters.userId}::uuid` : Prisma.empty}
            ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}
         OFFSET 0) x
-       ${work ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
+       ${work && scoped.subject.kind !== 'USER' ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
        ORDER BY x.name, x.id`;
     // coverage there without a place there: the days of the period are the person's own
     return ids ? rows : rows.map((r) => ({ ...r, first: r.first ?? d.from }));
@@ -464,16 +494,14 @@ export class KpiBreakdownService {
     treeKey: string,
     under: string | null,
     d: Days,
-    visible: readonly Visible[],
+    visible: OpenRows,
     like: string | null,
     ids: string[] | null,
   ): Promise<(Row & { first: IsoDay | null })[]> {
     const c = p.c;
     const days = this.counted(p, d);
-    const all = visible.every((v) => seesAll(v));
-    const open = andAll(
-      visible.map((v) => this.figures.access.scope.figureNodeSql(v, treeKey, Prisma.sql`n.id`, c.today)),
-    );
+    const { all } = visible;
+    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
     // a closed week: also every child on the path the week was closed with, where the structure was corrected since (§2.7)
@@ -530,16 +558,14 @@ export class KpiBreakdownService {
     self: boolean,
     levels: readonly string[],
     d: Days,
-    visible: readonly Visible[],
+    visible: OpenRows,
     like: string | null,
     ids: string[] | null,
   ): Promise<(Row & { first: IsoDay | null })[]> {
     const c = p.c;
     const days = this.counted(p, d);
-    const all = visible.every((v) => seesAll(v));
-    const open = andAll(
-      visible.map((v) => this.figures.access.scope.figureNodeSql(v, treeKey, Prisma.sql`n.id`, c.today)),
-    );
+    const { all } = visible;
+    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
     const deep = self ? Prisma.sql`TRUE` : Prisma.sql`h.depth > 0`;

@@ -5,6 +5,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { type BreakdownMore, KpiBreakdownService, type RowMark } from '../kpi/breakdown.js';
 import { textIn } from '../kpi/definitions.js';
+import { columnOpen, reportFigures } from './report-access.js';
 import type { ReportCursor } from './report-reader.js';
 import type { ColumnDef, RawRow, ReportRun } from './report-types.js';
 import type { PreparedRun } from './reports.service.js';
@@ -60,9 +61,11 @@ export class ReportFigureRows {
     // a limit on a figure's value needs that figure (the frame let it through only for those who may see its column)
     for (const [key, code] of Object.entries(b.atLeast ?? {}))
       if (typeof run.own[key] === 'number' && !codes.includes(code)) codes.push(code);
-    // the breakdown needs one figure at least: then the first one the caller may see decides who is a row
+    // the breakdown needs one figure at least: then the first one the caller may see decides who is a row. When none is
+    // open to them the breakdown leaves the figure out, and the rows are those of the report's own keys (`more`)
     if (!codes.length) {
-      const first = run.def.columns.find((c) => c.kpi && !c.off);
+      const figures = run.def.columns.filter((c) => c.kpi && !c.off);
+      const first = figures.find((c) => columnOpen(c, run.c.viewer)) ?? figures[0];
       if (first) codes.push(first.kpi!);
     }
     const { nodeId, territoryNodeId, ...rest } = run.filters;
@@ -88,13 +91,13 @@ export class ReportFigureRows {
   /** The number of rows, for the size of a file. */
   async count(tx: Tx, report: PreparedRun, q: string | undefined): Promise<number> {
     const { input } = await this.asked(tx, report, { q, page: 1, pageSize: 1 });
-    return this.breakdown.count(tx, report.run.c, input, this.more(report.run, report.ds.breakdown!));
+    return this.breakdown.count(tx, reportFigures(report.run), input, this.more(report.run, report.ds.breakdown!));
   }
 
   /** The people whose work is in these figures and who are open to the caller (`open`), whatever the rows are (§6.6). */
   async people(tx: Tx, report: PreparedRun, open: (user: Prisma.Sql) => Prisma.Sql): Promise<string[]> {
     const { input } = await this.asked(tx, report, { page: 1, pageSize: 1 });
-    return this.breakdown.peopleBehind(tx, report.run.c, input, open);
+    return this.breakdown.peopleBehind(tx, reportFigures(report.run), input, open);
   }
 
   async page(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage> {
@@ -106,7 +109,7 @@ export class ReportFigureRows {
       pageSize: o.pageSize,
     });
     // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
-    const a = await this.breakdown.inside(tx, run.c, input, {
+    const a = await this.breakdown.inside(tx, reportFigures(run), input, {
       ...this.more(run, b),
       ownTotals: b.by === 'CHILD_NODES' && !!node,
       ...(o.file ? { silent: true as const, read: { after: markOf(o.file.after), limit: o.pageSize } } : {}),
@@ -128,7 +131,7 @@ export class ReportFigureRows {
     }));
     if (ds.late && run.columns.some((x) => ds.lateColumns?.includes(x.key))) await ds.late(run, tx, raw);
     const rows = a.rows.map((r, i) => {
-      const line = this.line(kpiColumns, r.values);
+      const line = this.line(kpiColumns, r.values, a.omitted);
       const cells: Cells = { ...line.cells };
       for (const col of run.columns) {
         if (col.kpi) continue;
@@ -154,6 +157,7 @@ export class ReportFigureRows {
     const totals = this.line(
       kpiColumns.filter((x) => x.total),
       a.totals,
+      a.omitted,
     );
     const whose = node ? nodes.get(node) : undefined;
     const nodeColumn = run.def.columns.find((x) => x.type === 'NODE');
@@ -184,6 +188,7 @@ export class ReportFigureRows {
     });
     if (limits.length > 1) throw new Error('one limit on a figure at a time');
     return {
+      open: run.open,
       ...(Array.isArray(levels) && levels.length ? { levels: levels.filter((x) => typeof x === 'string') } : {}),
       ...(limits[0] ? { atLeast: limits[0] } : {}),
     };
@@ -192,8 +197,9 @@ export class ReportFigureRows {
   /**
    * KPI cells of one row or of the totals, with the reason of an empty one. A column of one side of a figure (`part`)
    * shows that side where the figure has it (also a percentage of nothing: 0 of 0), else nothing with the figure's reason.
+   * A figure that the breakdown left out is not open for this subject: never empty without saying so.
    */
-  private line(columns: readonly ColumnDef[], values: readonly Value[]) {
+  private line(columns: readonly ColumnDef[], values: readonly Value[], omitted: Breakdown['omitted']) {
     const cells: Cells = {};
     const reasons: Reasons = {};
     let changed = false;
@@ -202,6 +208,7 @@ export class ReportFigureRows {
       const side = col.part ? v?.[col.part] : undefined;
       cells[col.key] = col.part ? (side ?? null) : (v?.value ?? null);
       if (v?.reason && cells[col.key] === null) reasons[col.key] = v.reason;
+      if (!v) reasons[col.key] = omitted.find((x) => x.code === col.kpi)?.reason === 'SCOPE' ? 'SCOPE' : 'NOT_OPEN';
       changed ||= v?.changedSinceClosure === true;
     }
     return { cells, reasons, changed };
