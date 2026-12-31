@@ -120,7 +120,7 @@ describe('standard success envelope', () => {
     expect(toErrorEnvelope(Object.assign(new Error('x'), { code: '22003' }), 'r').status).toBe(500);
   });
 
-  it('a NUL character after a part of the request was saved is no "nothing happened" 400 (P11-B204)', () => {
+  it('a NUL character after a part of the request was saved is no "nothing happened" 400 (P11-B207)', () => {
     const nul = Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00 secret-value'), {
       code: '22021',
     });

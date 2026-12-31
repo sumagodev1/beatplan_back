@@ -262,7 +262,7 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
-  it('a name that only ends in _long / Long is a position beside a latitude or with decimals (P11-B204)', () => {
+  it('a name that only ends in _long / Long is a position beside a latitude or with decimals (P11-B207)', () => {
     const { value } = hidePositions({
       task: { how_long: 30, howLong: '45', name: 'Audit' },
       shop: { shop_lat: 19, shop_long: 72 },

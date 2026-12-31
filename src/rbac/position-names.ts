@@ -10,7 +10,7 @@ const POSITION_NAME =
   /^(lat|lng|lon|latitude|longitude|accuracy|accuracyM|accuracy_m|gps|gps_location|gpsLocation|coords|coordinates)$|^(lat|lng|lon|long|latitude|longitude)_?[0-9]+$|(Lat|Lng|Lon|Latitude|Longitude|AccuracyM|_lat|_lng|_lon|_latitude|_longitude|_accuracy_m)$/;
 /**
  * …Long / …_long: a longitude (`shop_long`) or a duration (`how_long`, `howLong`). In a document it is a position only
- * beside a latitude name or with a value that has decimals (`positionKeyIn`, P11-B204); a name alone (a column of the
+ * beside a latitude name or with a value that has decimals (`positionKeyIn`, P11-B207); a name alone (a column of the
  * report builder) takes the stricter reading.
  */
 const LONG_SUFFIX = /(Long|_long)$/;
@@ -28,7 +28,7 @@ const decimals = (y: unknown): boolean => {
 };
 
 /**
- * A key of object `o` with value `y` that holds a position (P11-B204): a position name, but a name that only ends in
+ * A key of object `o` with value `y` that holds a position (P11-B207): a position name, but a name that only ends in
  * …Long / …_long only beside a latitude name in the same object or with a value that has decimals; when in doubt
  * (`how_long: 1.5`) it is one.
  */

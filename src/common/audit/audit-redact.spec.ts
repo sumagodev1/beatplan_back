@@ -68,7 +68,7 @@ describe('redactAudit (P11-C83)', () => {
     });
   });
 
-  it('a name that only ends in _long / Long is hidden beside a latitude or with decimals (P11-B204)', () => {
+  it('a name that only ends in _long / Long is hidden beside a latitude or with decimals (P11-B207)', () => {
     const v = { how_long: 30, howLong: '45', shopLong: 72.87, x: { shop_lat: 1, shop_long: 2 } };
     expect(redactAudit(v)).toEqual({
       how_long: 30,
