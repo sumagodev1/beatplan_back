@@ -4,9 +4,9 @@ import type { Tx } from '../prisma/prisma.service.js';
 import { gapLimitSql } from './compliance.js';
 
 /**
- * The gaps of these person-days, by the rule of the timeline: between check-in and check-out (else `now`), inside the
- * day, no position for longer than `gapLimitSql`, with the interval that was stored for the day. `pairs` gives
- * `user_id, day, sec`; the answer is `user_id, day, t0, t1`. The one rule for the stored gaps (`tracking_gaps`) and for
+ * The gaps of these person-days, by the rule of the timeline: from the opening of the day's window (`gapStartSql`) to
+ * check-out (else `now`), inside the day, no position for longer than `gapLimitSql`, with the interval and the rule that
+ * were stored for the day. `pairs` gives `user_id, day, sec, nb, fw` (`storedRuleSql`); the answer is `user_id, day, t0, t1`. The one rule for the stored gaps (`tracking_gaps`) and for
  * the days that are calculated when they are asked for (P11-C89).
  *
  * The bounds of a day are finished columns of `w` (OFFSET 0 keeps it a step of its own): under row level security only a
@@ -20,12 +20,12 @@ export function gapsSql(c: { timezone: string; now: Date }, pairs: Prisma.Sql): 
     SELECT g.user_id, g.day, g.t0, g.t1
       FROM (
         SELECT w.user_id, w.day, w.lim, m.t AS t1, lag(m.t) OVER (PARTITION BY w.user_id, w.day ORDER BY m.t) AS t0
-          FROM (SELECT p.user_id, p.day, a.check_in_at AS s,
-                       LEAST(COALESCE(a.check_out_at, ${c.now}::timestamptz), ${start('(p.day + 1)')}) AS e,
-                       ${gapLimitSql(Prisma.sql`p.sec`)} AS lim,
-                       p.day - 1 AS d0, p.day + 1 AS d1, GREATEST(a.check_in_at, ${start('p.day')}) AS s0
-                  FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
-                   AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL OFFSET 0) w
+          FROM (SELECT o.*, GREATEST(o.s, ${start('o.day')}) AS s0
+                  FROM (SELECT p.user_id, p.day, ${gapStartSql(c, 'p', 'a')} AS s,
+                               LEAST(COALESCE(a.check_out_at, ${c.now}::timestamptz), ${start('(p.day + 1)')}) AS e,
+                               ${gapLimitSql(Prisma.sql`p.sec`)} AS lim, p.day - 1 AS d0, p.day + 1 AS d1
+                          FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
+                           AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL) o OFFSET 0) w
          CROSS JOIN LATERAL (
            SELECT w.s AS t UNION ALL SELECT w.e
            UNION ALL
@@ -35,6 +35,27 @@ export function gapsSql(c: { timezone: string; now: Date }, pairs: Prisma.Sql): 
          WHERE w.e > w.s) g
      WHERE g.t1 - g.t0 > g.lim * interval '1 second'`;
 }
+
+/**
+ * Where the gaps of a day begin, as its expected minutes (`complianceMany`): the opening of field work (`fieldWorkOpenedAt`:
+ * check-in; with the step "start field work" the later of check-in and the start, and without a start a past day checked
+ * out or a corrected day at its check-in, any other day not at all = NULL), and never before the day's `notBefore` (hours
+ * over midnight that began on a day off: the server takes no position before it, P11-B182). `p`: a row of the pairs
+ * (`day`, `nb` = HH:MM or NULL, `fw` = the step), `a`: its attendance day.
+ */
+export function gapStartSql(c: { timezone: string; now: Date }, p: string, a: string): Prisma.Sql {
+  const [P, A] = [Prisma.raw(p), Prisma.raw(a)];
+  return Prisma.sql`CASE WHEN ${P}.fw AND ${A}.field_work_started_at IS NULL
+      AND NOT ((${P}.day < (${c.now}::timestamptz AT TIME ZONE ${c.timezone})::date AND ${A}.check_out_at IS NOT NULL)
+               OR ${A}.source = 'CORRECTION' OR 'CORRECTED' = ANY(${A}.flags)) THEN NULL
+    ELSE GREATEST(${A}.check_in_at, CASE WHEN ${P}.fw THEN ${A}.field_work_started_at END,
+                  ((${P}.day + ${P}.nb::time)::timestamp AT TIME ZONE ${c.timezone})) END`;
+}
+
+/** The rule of the day of the fact `f` that the gaps need, as the columns `sec, nb, fw` of the pairs of `gapsSql`. */
+export const storedRuleSql = (f: string): Prisma.Sql =>
+  Prisma.sql`${storedInterval(f)} AS sec, ${Prisma.raw(f)}.tracking_rule ->> 'notBefore' AS nb,
+             COALESCE((${Prisma.raw(f)}.tracking_rule ->> 'fieldWorkStep')::boolean, FALSE) AS fw`;
 
 /** Interval that was in force on the day of the fact `f`, in seconds: a later change of the policy alters no past day. */
 export const storedInterval = (f: string): Prisma.Sql =>
@@ -79,7 +100,7 @@ export function storeGaps(
   userIds: readonly string[],
   days: readonly IsoDay[],
 ): Promise<number> {
-  const of = Prisma.sql`SELECT f.user_id, f.date AS day, ${storedInterval('f')} AS sec
+  const of = Prisma.sql`SELECT f.user_id, f.date AS day, ${storedRuleSql('f')}
       FROM unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date)
       JOIN kpi_daily_facts f ON f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'
      WHERE f.tenant_id = ${c.tenantId}::uuid AND f.date < ${c.today}::date AND f.expected_minutes > 0`;
