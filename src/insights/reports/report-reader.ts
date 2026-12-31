@@ -2,12 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { HIDDEN_WHY } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
+import type { IsoDay } from '../../common/dates.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { isSubtree, type ScopeGrant } from '../../rbac/scope.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import { andAll } from '../kpi/figure-math.js';
-import { FigureReader, type Scoped } from '../kpi/figure-reader.js';
+import { areaKey, FigureReader, limitKey, type Scoped } from '../kpi/figure-reader.js';
 import { CUSTOMERS_MODULE, ReportAccess } from './report-access.js';
 import {
   type ChartDef,
@@ -17,6 +19,7 @@ import {
   NO_CODE,
   type RawRow,
   type ReportDataset,
+  type ReportDef,
   type ReportRun,
 } from './report-types.js';
 
@@ -80,6 +83,15 @@ const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
     terms.map((t) => Prisma.sql`${t.sql} ${Prisma.raw(t.dir)}`),
     ', ',
   );
+
+/** Columns that order the rows; they are needed of every row, whatever is shown. */
+export const orderedBy = (def: ReportDef, ds: ReportDataset, sort: Sort): string[] => [
+  sort.key,
+  def.defaultSort.key,
+  ...(ds.then ?? []),
+];
+/** Columns that are added up from the rows, for the totals. */
+export const addedUp = (columns: readonly ColumnDef[]): string[] => columns.filter((c) => c.total).map((c) => c.key);
 
 /** Up to so many people the sources are asked for these people only (`ReportRun.only`) */
 const FEW = 2_000;
@@ -367,13 +379,18 @@ export class ReportReader {
             WHERE kf.edition = 'CLOSED' AND kf.date BETWEEN ${run.days.from}::date AND ${until}
               AND ${tree === TERRITORY_TREE ? Prisma.sql`kf.territory_path` : Prisma.sql`kf.org_path`} && ${nodes})`
         : Prisma.empty;
-    const placed = (tree: string, above: Prisma.Sql, nodes: Prisma.Sql) => Prisma.sql`(u.id IN (
+    // by the nodes that were read beforehand: joined to the history of the structure, PostgreSQL without statistics reads
+    // the whole area again for each person. Without a list nothing is narrowed, which is slower and never wrong
+    const placed = (key: string, tree: string, nodes: Prisma.Sql) => {
+      const area = run.areas?.get(key);
+      return area
+        ? Prisma.sql`(u.id IN (
       SELECT pa.user_id FROM node_user_assignments pa
-        JOIN hierarchy_closure_history ph ON ph.tree_key = pa.tree_key AND ph.descendant_id = pa.node_id
-       WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until} AND ph.valid_from <= ${until}
-         AND ${above}) ${kept(tree, nodes)})`;
-    const under = (tree: string, id: string) =>
-      placed(tree, Prisma.sql`ph.ancestor_id = ${id}::uuid`, Prisma.sql`ARRAY[${id}::uuid]`);
+       WHERE pa.tree_key = ${tree} AND pa.is_primary AND pa.effective_from <= ${until}
+         ${area.ever ? Prisma.sql`AND pa.node_id = ANY(${area.ever}::uuid[])` : Prisma.empty}) ${kept(tree, nodes)})`
+        : Prisma.sql`TRUE`;
+    };
+    const under = (tree: string, id: string) => placed(areaKey(tree, id), tree, Prisma.sql`ARRAY[${id}::uuid]`);
     const all = [
       ...who,
       ...(nodeId ? [under(REPORTING_TREE, nodeId)] : []),
@@ -385,12 +402,16 @@ export class ReportReader {
       ...limits.map((l) => {
         const mine = Prisma.sql`SELECT la.node_id FROM node_user_assignments la
              WHERE la.user_id = ${l.actorId}::uuid AND la.tree_key = ${l.treeKey} AND ${validOn('la', run.c.today)}`;
-        const above = Prisma.sql`ph.depth <= ${l.maxDepth} AND ph.ancestor_id IN (${mine})`;
-        return placed(l.treeKey, above, Prisma.sql`ARRAY(${mine})`);
+        return placed(limitKey(l), l.treeKey, Prisma.sql`ARRAY(${mine})`);
       }),
     ];
-    const list = await tx.$queryRaw<{ id: string }[]>`
-      SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`;
+    // without statistics PostgreSQL would compare every person with every place of the area
+    const list = await this.hashed(
+      tx,
+      true,
+      () => tx.$queryRaw<{ id: string }[]>`
+      SELECT u.id::text FROM users u WHERE ${andAll(all)} LIMIT ${FEW + 1}`,
+    );
     return list.length > FEW ? null : list.map((u) => u.id);
   }
 
@@ -406,11 +427,29 @@ export class ReportReader {
       // coverage goes by the territory of the customer, as its figure does (P11-C32)
       territory: ds.subject === 'CUSTOMER' ? Prisma.sql`s."__territory"` : placeOn('s', TERRITORY_TREE),
       day: Prisma.sql`s.day`,
+      lookedUp: ds.subject === 'CUSTOMER' ? [REPORTING_TREE] : [REPORTING_TREE, TERRITORY_TREE],
     });
   }
 
   private placed(run: ReportRun, limit: Scoped['limit'], f: FactPlace): Prisma.Sql {
-    return this.figures.within({ subject: { kind: 'ORG' }, filters: run.filters, limit }, run.c.today, f);
+    return this.figures.within(
+      { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas },
+      run.c.today,
+      f,
+    );
+  }
+
+  /** The nodes of the places that the run asks for, and of a limit in depth, with their people: read once for all its statements. */
+  async areas(
+    tx: Tx,
+    run: Pick<ReportRun, 'filters' | 'days' | 'areas'>,
+    today: IsoDay,
+    limit: Scoped['limit'] = null,
+  ) {
+    const s: Scoped = { subject: { kind: 'ORG' }, filters: run.filters, limit, areas: run.areas };
+    const read = () => this.figures.withAreas(tx, s, run.days.from, run.days.to, today, { people: true });
+    // joins people and nodes, both of a size that PostgreSQL may not know
+    return (await this.hashed(tx, true, read)).areas;
   }
 
   /**
@@ -443,6 +482,7 @@ export class ReportReader {
       ...f,
       org: placeOn('f', REPORTING_TREE),
       territory: placeOn('f', TERRITORY_TREE),
+      lookedUp: [REPORTING_TREE, TERRITORY_TREE],
     });
     const [x] = await tx.$queryRaw<{ some: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM (
@@ -458,24 +498,9 @@ export class ReportReader {
     return this.figures.structureReady(tx, { subject: { kind: 'ORG' }, filters: run.filters, limit: null });
   }
 
-  /**
-   * For the statements of a dataset with `once`: they join several results that PostgreSQL makes on the way (visits,
-   * attendance, summaries of the period), and it can only guess their size. Without statistics (right after a large
-   * import) it guesses one row and joins them row by row, which never ends for thousands of people. Without nested loops
-   * it takes hash joins, which are as fast when the statistics are there. The setting holds for `ask` only: it is undone
-   * with the savepoint, also when `ask` fails or runs out of time.
-   */
-  async hashed<T>(tx: Tx, once: boolean, ask: () => Promise<T>): Promise<T> {
-    if (!once) return ask();
-    await tx.$executeRaw`SAVEPOINT report_rows`;
-    try {
-      await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
-      return await ask();
-    } finally {
-      // a rollback, not only a release: that would keep the setting. A lost connection has nothing left to undo
-      await tx.$executeRaw`ROLLBACK TO SAVEPOINT report_rows`.catch(() => undefined);
-      await tx.$executeRaw`RELEASE SAVEPOINT report_rows`.catch(() => undefined);
-    }
+  /** The statements of a dataset with `once` join several results that PostgreSQL makes on the way: with hash joins. */
+  hashed<T>(tx: Tx, once: boolean, ask: () => Promise<T>): Promise<T> {
+    return once ? withoutNestedLoops(tx, ask) : ask();
   }
 
   /**
@@ -791,11 +816,15 @@ export class ReportReader {
     if (run.includeInactive && this.access.all(run.open)) return [];
     const visible = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
     const why = new Set<HiddenWhy>();
+    // asked is only whether there is a row: nothing is ordered or added up
+    const limited = ds.after?.(run);
+    run = { ...run, needs: new Set(limited ? [limited.column] : []) };
     for (const v of run.open) {
       // somebody who sees only themself has no team whose work could be missing
       if (v.grants.some((g) => g.scope !== 'ORG' && !isSubtree(g.scope))) continue;
       const limits = v.grants.flatMap((g) => (g.scope === 'ORG' ? [] : [this.limit(run, g)]));
       const each = v.grants.map((g) => (g.scope === 'ORG' ? null : this.limit(run, g)));
+      for (const l of limits) run = { ...run, areas: await this.areas(tx, run, run.c.today, l) };
       const parts = each.map((l) => this.within(run, ds, l));
       const after = ds.after?.(run);
       if (after) {

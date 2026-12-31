@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { addDays, type IsoDay } from '../../src/common/dates.js';
-import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { Prisma, type PrismaClient } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
-import { createPrismaClient, withTenantTx } from '../../src/prisma/prisma.service.js';
+import { createPrismaClient, PrismaService, withTenantTx } from '../../src/prisma/prisma.service.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -20,6 +20,9 @@ const RUNS = Number(process.env.PERF_RUNS ?? 20);
 const LONG_RUNS = Number(process.env.PERF_LONG_RUNS ?? 5);
 const MONTH_MS = Number(process.env.PERF_REPORT_CEILING_MS ?? 2_000);
 const LONG_MS = Number(process.env.PERF_REPORT_LONG_CEILING_MS ?? 10_000);
+/** The longest period of each report for the large areas instead of a month, only to know the times */
+const LONGEST = process.env.PERF_LARGE_LONGEST === '1';
+const LARGE_MS = Number(process.env.PERF_REPORT_LARGE_AREA_CEILING_MS ?? 5_000);
 /**
  * Building the data takes much longer than measuring. PERF_STAGE=build stops after it and writes who logs in to
  * PERF_STATE; PERF_STAGE=measure reads that file and builds nothing (with a setup that does not reset the database).
@@ -105,7 +108,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
                               AND 'att.record.mark' = ANY(r.permission_keys) ORDER BY r.created_at LIMIT 1)
          FROM users u WHERE u.tenant_id = ${id} AND u.employee_code LIKE 'RP-%'`,
     );
-    // person-days; `g` spreads the values, so an order by any column has something to sort
+    // person-days; `g` spreads the values, so an order by any column has something to sort. One day in 32 is without visits
     await sql(
       `CREATE UNLOGGED TABLE rp_days AS
        SELECT a.user_id, a.node_id, d::date AS date, (hashtext(a.user_id::text || d::text) & 1023) AS g,
@@ -121,9 +124,13 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       `INSERT INTO kpi_daily_facts (tenant_id, user_id, date, edition, org_node_id, working_day, attended_days,
          planned_visits, planned_to_date, completed_visits, completed_planned_visits, unplanned_visits, productive_visits,
          missed_visits, pending_visits, distance_km, half_days, absent_days, leave_days, late_days, early_exit_days,
-         late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, dyn)
-       SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, 2, 2, 0, 1, 0, 0, g / 10.0, 0, 0, 0,
-              (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2, '{}'::jsonb FROM rp_days`,
+         late_minutes, worked_minutes, worked_off_days, expected_minutes, tracked_minutes, tracking_gaps, dyn)
+       SELECT ${id}, user_id, date, 'LIVE', node_id, 1, 1, 2, 2, v, v, 0, v / 2, 2 - v, 0, g / 10.0, 0, 0, 0,
+              (g % 5 = 0)::int, 0, g % 60, 480, 0, 540, 540 - g / 2,
+              CASE WHEN g % 2 = 0 THEN jsonb_build_array(jsonb_build_array(
+                (extract(epoch FROM start + interval '3 hours') * 1000)::bigint,
+                (extract(epoch FROM start + interval '4 hours') * 1000)::bigint)) ELSE '[]'::jsonb END,
+              '{}'::jsonb FROM (SELECT *, CASE WHEN g % 32 = 0 THEN 0 ELSE 2 END AS v FROM rp_days) d`,
     );
     await sql(
       `INSERT INTO attendance_days (id, tenant_id, user_id, date, check_in_at, check_out_at, status_code, status_codes,
@@ -136,7 +143,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       `INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, check_in_at, check_out_at, completed_at)
        SELECT gen_random_uuid(), ${id}, '${T.customerIds[0]}'::uuid, user_id, date, 'COMPLETED', start + v * interval '2 hours',
               start + v * interval '2 hours' + interval '30 minutes', start + v * interval '2 hours' + interval '30 minutes'
-         FROM rp_days CROSS JOIN generate_series(1, 2) v`,
+         FROM rp_days CROSS JOIN generate_series(1, 2) v WHERE g % 32 <> 0`,
     );
     await sql(
       `INSERT INTO location_daily_summaries (id, tenant_id, user_id, date, first_at, last_at, samples, distance_km, stops,
@@ -147,6 +154,11 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     await sql(
       `INSERT INTO leave_requests (id, tenant_id, user_id, type_code, from_date, to_date, days, status, reason, updated_at)
        SELECT gen_random_uuid(), ${id}, user_id, 'CL', date, date, 1, 'APPROVED', 'x', now() FROM rp_days WHERE g % 20 = 0`,
+    );
+    // every second person-day has one stored gap; one in ten of these was offline, the others have no known reason
+    await sql(
+      `INSERT INTO tracking_alerts (tenant_id, user_id, kind, started_at, ended_at)
+       SELECT ${id}, user_id, 'OFFLINE', start + interval '3 hours', start + interval '4 hours' FROM rp_days WHERE g % 20 = 0`,
     );
     for (const x of ['attendance_days', 'visits', 'location_daily_summaries', 'leave_requests'])
       await sql(`ALTER TABLE ${x} ENABLE TRIGGER USER`);
@@ -159,6 +171,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       'visits',
       'location_daily_summaries',
       'leave_requests',
+      'tracking_alerts',
       'hierarchy_closure',
       'hierarchy_closure_history',
       'node_user_assignments',
@@ -200,6 +213,20 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       .set(s.headers)
       .send({ pageSize: 100, ...body });
   const slow: string[] = [];
+  /** Rows of the tree's history and of the people's places that were read so far, every repetition counted */
+  const looked = async (): Promise<number> => {
+    // a connection hands in its counts with the first transaction that ends a second after the last time
+    await new Promise((done) => setTimeout(done, 1_100));
+    const { tenantId } = await h.owner.hierarchyNode.findFirstOrThrow({ where: { parentId: null } });
+    const prisma = h.app.get(PrismaService);
+    await Promise.all(
+      Array.from({ length: 20 }, () => prisma.withTenant(tenantId, (tx) => tx.$executeRaw`SELECT pg_sleep(0.1)`)),
+    );
+    const [r] = await h.owner.$queryRaw<{ n: number }[]>`
+      SELECT sum(t.seq_tup_read + (SELECT sum(i.idx_tup_read) FROM pg_stat_user_indexes i WHERE i.relid = t.relid))::float8 AS n
+        FROM pg_stat_user_tables t WHERE t.relname IN ('hierarchy_closure_history', 'node_user_assignments')`;
+    return r!.n;
+  };
   const measure = async (name: string, limit: number, runs: number, ask: () => ReturnType<typeof run>) => {
     const ms: number[] = [];
     let page: Page | null = null;
@@ -258,6 +285,8 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         own ? ask(admin, {}, own) : ask(admin, { q: 'Person 12' }),
       );
       log(`${code} month filter: ${some?.pagination.total} rows`);
+      // a filter without any row measures nothing
+      expect(some?.pagination.total).toBeGreaterThan(0);
       const area = await measure(`${code} month area`, MONTH_MS, RUNS, () => ask(manager, {}));
       expect(area?.rows.length).toBeGreaterThan(0);
       memory(`after ${code}`);
@@ -266,8 +295,142 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
     1_800_000,
   );
 
+  /** A node as if it stood above the first `areas` areas on these days; nothing else of the tree changes */
+  type Big = [name: string, areas: number, spans: [IsoDay, IsoDay | null][]];
+  const long = () => addDays(month.from, -500);
+  /** Asks every report for each of these nodes and for the top node */
+  const large = async (wanted: Big[], what = '') => {
+    slow.length = 0;
+    const top = await h.owner.hierarchyNode.findFirstOrThrow({
+      where: { treeKey: 'ORG_REPORTING', parentId: null },
+    });
+    const { id: _id, metadata: _metadata, labels: _labels, boundary: _boundary, ...copy } = top;
+    const nodes = [{ id: top.id, name: 'everybody' }];
+    const made: string[] = [];
+    try {
+      for (const [name, areas, spans] of wanted) {
+        const code = `PBIG-${made.length}`;
+        const n = await h.owner.hierarchyNode.create({ data: { ...copy, parentId: top.id, code } });
+        made.push(n.id);
+        nodes.unshift({ id: n.id, name });
+        for (const [i, [since, until]] of spans.entries())
+          await h.owner.$executeRaw`
+            INSERT INTO hierarchy_closure_history (tenant_id, tree_key, ancestor_id, descendant_id, depth, valid_from, valid_to)
+            SELECT c.tenant_id, c.tree_key, ${n.id}::uuid, c.descendant_id, c.depth + 1 + ${i}::int, ${since}::date, ${until}::date
+              FROM hierarchy_closure c JOIN hierarchy_nodes a ON a.id = c.ancestor_id AND a.code LIKE 'PAREA-%'
+             WHERE split_part(a.code, '-', 2)::int <= ${areas}
+             UNION ALL SELECT ${n.tenantId}::uuid, 'ORG_REPORTING', x.a::uuid, ${n.id}::uuid, x.d, ${since}::date, ${until}::date
+              FROM (VALUES (${n.id}, 0), (${top.id}, 1)) x(a, d)`;
+      }
+      for (const [code, longest] of REPORTS)
+        for (const { id, name } of nodes) {
+          const period = LONGEST ? { from: addDays(month.to, 1 - longest), to: month.to } : month;
+          const title = `${code} ${LONGEST ? longest : 'month'} of ${name}${what}`;
+          const page = await measure(title, LARGE_MS, LONG_RUNS, () =>
+            run(admin, code, { filters: { period, nodeId: id } }),
+          );
+          // a fact on a node that is younger than the period is still looked up; the place of each person and day is not
+          const before = await looked();
+          await run(admin, code, { filters: { period, nodeId: id } });
+          const n = (await looked()) - before;
+          log(`${title}: ${page?.pagination.total} rows, ${n} rows of tree and places read`);
+          if (n > N * 30 * 6) slow.push(`${title}: ${n} rows of tree and places read`);
+        }
+    } finally {
+      await h.owner
+        .$executeRaw`DELETE FROM hierarchy_closure_history WHERE descendant_id = ANY(${made}::uuid[]) OR ancestor_id = ANY(${made}::uuid[])`;
+      await h.owner.hierarchyNode.deleteMany({ where: { id: { in: made } } });
+    }
+    expect(slow).toEqual([]);
+  };
+
   it.skipIf(STAGE === 'build')(
-    'RPT-07: a month by the reason of the gaps, read from the positions',
+    'a month of a large area, of everybody, and of a tree that began or was arranged anew within the month',
+    () => {
+      // a new tree began on the third day; one that was arranged anew has two entries per node, before and after that day
+      const [begun, turned] = [addDays(month.from, 2), addDays(month.from, 11)];
+      return large([
+        [
+          'a tree arranged anew',
+          100,
+          [
+            [long(), turned],
+            [turned, null],
+          ],
+        ],
+        ['a new tree', 100, [[begun, null]]],
+        ['60 areas', 60, [[long(), null]]],
+        ['20 areas', 20, [[long(), null]]],
+        ['10 areas', 10, [[long(), null]]],
+      ]);
+    },
+    1_800_000,
+  );
+
+  /**
+   * Most people of the area changed their place within the month: they joined one after the other, as in an organization
+   * that brings its people in gradually, or all of them moved. `moves` = the day on which person `p` leaves for the
+   * place of somebody else, two fifths of all people further on (so out of, into, or within the 60 areas).
+   */
+  const JOINED = Number(process.env.PERF_JOINED_DAYS ?? 30);
+  it.skipIf(STAGE === 'build').each([
+    [`joined on ${JOINED} days`, Prisma.sql`p.r % ${JOINED}::int`, null],
+    ['all moved on one day', null, Prisma.sql`14`],
+    [`moved on ${JOINED} days`, null, Prisma.sql`p.r % ${JOINED}::int`],
+    ['joined on 15 days, then moved on 15 days', Prisma.sql`p.r % 15`, Prisma.sql`15 + p.r / 15 % 15`],
+  ] as const)(
+    'a month of a large area whose people %s',
+    async (what, joins, moves) => {
+      const from = addDays(month.to, 1 - JOINED);
+      // `rp_places` stays when a run is stopped half way: the places can be taken back from it
+      const [change, back] = [
+        async (tx: Prisma.TransactionClient) => {
+          await tx.$executeRaw`CREATE TABLE rp_places AS SELECT * FROM node_user_assignments`;
+          await tx.$executeRaw`CREATE TEMP TABLE rp_people ON COMMIT DROP AS
+            SELECT a.id, a.tenant_id, a.user_id, a.node_id, (row_number() OVER (ORDER BY md5(u.employee_code)))::int AS r
+              FROM node_user_assignments a JOIN users u ON u.id = a.user_id AND u.employee_code LIKE 'RP-%'
+             WHERE a.tree_key = 'ORG_REPORTING' AND a.is_primary`;
+          if (joins)
+            await tx.$executeRaw`UPDATE node_user_assignments a SET effective_from = ${from}::date + ${joins}
+              FROM rp_people p WHERE p.id = a.id`;
+          if (!moves) return;
+          await tx.$executeRaw`UPDATE node_user_assignments a SET effective_to = ${from}::date + ${moves}
+            FROM rp_people p WHERE p.id = a.id`;
+          await tx.$executeRaw`
+            INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+            SELECT gen_random_uuid(), p.tenant_id, 'ORG_REPORTING', q.node_id, p.user_id, true, ${from}::date + ${moves} + 1
+              FROM rp_people p JOIN rp_people q ON q.r = (p.r + ${Math.floor(N * 0.4)}::int) % ${N}::int + 1`;
+        },
+        async (tx: Prisma.TransactionClient) => {
+          await tx.$executeRaw`DELETE FROM node_user_assignments`;
+          await tx.$executeRaw`INSERT INTO node_user_assignments SELECT * FROM rp_places`;
+          await tx.$executeRaw`DROP TABLE rp_places`;
+        },
+      ].map(
+        (act) => () =>
+          h.owner.$transaction(
+            async (tx) => {
+              // no marks for the facts: the reports are asked, nothing is counted
+              await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+              await act(tx);
+            },
+            { timeout: 120_000 },
+          ),
+      );
+      await change!();
+      try {
+        await h.owner.$executeRaw`ANALYZE node_user_assignments`;
+        await large([['60 areas', 60, [[long(), null]]]], ` whose people ${what}`);
+      } finally {
+        await back!();
+        await h.owner.$executeRaw`ANALYZE node_user_assignments`;
+      }
+    },
+    1_800_000,
+  );
+
+  it.skipIf(STAGE === 'build')(
+    'RPT-07: a month by the reason of the gaps, stored or read from the positions',
     async () => {
       slow.length = 0;
       const days = Number(process.env.PERF_REASON_DAYS ?? 0);
@@ -286,8 +449,10 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
         ask({ sort: { key: 'compliance', dir: 'DESC' } }),
       );
       const area = () => run(manager, 'RPT-07', { filters: { period, reason: ['OFFLINE'] } });
-      await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
-      if (x!.n) expect(first?.pagination.total).toBeGreaterThan(0);
+      const mine = await measure('RPT-07 month reason area', MONTH_MS, RUNS, area);
+      // without any row the time says nothing
+      expect(first?.pagination.total).toBeGreaterThan(0);
+      expect(mine?.pagination.total).toBeGreaterThan(0);
       expect(slow).toEqual([]);
     },
     1_800_000,

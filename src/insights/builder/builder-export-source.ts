@@ -29,7 +29,8 @@ import {
   type ExportViewer,
   type OpeningBits,
 } from '../exports/source.js';
-import { customersStillOpen, scopeHashOf, withoutNestedLoops } from '../exports/subjects.js';
+import { customersStillOpen, scopeHashOf } from '../exports/subjects.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import type { ExportCell, ExportColumn } from '../exports/table.js';
 import { ReportAccess } from '../reports/report-access.js';
 import {

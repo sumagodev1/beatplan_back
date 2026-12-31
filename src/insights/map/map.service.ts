@@ -18,7 +18,7 @@ import { ScopeService, type Visible } from '../../rbac/scope.service.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { inSubtree } from '../kpi/figure-reader.js';
+import { nodesBelow } from '../kpi/figure-reader.js';
 import { MAP_LAYER_ACCESS, type MapLayerKey } from './map-layers.js';
 import { missedExceptionSql, pendingOrMissedSql } from '../../planning/plan-item-states.js';
 
@@ -29,7 +29,11 @@ type Box = { minLat: number; minLng: number; maxLat: number; maxLng: number };
 type Reason = 'PERMISSION' | 'MODULE' | 'SCOPE';
 type LinkKind = 'CUSTOMER' | 'VISIT' | 'PLAN_ITEM' | 'TERRITORY' | 'BEAT' | 'GEOFENCE';
 /** Who the map is narrowed to: a person, a node of one tree, or everybody in scope. */
-type Of = { kind: 'ALL' } | { kind: 'USER'; id: string } | { kind: 'NODE'; id: string; treeKey: string };
+/** What the map is about; `nodes` = the node and all below it on the day of the map. */
+type Of =
+  | { kind: 'ALL' }
+  | { kind: 'USER'; id: string }
+  | { kind: 'NODE'; id: string; treeKey: string; nodes: readonly string[] };
 type PointRow = {
   id: string;
   lat: number | null;
@@ -100,7 +104,8 @@ export class MapService {
       if (held.length && q.nodeId) {
         const n = await this.access.node(tx, q.nodeId);
         if (!n) throw new AppError('NOT_FOUND', 'Not found');
-        of = { kind: 'NODE', id: q.nodeId, treeKey: n.treeKey };
+        const nodes = await nodesBelow(tx, n.treeKey, q.nodeId, date);
+        of = { kind: 'NODE', id: q.nodeId, treeKey: n.treeKey, nodes };
       } else if (held.length && q.userId) {
         const u = await tx.user.findUnique({ where: { id: q.userId }, select: { id: true } });
         if (!u) throw new AppError('NOT_FOUND', 'Not found');
@@ -198,7 +203,7 @@ export class MapService {
     return Prisma.sql`(${user} IN (SELECT pa.user_id FROM node_user_assignments pa
        WHERE pa.tree_key = ${of.treeKey} AND pa.is_primary AND pa.effective_from <= ${day}::date
          AND (pa.effective_to IS NULL OR pa.effective_to >= ${day}::date)
-         AND ${inSubtree(of.treeKey, of.id, Prisma.sql`pa.node_id`, Prisma.sql`${day}::date`)})) IS TRUE`;
+         AND pa.node_id = ANY(${of.nodes}::uuid[]))) IS TRUE`;
   }
 
   /**
@@ -207,8 +212,7 @@ export class MapService {
    */
   private territorySql(of: Of, node: Prisma.Sql, day: IsoDay): Prisma.Sql {
     if (of.kind === 'ALL') return Prisma.sql`TRUE`;
-    if (of.kind === 'NODE' && of.treeKey === TERRITORY_TREE)
-      return inSubtree(TERRITORY_TREE, of.id, node, Prisma.sql`${day}::date`);
+    if (of.kind === 'NODE' && of.treeKey === TERRITORY_TREE) return Prisma.sql`${node} = ANY(${of.nodes}::uuid[])`;
     return Prisma.sql`${node} IN (SELECT ta.node_id FROM node_user_assignments ta
         WHERE ta.tree_key = ${TERRITORY_TREE} AND ta.is_primary AND ta.effective_from <= ${day}::date
           AND (ta.effective_to IS NULL OR ta.effective_to >= ${day}::date)

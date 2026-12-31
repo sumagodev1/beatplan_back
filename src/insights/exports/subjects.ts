@@ -4,6 +4,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { type ScopeService, seesAll, type Visible } from '../../rbac/scope.service.js';
 import type { ExportFileRef } from './source.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 
 /**
  * Rules for whose records are in an export file (PHASE11_CONTRACT §6.6), shared by the sources. A file with the scope
@@ -53,23 +54,6 @@ export function customersStillVisible(
  * The same for a source whose customers are open by one of several openings (a report, §6.6): a customer is in the file's
  * area while one of them opens it.
  */
-/**
- * A check of many ids (a list of a file against the scope now): PostgreSQL would otherwise often choose a nested loop
- * from statistics older than the list, which grows with the square of its length. Hash joins only, for this statement;
- * the setting ends with it (a rollback to the savepoint, not only a release, that would keep it).
- */
-export async function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
-  await tx.$executeRaw`SAVEPOINT export_ids`;
-  try {
-    await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
-    return await ask();
-  } finally {
-    // a lost connection has nothing left to undo
-    await tx.$executeRaw`ROLLBACK TO SAVEPOINT export_ids`.catch(() => undefined);
-    await tx.$executeRaw`RELEASE SAVEPOINT export_ids`.catch(() => undefined);
-  }
-}
-
 export async function customersStillOpen(
   scope: ScopeService,
   tx: Tx,

@@ -466,6 +466,37 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     expect((await run('RPT-01', { filters: tuesday })).hiddenPeople).toBeUndefined();
   });
 
+  it('columns that are read for the page only are closed to the caller like every other one', async () => {
+    const late = ['first_at', 'last_at', 'status'];
+    const where = { code: 'RPT-05' };
+    const { columns } = await h.owner.reportDefinition.findUniqueOrThrow({ where });
+    const body = {
+      columns: ['person', ...late],
+      filters: { period: { from: RPT.before, to: RPT.before }, nodeId: org.n.RX1 },
+    };
+    const open = await run('RPT-05', body, 'narrow');
+    expect(open.rows).toHaveLength(3);
+    expect(open.rows[0]!.cells.first_at).not.toBeNull();
+    await h.owner.reportDefinition.update({
+      where,
+      data: {
+        columns: (columns as { key: string }[]).map((c) =>
+          late.includes(c.key) ? { ...c, requires: ['gps.timeline.view'] } : c,
+        ),
+      },
+    });
+    try {
+      const r = await run('RPT-05', body, 'narrow');
+      expect(r.rows.map((x) => word(x.cells.person))).toEqual(['Moved@RX1', 'P1@RX1', 'P2@RX1']);
+      expect(late.map((k) => r.rows[0]!.cells[k])).toEqual([null, null, null]);
+      expect(r.rows[0]!.reasons).toEqual(Object.fromEntries(late.map((k) => [k, 'SCOPE'])));
+      // who is open to the caller with that key has the same cells as before
+      expect(r.rows.slice(1).map((x) => x.cells)).toEqual(open.rows.slice(1).map((x) => x.cells));
+    } finally {
+      await h.owner.reportDefinition.update({ where, data: { columns: columns as object[] } });
+    }
+  });
+
   it('a column with a smaller scope is empty with a reason, and its total holds only what is shown', async () => {
     const body = {
       columns: ['person', 'distance'],
@@ -917,6 +948,97 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       code: 'VALIDATION_FAILED',
       details: [{ path: 'filters.period', code: 'OUT_OF_RANGE', params: { maxDays: 92, fileMaxDays: 366 } }],
     });
+  });
+
+  it('RPT-05 shows the same of a row, whatever orders the rows: start, end, status and stops are read late', async () => {
+    const LATE = ['first_at', 'last_at', 'status', 'stops'];
+    const columns = ['day', 'person', ...LATE, 'distance'];
+    for (const who of ['admin', 'narrow', 'auditor']) {
+      const by = async (key: string) => {
+        const all: Run['rows'] = [];
+        for (let page = 1; ; page++) {
+          const r = await run('RPT-05', { columns, sort: { key, dir: 'ASC' }, filters: { period: BOTH }, page }, who);
+          all.push(...r.rows);
+          if (all.length >= r.pagination.total) break;
+        }
+        return all.sort((a, b) => (a.key < b.key ? -1 : 1));
+      };
+      const rows = await by('day');
+      expect(rows.length, who).toBeGreaterThan(0);
+      for (const key of LATE) {
+        const open = await post('RPT-05', { columns, sort: { key, dir: 'ASC' }, filters: { period: BOTH } }, who);
+        if (open.status === 403) expect([who, key]).toEqual(['auditor', 'stops']);
+        else expect(await by(key), `${who} by ${key}`).toEqual(rows);
+      }
+      // something is really there to compare
+      const filled = (k: string) => rows.some((r) => r.cells[k] !== null && r.cells[k] !== undefined);
+      expect(
+        LATE.filter((k) => !filled(k)),
+        who,
+      ).toEqual(who === 'auditor' ? ['stops'] : []);
+    }
+  });
+
+  it('totals, their reasons and the chart are the same in every order, and the sums are those of the rows', async () => {
+    type Def = { columns: { key: string; sortable: boolean }[] };
+    const SUMS: Record<string, string[]> = {
+      'RPT-05': ['planned', 'done', 'unplanned', 'joint', 'tasks', 'forms', 'distance', 'stops', 'expenses'],
+      'RPT-06': ['distance', 'moving', 'idle', 'stops', 'mock'],
+    };
+    const seen = new Set<string>();
+    const check = async (who: string, code: string, period: { from: string; to: string }) => {
+      const def = (await get(who, `/reports/${code}`).expect(200)).body.data as Def;
+      const columns = def.columns.map((c) => c.key);
+      const body = { columns, filters: { period } };
+      const first = await run(code, { ...body, pageSize: 100 }, who);
+      const name = `${who} ${code} ${JSON.stringify(period)}`;
+      expect(first.rows.length, name).toBe(first.pagination.total);
+      for (const key of SUMS[code] ?? []) {
+        if (!(key in first.totals.cells)) continue;
+        const why = new Set(first.rows.map((r) => r.reasons?.[key]));
+        const sum = first.rows.reduce((n, r) => n.plus((r.cells[key] as string | null) ?? 0), new Prisma.Decimal(0));
+        const reason =
+          ['RETENTION', 'BUILDING'].find((x) => why.has(x)) ?? (sum.isZero() && why.has('SCOPE') && 'SCOPE');
+        const total = [first.totals.cells[key], first.totals.reasons?.[key]];
+        const wanted = [
+          reason ? null : sum.toFixed(['distance', 'expenses'].includes(key) ? 2 : 0),
+          reason || undefined,
+        ];
+        expect(total, `${name} ${key}`).toEqual(wanted);
+        if (key === 'stops') seen.add(`${code} ${reason || (sum.isZero() ? 'nothing' : 'sum')}`);
+      }
+      const same = ({ totals, chart, pagination }: Run) => ({ totals, chart, total: pagination.total });
+      for (const { key } of def.columns.filter((c) => c.sortable))
+        for (const dir of ['ASC', 'DESC'])
+          expect(
+            same(await run(code, { ...body, sort: { key, dir }, pageSize: 100 }, who)),
+            `${name} by ${key}`,
+          ).toEqual(same(first));
+    };
+    const codes = ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05', 'RPT-06', 'RPT-07'];
+    for (const who of ['admin', 'narrow', 'lead'])
+      for (const code of codes) for (const period of [WEEK, BOTH]) await check(who, code, period);
+    // a day with a distance whose record of the stops is gone: their total is not known, whatever orders the rows
+    const at = { tenantId: org.tenantId, userId: org.p.P1!, date: new Date(`${RPT.before}T00:00:00Z`) };
+    const { id } = await h.owner.locationDailySummary.findFirstOrThrow({ where: at });
+    const move = (date: Date) => h.owner.locationDailySummary.update({ where: { id }, data: { date } });
+    await move(new Date('2020-01-01T00:00:00Z'));
+    try {
+      for (const who of ['admin', 'narrow']) for (const code of ['RPT-05', 'RPT-06']) await check(who, code, BOTH);
+    } finally {
+      await move(at.date);
+    }
+    expect([...seen].sort()).toEqual(['RPT-05 RETENTION', 'RPT-05 sum', 'RPT-06 RETENTION', 'RPT-06 sum']);
+  }, 300_000);
+
+  it('the totals of a file hold the stops too, in every order', async () => {
+    const columns = ['day', 'person', 'done', 'distance', 'stops'];
+    for (const key of columns) {
+      const body = { columns, sort: { key, dir: 'ASC' }, filters: { period: BOTH, nodeId: org.n.RX } };
+      const [screen, out] = [await run('RPT-05', body), await file('admin', 'RPT-05', body, 5)];
+      expect(out.totals.cells, key).toEqual(screen.totals.cells);
+      expect(out.totals.cells.stops, key).toBe('3');
+    }
   });
 
   it('the rights of the file are those of the screen', async () => {

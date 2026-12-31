@@ -30,7 +30,8 @@ import {
   MAX_OPENINGS,
   type OpeningBits,
 } from './source.js';
-import { customersStillOpen, scopeHashOf, withoutNestedLoops } from './subjects.js';
+import { customersStillOpen, scopeHashOf } from './subjects.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import type { ExportCell, ExportColumn } from './table.js';
 
 const ASKED = ExportReportRequest.omit({ format: true, locale: true });

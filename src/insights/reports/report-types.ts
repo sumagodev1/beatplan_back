@@ -6,7 +6,7 @@ import type { PositionSql } from '../../rbac/position-access.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
-import type { Filters, Paths } from '../kpi/figure-reader.js';
+import type { Areas, Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 /** Code of the rows without a value, where a definition has a text for them ("No outcome") */
@@ -157,6 +157,13 @@ export type ReportRun = {
    * fast and decides nothing: who may see a row is checked by the reader all the same.
    */
   only?: readonly string[] | null;
+  /** The nodes below the asked places (`FigureReader.withAreas`) */
+  areas?: Areas;
+  /**
+   * Columns that the statement itself needs of every row, not only of those it shows: they order the rows, are added up,
+   * or draw the chart (`neededBy`). A column of `lateColumns` that is not among them may be left out by `source`
+   */
+  needs: ReadonlySet<string>;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */
   ready: boolean;
   /**
@@ -165,8 +172,14 @@ export type ReportRun = {
    */
   inside?: (f: FactPlace) => Prisma.Sql;
 };
-/** `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7) */
-export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & { paths?: Paths };
+/**
+ * `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7).
+ * `lookedUp`: the trees whose place is `placeOn` for this person and day; what the run knows about people then answers it.
+ */
+export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & {
+  paths?: Paths;
+  lookedUp?: readonly string[];
+};
 /** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
 export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 
@@ -254,7 +267,10 @@ type DatasetBase = {
    * true when its value alone would make the row. Such a value counts only for whoever may see it.
    */
   presence?: { always: string; also: Readonly<Record<string, string>> };
-  /** Columns that are only made for the rows of a page or a batch, by `late` */
+  /**
+   * Columns that are only made for the rows of a page or a batch, by `late`. One that is also in `columns` is delivered
+   * by `source` too, with its reason, whenever the statement needs it (`ReportRun.needs`)
+   */
   lateColumns?: readonly string[];
   /** Further columns of `source` that only `late` and `daysOf` read; they never reach an answer */
   extra?: readonly Extra[] | ((run: ReportRun) => readonly Extra[]);

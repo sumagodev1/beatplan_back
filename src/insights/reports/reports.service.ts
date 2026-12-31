@@ -46,6 +46,8 @@ import {
   ReportReader,
   type Sort,
   type Totals,
+  addedUp,
+  orderedBy,
   worse,
 } from './report-reader.js';
 import type {
@@ -387,6 +389,17 @@ export class ReportsService {
         ),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
+        // the screen reads them again in the state of its answer (`answer`); the batches of a file prepare anew
+        ...(purpose === 'EXPORT'
+          ? { areas: await this.reader.areas(tx, { filters: ids, days: { from: days.from, to: days.to } }, c.today) }
+          : {}),
+        needs: new Set([
+          ...orderedBy(def, ds, sort),
+          ...addedUp(shown),
+          ...(def.chart ? [def.chart.by, ...def.chart.series] : []),
+          // rows made of other rows need what these are made of
+          ...(ds.groups?.of.columns ?? []),
+        ]),
         ready: await this.reader.structureReady(tx, { filters: ids }),
       },
       ds,
@@ -448,8 +461,9 @@ export class ReportsService {
 
   private async answer(tx: Tx, p: ReportPlan, input: RunInput): Promise<Answer> {
     await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(this.config.REPORT_TIMEOUT_MS)}, true)`;
-    // the plan may be older than this state of the database: its clock is the one of the answer
-    const report = { ...p.report, run: { ...p.report.run, c: p.c } };
+    // the plan may be older than this state of the database: its clock is the one of the answer, and its places are read now
+    const asked = { ...p.report.run, c: p.c };
+    const report = { ...p.report, run: { ...asked, areas: await this.reader.areas(tx, asked, p.c.today) } };
     const { run, ds, texts, sort } = report;
     const rows = await this.reader.rows(tx, run, ds, input.q);
     const drawn = this.chartOf(run);
@@ -615,8 +629,11 @@ export class ReportsService {
     customerIds: string[];
     next: ReportCursor | null;
   }> {
-    const run = { ...forFile(report).run, days: o.part ?? report.run.days };
+    const { run: base } = forFile(report);
     const { ds } = report;
+    // a batch is only in order: the totals of a file are asked for on their own
+    const needs = new Set([...orderedBy(base.def, ds, report.sort), ...(ds.groups?.of.columns ?? [])]);
+    const run = { ...base, days: o.part ?? base.days, needs };
     await this.whole(tx, run, ds);
     const rows = await this.reader.rows(tx, run, ds, o.q);
     const page = await this.reader.page(tx, run, ds, rows, {
@@ -646,7 +663,17 @@ export class ReportsService {
   private async cells(tx: Tx, report: PreparedRun, rows: RawRow[]): Promise<Answer['rows']> {
     const { run, ds } = report;
     if (!rows.length) return [];
-    if (ds.late && run.columns.some((c) => ds.lateColumns?.includes(c.key))) await ds.late(run, tx, rows);
+    if (ds.late && run.columns.some((c) => ds.lateColumns?.includes(c.key))) {
+      const closed = rows.map((r) => ds.lateColumns!.filter((k) => r.reasons[k] === 'SCOPE'));
+      await ds.late(run, tx, rows);
+      // what is closed to the caller stays closed, whatever was read for the row
+      rows.forEach((r, i) => {
+        for (const k of closed[i]!) {
+          r.values[k] = null;
+          r.reasons[k] = 'SCOPE';
+        }
+      });
+    }
     await this.kpiCells(tx, report, rows);
     const nodes = run.columns.some((c) => c.type === 'PERSON')
       ? await this.reader.nodes(tx, run, rows)

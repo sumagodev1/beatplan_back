@@ -12,7 +12,7 @@ import { FigureEngine } from '../../kpi/figure-engine.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { among, ReportDatasets } from '../report-datasets.js';
-import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
+import { dailyFacts, factColumn, locationSummaries, summaryGap, worstOf } from '../report-facts.js';
 import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
@@ -37,6 +37,27 @@ function fixes(run: ReportRun, tx: Tx, rows: readonly RawRow[]): Promise<Fix[]> 
 }
 
 /**
+ * Customers `c` in the square of `near` meters around each position. The sides are finished columns (OFFSET 0): under row
+ * level security only so they go into the index, else every position is compared with every customer (see gapsSql).
+ */
+export const nearSql = (
+  list: readonly { lat: number; lng: number }[],
+  near: number,
+  visible: Prisma.Sql,
+): Prisma.Sql => {
+  const side = Prisma.sql`${near / 110_000}::float8`;
+  return Prisma.sql`
+      SELECT x.i::int, c.name, c.lat, c.lng
+        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
+       CROSS JOIN LATERAL (SELECT x.lat - ${side} AS south, x.lat + ${side} AS north,
+                                  x.lng - ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS west,
+                                  x.lng + ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS east OFFSET 0) o
+        JOIN customers c ON c.deleted_at IS NULL AND c.lat BETWEEN o.south AND o.north AND c.lng BETWEEN o.west AND o.east
+       WHERE ${visible}
+       ORDER BY x.i, c.name, c.id`;
+};
+
+/**
  * Names of the places: the nearest customer within `nearMeters` that the caller may open, else the smallest territory
  * around the position that they may open, else nothing. Coordinates never leave this function (§4.1).
  */
@@ -48,15 +69,9 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   const { permissions, modules } = run.c.viewer;
   if (list.length && near > 0 && modules.has('customers') && permissions.has(PERM.customerView)) {
     const v = access.figures.scope.visible(run.c.auth, [PERM.customerView], 'all');
-    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>`
-      SELECT x.i::int, c.name, c.lat, c.lng
-        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
-        JOIN customers c ON c.deleted_at IS NULL
-         AND c.lat BETWEEN x.lat - ${near / 110_000}::float8 AND x.lat + ${near / 110_000}::float8
-         AND c.lng BETWEEN x.lng - ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-                       AND x.lng + ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-       WHERE ${access.figures.scope.customerSql(v, 'c')}
-       ORDER BY x.i, c.name, c.id`;
+    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>(
+      nearSql(list, near, access.figures.scope.customerSql(v, 'c')),
+    );
     const best = new Map<number, number>();
     for (const c of found) {
       const f = list[c.i - 1]!;
@@ -111,6 +126,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
   lateColumns: ['first_place', 'last_place'],
   filters: ['mock'],
   figures: true,
+  once: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
     const why = summaryGap(run);
@@ -122,7 +138,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
              f."distance_km__r" AS "distance__r", ${Prisma.join(cols, ', ')},
              COALESCE(s.samples > 0 OR f.distance_km > 0, FALSE) AS "__shown"
         FROM ${dailyFacts(run, ['distance_km'])} f
-        LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+        LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
        ${run.own.mock === true ? Prisma.sql`WHERE s.mock_count > 0` : Prisma.empty}`;
   },
   async late(run, tx, rows) {
@@ -238,7 +254,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
     // asked for a reason, a day whose gaps nobody knows (any more or yet) may be a row or not
     presence: { always: '__shown', also: {} },
     unsure: '__open',
-    once: (run) => reasonsOf(run) !== null,
+    once: true,
     // a file takes only stored gaps, and those of today: the step `gaps` is filling the others
     async waits(run, tx) {
       if (!reasonsOf(run)) return false;
@@ -294,7 +310,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                      CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
                    ${storedInterval('f')} AS "__sec", ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
                    ${totals.length ? Prisma.join(totals, '') : Prisma.empty}
-              FROM ${daily} f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+              FROM ${daily} f LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
               ${hits ?? Prisma.empty}
              WHERE ${base} ${hits ? Prisma.sql`AND (hit.user_id IS NOT NULL OR ${open} IS NOT NULL)` : Prisma.empty}) x`;
     },
