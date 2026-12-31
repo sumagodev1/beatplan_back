@@ -534,7 +534,10 @@ export class FiguresService {
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }
 
-  /** Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. */
+  /**
+   * Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. The
+   * days stand at the facts too: PostgreSQL does not conclude them from the marks and would read every month there is.
+   */
   private marksSql(p: FigurePlan, days: Days): Prisma.Sql {
     const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit: null };
     const placed = (tree: string) => Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
@@ -551,6 +554,7 @@ export class FiguresService {
     const now = within(placed(REPORTING_TREE), placed(TERRITORY_TREE));
     return Prisma.sql`kpi_dirty_marks m
         LEFT JOIN kpi_daily_facts f ON f.user_id = m.user_id AND f.date = m.date AND f.edition = 'LIVE'
+             AND f.date BETWEEN ${days.from}::date AND ${days.to}::date
        WHERE m.date BETWEEN ${days.from}::date AND ${days.to}::date AND (${stored} OR ${now})`;
   }
 
