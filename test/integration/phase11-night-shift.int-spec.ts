@@ -266,6 +266,52 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
     expect(await alerts(SUN, at(SUN, '23:00'))).toMatchObject({ offline: 0, gpsOff: 0 });
   });
 
+  it('no OFFLINE right after the start: it counts from the hours or the start of field work, with that time', async () => {
+    const org = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+    const alerts = async (now: Date) => {
+      await h.owner.trackingAlert.deleteMany({ where: { tenantId: A.tenantId } });
+      await h.app
+        .get(PrismaService)
+        .withTenant(A.tenantId, (tx) => h.app.get(TrackingAdminService).offlineAlerts(tx, A.tenantId, MON, '', now));
+      return (await h.owner.trackingAlert.findMany({ where: { tenantId: A.tenantId } })).map((x) => [
+        x.kind,
+        x.startedAt.toISOString(),
+        (x.details as { minutes?: number }).minutes,
+      ]);
+    };
+    // the last position is of the day before
+    await h.owner.locationLatest.deleteMany({ where: { tenantId: A.tenantId } });
+    await setGps({ ...NONE, offlineAlertMinutes: 30 });
+    await attend(SAT, at(SAT, '09:00'), at(SAT, '18:00'));
+    await kept(at(SAT, '17:00'));
+    await setGps({ workWindowOnly: true, trackingStart: '09:00', trackingEnd: '19:00', offlineAlertMinutes: 30 });
+    const { id } = await attend(MON, at(MON, '07:00'), null);
+    expect(await alerts(at(MON, '09:01'))).toEqual([]);
+    expect(await alerts(at(MON, '09:31'))).toEqual([['OFFLINE', at(MON, '09:00').toISOString(), 31]]);
+    // the step "start field work"
+    const pd = (await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).policyDefaults as Record<
+      string,
+      Prisma.InputJsonObject
+    >;
+    await h.owner.tenant.update({
+      where: { id: A.tenantId },
+      data: { policyDefaults: { ...pd, attendance: { ...(pd.attendance ?? {}), startFieldWorkStep: true } } },
+    });
+    await h.owner.attendanceDay.update({
+      where: { id },
+      data: { checkInAt: at(MON, '10:00'), fieldWorkStartedAt: at(MON, '12:00') },
+    });
+    try {
+      expect(await alerts(at(MON, '12:01'))).toEqual([]);
+      expect(await alerts(at(MON, '12:40'))).toEqual([['OFFLINE', at(MON, '12:00').toISOString(), 40]]);
+    } finally {
+      await h.owner.tenant.update({
+        where: { id: A.tenantId },
+        data: { policyDefaults: org.policyDefaults as Prisma.InputJsonObject },
+      });
+    }
+  });
+
   it('hours inside one day and working nights: as before', async () => {
     await setGps({ workWindowOnly: true, trackingStart: '09:00', trackingEnd: '19:00' });
     await attend(SAT, at(SAT, '08:30'), at(SUN, '12:00'));
