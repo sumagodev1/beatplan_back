@@ -264,10 +264,11 @@ describeDb(`Phase 11 stress — B10: shortfall of ${PEOPLE} people, platform rep
       expect(times[name]).toBeLessThanOrEqual(limit);
     };
 
-    it('RPT-19, first page with totals, 30 days and 400 days ≤ 2 s', async () => {
+    it('RPT-19, first page with totals, 30 days and 366 days ≤ 2 s', async () => {
       await p95('rpt19', ceiling('PLATFORM_REPORT', 2_000), `/rpt-19?industry=${industry}`);
       const to = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-      const from = new Date(Date.now() - (USAGE_DAYS - 10) * 86_400_000).toISOString().slice(0, 10);
+      // the longest period a report takes: 366 days
+      const from = new Date(Date.now() - 366 * 86_400_000).toISOString().slice(0, 10);
       await p95('rpt19long', ceiling('PLATFORM_REPORT', 2_000), `/rpt-19?industry=${industry}&from=${from}&to=${to}`);
     });
 
