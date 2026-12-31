@@ -623,7 +623,9 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     const prisma = h.app.get(PrismaService);
     await h.owner.user.update({ where: { id: ids.subshare! }, data: { status: 'EXITED' } });
     await prisma.withTenant(org.tenantId, (tx) =>
-      h.app.get(UserLifecycleHooks).emit(tx, { tenantId: org.tenantId, userIds: [ids.subshare!], change: 'DEACTIVATED' }),
+      h.app
+        .get(UserLifecycleHooks)
+        .emit(tx, { tenantId: org.tenantId, userIds: [ids.subshare!], change: 'DEACTIVATED' }),
     );
     const moved = await h.owner.savedReportView.findUniqueOrThrow({ where: { id: one.id } });
     expect([moved.ownerUserId, moved.name, moved.deletedAt]).toEqual([null, 'Team days (2)', null]);
