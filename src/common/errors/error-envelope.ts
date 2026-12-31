@@ -7,6 +7,7 @@ import {
   CommitOutcomeUnknownError,
   isDatabaseBusy,
   isExclusionViolation,
+  isInvalidText,
   isSerializationFailure,
   isUniqueViolation,
 } from '../prisma-errors.js';
@@ -82,6 +83,16 @@ export function toErrorEnvelope(
   if (isExclusionViolation(exception)) {
     return {
       ...build('CONFLICT', 'The dates overlap an existing record', { reason: 'OVERLAPPING_ASSIGNMENT' }),
+      unexpected: false,
+    };
+  }
+  // A NUL character the database cannot store (P11-B197 review F2): the request is wrong, not the server. The message
+  // and the details name no value.
+  if (isInvalidText(exception)) {
+    return {
+      ...build('VALIDATION_FAILED', 'The request contains a character that cannot be stored', {
+        reason: 'INVALID_CHARACTER',
+      }),
       unexpected: false,
     };
   }

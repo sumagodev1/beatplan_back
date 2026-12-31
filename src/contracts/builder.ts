@@ -259,13 +259,23 @@ export const ReportQueryResult = z
      */
     restricted: z.boolean(),
     period: z.object({ from: z.string(), to: z.string() }).nullable(),
-    chart: z.object({ points: z.array(z.object({ x: BuilderCell, y: z.array(z.string().nullable()) })) }).nullable(),
+    chart: z
+      .object({
+        /**
+         * The series in the order of `y` of each point: `key` = the key of the aggregate's column in THIS answer (a run of
+         * a stored view keeps the places of its aggregates, `aggregate:<n>` of the saved query, also when some are left out
+         * for the reader; a series on a left-out total is absent, never moved to another one), with its label
+         */
+        series: z.array(z.object({ key: z.string(), label: z.string() })),
+        points: z.array(z.object({ x: BuilderCell, y: z.array(z.string().nullable()) })),
+      })
+      .nullable(),
   })
   .meta({ id: 'ReportQueryResult' });
 
 // ───────────────────────────── saved views (§5.4) ─────────────────────────────
 
-const ViewName = z.string().trim().min(1).max(120);
+const ViewName = PlainText.trim().min(1).max(120);
 /** STANDARD: a standard report with its columns and filters, as its run request without paging */
 export const StandardViewQuery = z
   .object({
@@ -281,7 +291,7 @@ export const SavedViewWrite = z
   .discriminatedUnion('source', [
     z.object({ source: z.literal('BUILDER'), name: ViewName, query: ReportQuery }).strict(),
     z
-      .object({ source: z.literal('STANDARD'), name: ViewName, report: z.string().max(32), query: StandardViewQuery })
+      .object({ source: z.literal('STANDARD'), name: ViewName, report: PlainText.max(32), query: StandardViewQuery })
       .strict(),
   ])
   .meta({ id: 'SavedViewWrite' });
@@ -341,6 +351,13 @@ export const SavedView = z
   })
   .meta({ id: 'SavedView' });
 export const SavedViewList = z.object({ views: z.array(SavedView) }).meta({ id: 'SavedViewList' });
+/**
+ * The roles a view may be shared with (P11-B201): active roles of the organization, id and name only, for the share
+ * dialog of a holder of report.view.share who may not read the roles (role.record.view), e.g. the Business Head.
+ */
+export const SavedViewShareRoles = z
+  .object({ roles: z.array(z.object({ id: z.string(), name: z.string() })) })
+  .meta({ id: 'SavedViewShareRoles' });
 export const SavedViewCopied = z
   .object({
     view: SavedView,

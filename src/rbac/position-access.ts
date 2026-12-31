@@ -190,9 +190,14 @@ export function distanceOverSql(d: Prisma.Sql, result: Prisma.Sql, exact: Prisma
       AND (${d})::numeric > ${limitM}::numeric)`;
 }
 
-/** A name that holds a position or its accuracy: lat, lng, lon, latitude, longitude, accuracy(M), and …Lat / …Lng. */
+/**
+ * A name that holds a position or its accuracy: lat, lng, lon, latitude, longitude, accuracy(M), gps, gps_location,
+ * coords, coordinates, a numbered one (lat2, latitude_1, lng_2), and …Lat / …Lng / …Lon / …Long / …Latitude /
+ * …Longitude with a capital or after `_` (the web makes `shop_latitude` of "Shop latitude"). Harmless words stay: a
+ * shelf's `position`, `long_description` / `longDescription`, `geo` of a region, `belong`, `along` (position-access.spec).
+ */
 const POSITION_NAME =
-  /^(lat|lng|lon|latitude|longitude|accuracy|accuracyM|accuracy_m)$|(Lat|Lng|Lon|Latitude|Longitude|AccuracyM|_lat|_lng|_accuracy_m)$/;
+  /^(lat|lng|lon|latitude|longitude|accuracy|accuracyM|accuracy_m|gps|gps_location|gpsLocation|coords|coordinates)$|^(lat|lng|lon|long|latitude|longitude)_?[0-9]+$|(Lat|Lng|Lon|Long|Latitude|Longitude|AccuracyM|_lat|_lng|_lon|_long|_latitude|_longitude|_accuracy_m)$/;
 export const isPositionName = (k: string): boolean => POSITION_NAME.test(k);
 
 /**
@@ -213,6 +218,12 @@ const PLACE_EXTRA = new Set([
 ]);
 const LAT_KEY = /^(lat|latitude)$/i;
 const LNG_KEY = /^(lng|lon|long|longitude)$/i;
+/**
+ * A key under which a single value is taken as a position wherever the record belongs to a person: a position name
+ * (`isPositionName`) or a longitude name (`long`, `lon`, `longitude`). `hidePositions` hides `long` only beside a
+ * latitude; a column of the report builder stands alone, so it takes the stricter reading (P11-B192).
+ */
+export const isPlaceKey = (k: string): boolean => isPositionName(k) || LNG_KEY.test(k);
 /** A number written as text ("19.99"), as an old upload or a document from outside may hold it */
 const numericText = (y: unknown): boolean => typeof y === 'string' && y.trim() !== '' && Number.isFinite(Number(y));
 /**

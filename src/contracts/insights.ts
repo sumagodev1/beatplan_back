@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels, PageQuery } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery, PlainText } from './common.js';
 import { CustomersQuery } from './customers.js';
 
 /** Phase 11 contracts (PHASE11_CONTRACT §8.2): KPI definitions and the measure catalogue. */
@@ -275,7 +275,7 @@ export const KpiBreakdownRequest = z
     /** Only the organization by CHILD_NODES: whose top nodes; ORG_REPORTING when left out */
     tree: z.enum(['ORG_REPORTING', 'TERRITORY']).optional(),
     /** Code or name of the row; not with DAY */
-    q: z.string().trim().min(1).max(80).optional(),
+    q: PlainText.trim().min(1).max(80).optional(),
     /** VALUE needs `code`, one of `codes` */
     sort: z
       .object({ by: z.enum(['NAME', 'DATE', 'VALUE']), code: KpiCode.optional(), dir: z.enum(['ASC', 'DESC']) })
@@ -424,7 +424,7 @@ export const FilterOptionsQuery = z.object({
   key: z.string().min(1).max(2000).optional(),
   kind: z.enum(FILTER_KINDS),
   /** Only code and name are searched */
-  q: z.string().trim().min(1).max(80).optional(),
+  q: PlainText.trim().min(1).max(80).optional(),
   /** Names for a choice (at most 50 ids with commas), instead of q and page */
   ids: z
     .string()
@@ -629,9 +629,9 @@ export const ReportRunRequest = z
       .strict()
       .optional(),
     /** Only names and codes are searched */
-    q: z.string().trim().min(1).max(80).optional(),
+    q: PlainText.trim().min(1).max(80).optional(),
     /** `key` of a row: the answer has the rows behind it, with the columns of `detail` */
-    groupKey: z.string().min(1).max(80).optional(),
+    groupKey: PlainText.min(1).max(80).optional(),
     page: z.number().int().min(1).max(100_000).default(1),
     pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
   })

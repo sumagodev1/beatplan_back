@@ -206,3 +206,30 @@ export function isRetryableDbError(e: unknown): boolean {
     )
   );
 }
+
+/**
+ * Text that PostgreSQL cannot store (P11-B197 review F2): a NUL character in a string (SQLSTATE 22021, invalid byte
+ * sequence) or in JSON (22P05, unsupported Unicode escape `\u0000`), also as a nested driver-adapter error or the
+ * cause of another error. A request answers 400 for it; nothing of the value goes into the answer or the log.
+ */
+export function isInvalidText(e: unknown, depth = 0): boolean {
+  if (typeof e !== 'object' || e === null || depth > 3) return false;
+  const codes = ['22021', '22P05'];
+  const code = (e as { code?: unknown }).code;
+  if (typeof code === 'string' && codes.includes(code)) return true;
+  const meta = (e as { meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  const adapterCode = meta?.driverAdapterError?.cause?.originalCode;
+  if (
+    (typeof meta?.code === 'string' && codes.includes(meta.code)) ||
+    (typeof adapterCode === 'string' && codes.includes(adapterCode))
+  )
+    return true;
+  const msg = (e as { message?: unknown }).message;
+  if (
+    typeof msg === 'string' &&
+    (msg.includes('invalid byte sequence for encoding "UTF8": 0x00') ||
+      msg.includes('unsupported Unicode escape sequence'))
+  )
+    return true;
+  return isInvalidText((e as { cause?: unknown }).cause, depth + 1);
+}

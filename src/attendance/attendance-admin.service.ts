@@ -58,6 +58,47 @@ export function leaveDayOf(
   return (part ? part !== 'FULL' : d.note === 'HALF_DAY') ? 0.5 : 1;
 }
 
+/**
+ * P11-B199: the absence of a day in days, as the register's totals count it (§2.9, P11-B94): a day whose primary status
+ * is ABSENT counts its KPI reading (1, or 0.5 beside an approved half-day leave; nothing on a day that is no working day
+ * of the person); a half-day leave that was not worked counts its other half (0.5). null for any other day.
+ */
+export function absentDayOf(
+  d: AttendanceDay,
+  m: AttMasters,
+  leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>,
+  absentFacts: Map<string, AttendanceFact>,
+): number | null {
+  if (!d.statusCode) return null;
+  if (m.kindOfCode.get(d.statusCode) === 'ABSENT') {
+    const f = absentFacts.get(`${d.userId}|${dateToDay(d.date)}`);
+    if (f && !f.working_day) return null;
+    const n = f ? f.absent_days : 1;
+    return n > 0 ? n : null;
+  }
+  const amount = leaveDayOf(d, m, leave);
+  return amount !== null && amount < 1 ? 1 - amount : null;
+}
+
+/**
+ * The leave of a day in the attendance file, as the register's totals count it: a day whose primary status is ABSENT
+ * counts the approved leave of its KPI reading (a full-day leave closed ABSENT: 1 here and nothing in `absent_days`; a
+ * half-day leave 0.5 in each), any other day `leaveDayOf`. Each day is in a column once, the sums of the file equal
+ * `leaveDays` and `absentDays` of the register (review of P11-B199).
+ */
+export function fileLeaveDayOf(
+  d: AttendanceDay,
+  m: AttMasters,
+  leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>,
+  absentFacts: Map<string, AttendanceFact>,
+): number | null {
+  if (d.statusCode && m.kindOfCode.get(d.statusCode) === 'ABSENT') {
+    const f = absentFacts.get(`${d.userId}|${dateToDay(d.date)}`);
+    return f && f.working_day && f.leave_days > 0 ? f.leave_days : null;
+  }
+  return leaveDayOf(d, m, leave);
+}
+
 /** The half of an approved half-day leave (§2.9 `leavePart`); null = none or a full day. */
 function halfPart(part: 'FULL' | 'MORNING' | 'AFTERNOON' | undefined): 'MORNING' | 'AFTERNOON' | null {
   return part === 'MORNING' || part === 'AFTERNOON' ? part : null;
@@ -557,12 +598,21 @@ export class AttendanceAdminService {
             'worked_minutes',
             'late_minutes',
             'flags',
-            // Phase 11 (last column, additive): the day's leave in days when it was not worked — 1 or 0.5
+            // Phase 11 (last column, additive): the day's leave in days when it was not worked — 1 or 0.5; an ABSENT
+            // day its approved leave as the register counts it
             'leave_days',
+            // P11-B199 (last column, additive): the day's absence in days, as the register's totals — 1 or 0.5
+            'absent_days',
           ].join(','),
         ];
         const masters = await this.ctx.masters(tx);
         const leave = await this.ctx.leaveParts(tx, ids, input.from, input.to);
+        // the KPI reading of the ABSENT days (working day? half-day leave beside it?), per chunk of people
+        const absentFacts = new Map<string, AttendanceFact>();
+        for (let i = 0; i < ids.length; i += EXPORT_CHUNK) {
+          const chunk = ids.slice(i, i + EXPORT_CHUNK).flatMap((id) => by.get(id) ?? []);
+          for (const [k, v] of await this.absentDays(tx, auth.tenantId, chunk, masters)) absentFacts.set(k, v);
+        }
         for (const r of rows)
           for (const d of by.get(r.id) ?? [])
             lines.push(
@@ -578,7 +628,8 @@ export class AttendanceAdminService {
                 d.workedMinutes,
                 d.lateMinutes,
                 d.flags.join('|'),
-                leaveDayOf(d, masters, leave),
+                fileLeaveDayOf(d, masters, leave, absentFacts),
+                absentDayOf(d, masters, leave, absentFacts),
               ]
                 .map(esc)
                 .join(','),

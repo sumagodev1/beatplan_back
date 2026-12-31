@@ -137,6 +137,7 @@ const visit: DatasetDef = {
   viewKeys: [PERM.visitView],
   owner: personOwner(),
   customTarget: 'visit',
+  customPlaces: 'PERSON',
   source: (ctx) => Prisma.sql`SELECT v.*, v.id::text AS __key, v.user_id AS __user, v.id AS __id,
         v.created_at AS __created, v.custom_data AS __custom
       FROM visits v WHERE v.tenant_id = ${t(ctx)} AND v.deleted_at IS NULL`,
@@ -294,6 +295,7 @@ const task: DatasetDef = {
   viewKeys: [PERM.taskView],
   owner: personOwner(),
   customTarget: 'task',
+  customPlaces: 'NONE',
   source: (ctx) => Prisma.sql`SELECT k.*, k.id::text AS __key, k.assignee_user_id AS __user, k.id AS __id,
         k.created_at AS __created, k.custom_data AS __custom
       FROM tasks k WHERE k.tenant_id = ${t(ctx)} AND k.deleted_at IS NULL`,
@@ -336,6 +338,7 @@ const expenseClaim: DatasetDef = {
   viewKeys: [PERM.expClaimView],
   owner: personOwner(),
   customTarget: 'claim',
+  customPlaces: 'PERSON',
   source: (ctx) => Prisma.sql`SELECT e.*, e.id::text AS __key, e.user_id AS __user, e.id AS __id,
         e.created_at AS __created, e.custom_data AS __custom
       FROM expense_claims e WHERE e.tenant_id = ${t(ctx)} AND e.deleted_at IS NULL`,

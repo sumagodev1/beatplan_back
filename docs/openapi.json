@@ -42219,6 +42219,62 @@
         ]
       }
     },
+    "/api/v1/reports/views/share-roles": {
+      "get": {
+        "operationId": "ViewsController_shareRoles",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewShareRoles"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Roles a view may be shared with: active roles of the organization, id and name (report.view.share; P11-B201)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
     "/api/v1/reports/views/{id}": {
       "get": {
         "operationId": "ViewsController_get",
@@ -88952,6 +89008,12 @@
             "items": {
               "$ref": "#/components/schemas/TransitionLogEntry"
             }
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -97126,6 +97188,24 @@
             "nullable": true,
             "type": "object",
             "properties": {
+              "series": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label"
+                  ]
+                }
+              },
               "points": {
                 "type": "array",
                 "items": {
@@ -97150,6 +97230,7 @@
               }
             },
             "required": [
+              "series",
               "points"
             ]
           }
@@ -97501,6 +97582,32 @@
         },
         "required": [
           "views"
+        ]
+      },
+      "SavedViewShareRoles": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "roles"
         ]
       },
       "SavedViewCopied": {

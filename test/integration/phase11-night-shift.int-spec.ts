@@ -423,6 +423,22 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
         expect(await stored(MON)).toEqual(['06:00-07:00']);
         expect(await timeline(MON)).toEqual(['06:00-07:00']);
         expect(await report(MON)).toEqual(['1 60 30']);
+        // a day stored without tracking (mode DISABLED, 0 expected minutes): no gaps on any screen, also after tracking
+        // is switched on again (a24b on f31bfc4)
+        await setGps({ ...NIGHT, mode: 'DISABLED' });
+        await facts(MON);
+        await setGps({ ...NIGHT, mode: 'PERIODIC' });
+        expect(await stored(MON)).toEqual([]);
+        expect(await timeline(MON)).toEqual([]);
+        // RPT-07 has no row for a day without tracking
+        expect(await report(MON)).toEqual([]);
+        // a day without a stored rule: the current policy decides (a24b on ce6a988)
+        await h.owner
+          .$executeRaw`UPDATE kpi_daily_facts SET tracking_rule = NULL WHERE tenant_id = ${A.tenantId}::uuid AND date = ${MON}::date`;
+        await setGps({ ...NIGHT, mode: 'DISABLED' });
+        expect(await timeline(MON)).toEqual([]);
+        await setGps({ ...NIGHT, mode: 'PERIODIC' });
+        expect(await timeline(MON)).toEqual(['06:00-07:00']);
       } finally {
         await h.owner.trackingAlert.deleteMany({ where: { tenantId: A.tenantId } });
       }

@@ -1,6 +1,6 @@
 import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -15,7 +15,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { FactsService } from '../insights/facts/facts.service.js';
+import { FactsService, SET_ASIDE } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
 import { MEASURES } from '../insights/kpi/catalogue.js';
 import { FiguresService } from '../insights/kpi/figures.service.js';
@@ -125,6 +125,8 @@ export function weekFigures(t: Record<string, number | null | string>) {
  */
 @Injectable()
 export class WeekClosureService implements OnModuleInit {
+  private readonly log = new Logger(WeekClosureService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly store: PlanStore,
@@ -257,18 +259,25 @@ export class WeekClosureService implements OnModuleInit {
     };
     // §2.6 / §2.7: the organization EXCLUSIVE — no facts job, request or refresh writes while the week is frozen
     await this.facts.lockOrganization(tx, tenantId);
+    // §2.4 `planned_to_date`: in a closure all days of the week count as past, also when it closes on its last day (the
+    // night job after weekCloseTime, an early closing by hand): the frozen facts are calculated as of the day after it
+    // (P11-B198). The period facts (coverage) go by the real day: their inputs are kept for good only once the week is
+    // over. The plan and visit measures of the live row of that last day are written again with the real day after
+    // the closed copy
+    const asOf = today > to ? today : addDays(to, 1);
     // 1. still planned → PENDING exceptions (bulk)
     const pending = await step('pending', () => this.exceptions.flagPendingBulk(tx, tenantId, from, to));
     // 2. the facts of the week from the sources, now, for everybody (never up to 5 minutes old); kept as they are
     //    before work is carried forward (§2.7 step 4)
-    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, today));
+    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, asOf, today));
     // 3. open missed / pending / absence work of the week → next week (system carry-forward)
     const carried = await step('carryForward', () =>
       this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today),
     );
     // 4. the CLOSED copy: the facts of step 2, carried forward = moved during the week + what this closure carried
     //    (the same rule as the live count, read after the carry); then the summary and the people's snapshots from it
-    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, today, pairs));
+    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, asOf, pairs));
+    if (asOf !== today) await step('lastDay', () => this.lastDayLive(tx, tenantId, today, pairs));
     const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period, 'CLOSED'));
     // 5. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
     const completed = await step('completePlans', () => this.completePlans(tx, tenantId, periodId, from, to, actorId));
@@ -386,7 +395,35 @@ export class WeekClosureService implements OnModuleInit {
    * organization, from the plans, visits, forms and customers (attendance, tasks, tracking and claims are not frozen),
    * in one statement per source; kept in temporary tables as they are before work is carried forward.
    */
-  private async writeWeekFacts(tx: Tx, tenantId: string, period: PlanningPeriod, today: IsoDay) {
+  /**
+   * P11-B198 (review): the live rows of the running last day were written as if the day were over; their plan and visit
+   * measures (the only ones the closure writes) are written again with the real day, in one statement per slice, without
+   * marks and without calculating the day in full. A failure here does not stop the closure: the day's marks are set
+   * aside (`failed:closure`), so step 7 leaves them and the facts job calculates the day later (its rollover).
+   */
+  private async lastDayLive(tx: Tx, tenantId: string, today: IsoDay, pairs: { userIds: string[]; days: IsoDay[] }) {
+    const userIds = pairs.userIds.filter((_, i) => pairs.days[i] === today);
+    if (!userIds.length) return 0;
+    await tx.$executeRawUnsafe('SAVEPOINT closure_last_day');
+    try {
+      const n = await this.facts.writeSources(tx, await this.facts.context(tx, tenantId, today), {
+        userIds,
+        days: userIds.map(() => today),
+      });
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT closure_last_day');
+      return n;
+    } catch (e) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT closure_last_day');
+      this.log.warn(`closure: the live facts of ${today} were left to the facts job: ${(e as Error).message}`);
+      await tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT f.tenant_id, f.user_id, f.date, ${`${SET_ASIDE}closure`} FROM kpi_daily_facts f
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date = ${today}::date`;
+      return 0;
+    }
+  }
+
+  private async writeWeekFacts(tx: Tx, tenantId: string, period: PlanningPeriod, asOf: IsoDay, today: IsoDay) {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
     const days: IsoDay[] = [];
@@ -398,7 +435,7 @@ export class WeekClosureService implements OnModuleInit {
       userIds: people.flatMap((u) => days.map(() => u.id)),
       days: people.flatMap(() => days),
     };
-    const c = await this.facts.context(tx, tenantId, today);
+    const c = await this.facts.context(tx, tenantId, asOf);
     // slice by slice, then every pair marked since the first slice once more in one statement (P11-B112): a change of
     // the week counts for every person it touches or, committed after that statement, for none of them (its mark makes
     // the live value differ: changed since the closure)
@@ -412,6 +449,7 @@ export class WeekClosureService implements OnModuleInit {
        WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${from}::date AND ${to}::date
          AND (f.working_day IS NULL OR f.tasks_due IS NULL OR f.approvals_decided IS NULL OR f.distance_km IS NULL
               OR f.expense_approved IS NULL)`;
+    // the real day (P11-B198 review): on the running last day the coverage inputs are not kept for good yet
     await this.periodFacts.writePeriod(
       (fn) => fn(tx),
       tenantId,
@@ -687,7 +725,8 @@ export class WeekClosureService implements OnModuleInit {
     // no `finally`: after an error the transaction is aborted, a DROP there would fail with 25P02 and hide the real cause;
     // the rollback removes the temporary tables anyway
     if (people.length) {
-      const c = await this.facts.context(tx, tenantId, today);
+      // what a closure now would freeze: on the last day all days of the week count as past (P11-B198)
+      const c = await this.facts.context(tx, tenantId, today === to ? addDays(to, 1) : today);
       // in slices and as one whole, as the closure (P11-B112)
       await this.facts.writeSourcesSteady(
         tx,

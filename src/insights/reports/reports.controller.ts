@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
-import { parseOrThrow } from '../../common/validation/parse.js';
+import { PlainParam, parseOrThrow } from '../../common/validation/parse.js';
 import { ReportRunRequest, ReportSettingsRequest } from '../../contracts/insights.js';
 import { ApiEnvelope, ApiZodBody } from '../../openapi/api-docs.js';
 import { authzOf } from '../../rbac/assert-permission.js';
@@ -49,7 +49,7 @@ export class ReportsController {
       'organization; 403 FORBIDDEN or MODULE_NOT_ENABLED: a key or module is missing',
   })
   @ApiEnvelope('ReportDefinition')
-  async definition(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code') code: string) {
+  async definition(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code', PlainParam) code: string) {
     return this.reports.definition(auth, authzOf(req), await this.modules(req), code);
   }
 
@@ -62,7 +62,12 @@ export class ReportsController {
   })
   @ApiZodBody('ReportRunRequest')
   @ApiEnvelope('ReportResult')
-  async run(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code') code: string, @Body() body: unknown) {
+  async run(
+    @Auth() auth: AuthContext,
+    @Req() req: GuardedRequest,
+    @Param('code', PlainParam) code: string,
+    @Body() body: unknown,
+  ) {
     const input = parseOrThrow(ReportRunRequest, body);
     return this.reports.run(auth, authzOf(req), await this.modules(req), code, input);
   }
@@ -98,7 +103,7 @@ export class ReportSettingsController {
   })
   @ApiZodBody('ReportSettingsRequest')
   @ApiEnvelope('ReportSettings')
-  update(@Auth() auth: AuthContext, @Param('code') code: string, @Body() body: unknown) {
+  update(@Auth() auth: AuthContext, @Param('code', PlainParam) code: string, @Body() body: unknown) {
     return this.settings.update(auth, code, parseOrThrow(ReportSettingsRequest, body));
   }
 }

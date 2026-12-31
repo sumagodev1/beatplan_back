@@ -316,17 +316,20 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     }
   });
 
-  it('§5.4 no permission for one field: the column is left out; a filter, group or sort on it is refused', async () => {
+  it('§5.4 no permission for one field: the column, a group or sort is left out (P11-B202); a filter on it is refused', async () => {
     const lat = 'Check-in latitude';
     const col = await save('owner', builderView({ columns: [{ field: 'date' }, { field: 'check_in_lat' }] }, shared));
     const r = await run('lead', col.id);
     expect(r.builder.hiddenFields).toEqual([lat]);
     expect(r.builder.columns.map((c: { key: string }) => c.key)).not.toContain('check_in_lat');
     expect((await run('owner', col.id)).builder.hiddenFields).toEqual([]);
-    for (const q of [
-      { columns: [{ field: 'date' }], filters: [{ field: 'check_in_lat', op: 'isNotEmpty' }] },
-      { columns: [{ field: 'date' }], sort: [{ by: 'check_in_lat', dir: 'ASC' }] },
-    ]) {
+    // P11-B202 (review): a sort on it goes and the field is named, as in the detail and the copy
+    const sorted = await save(
+      'owner',
+      builderView({ columns: [{ field: 'date' }], sort: [{ by: 'check_in_lat', dir: 'ASC' }] }, shared),
+    );
+    expect((await run('lead', sorted.id)).builder.hiddenFields).toEqual([lat]);
+    for (const q of [{ columns: [{ field: 'date' }], filters: [{ field: 'check_in_lat', op: 'isNotEmpty' }] }]) {
       const v = await save('owner', builderView(q, shared));
       const x = await api('lead').post(`/views/${v.id}/run`);
       expect([x.status, x.body.error.details.reason, x.body.error.details.label]).toEqual([
