@@ -370,10 +370,11 @@ const planItems: ReportDataset = {
         isFew(run),
       )},
       ${doneCte}
-      SELECT x.key, x.user_id, x.day, x.kind, x.customer, (SELECT b.name FROM beats b WHERE b.id = x.beat_id) AS beat,
+      SELECT x.key, x.user_id, x.day, x.kind, x.customer, b.name AS beat,
              x.counted, x.planned_time, x.item_state, x.planned_no, x.visit_state, x.check_in, x.check_out, x.minutes,
              x.outcome, x."__item"::text AS "__item", x."__visit"
         FROM (${planned} ${onlyPlanned ? Prisma.empty : Prisma.sql`UNION ALL ${unplanned}`}) x
+        LEFT JOIN beats b ON b.id = x.beat_id
        WHERE TRUE ${counted === undefined ? Prisma.empty : Prisma.sql`AND x.counted = ${counted}`}`;
   },
   async late(run, tx, rows) {
