@@ -8,14 +8,20 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { narrowerThan } from '../exports/narrower.js';
 import { PERM } from '../../rbac/permission-keys.js';
-import { seesAll, type Visible } from '../../rbac/scope.service.js';
+import { RequestContext } from '../../common/context/request-context.js';
+import { grantsFor } from '../../rbac/scope.js';
+import { opensNodesOf, seesAll, type Visible } from '../../rbac/scope.service.js';
 import type { Viewer } from '../kpi/catalogue.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { Filters } from '../kpi/figure-reader.js';
+import type { LoadedReport } from './report-definitions.js';
 import type { ColumnDef, ReportDef } from './report-types.js';
 
-/** Why a report is closed: the key that is missing, or the module that is off. */
-type Refusal = { module: string } | { missing: string[] };
+/**
+ * Why a report is closed: the key that is missing, the module that is off, or (rows that are nodes of one tree) no opening
+ * whose scope opens nodes of that tree.
+ */
+type Refusal = { module: string } | { missing: string[] } | { tree: string };
 
 /** What a run is for: the screen, or a file that leaves the system */
 export type Purpose = 'VIEW' | 'EXPORT';
@@ -31,6 +37,8 @@ export function reportSets(
   def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
   v: Viewer,
   purpose: Purpose,
+  /** Rows that are nodes of this tree (RPT-16, RPT-17, `LoadedReport.nodeTree`) */
+  tree: string | null = null,
 ) {
   if (!v.modules.has(def.module)) return { sets: [], refusal: { module: def.module } satisfies Refusal };
   const standard = PERM.reportStandardView;
@@ -40,16 +48,20 @@ export function reportSets(
   const sets: string[][] = missing.length ? [] : [[standard, ...def.viewKeys, ...file]];
   const byData = [standard, PERM.reportDataView, ...file];
   if (def.openWithDataView && !lacks(byData).length) sets.push(byData);
-  return { sets, refusal: sets.length ? null : ({ missing } satisfies Refusal) };
+  if (!sets.length) return { sets, refusal: { missing } satisfies Refusal };
+  // §4.1: a report whose rows are nodes of a tree needs an opening that opens nodes of it, as the figures do
+  const scopes = RequestContext.get()?.scopes;
+  const fit = tree ? sets.filter((keys) => opensNodesOf({ grants: grantsFor(scopes, keys, 'all') }, tree)) : sets;
+  return { sets: fit, refusal: fit.length ? null : ({ tree: tree! } satisfies Refusal) };
 }
 
 export function refuseReport(r: Refusal): AppError {
-  return 'module' in r
-    ? new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: r.module })
-    : new AppError('FORBIDDEN', 'You do not have access to this report', {
-        permission: r.missing[0],
-        missing: r.missing,
-      });
+  if ('module' in r) return new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: r.module });
+  if ('tree' in r) return new AppError('FORBIDDEN', 'You do not have access to this report', { tree: r.tree });
+  return new AppError('FORBIDDEN', 'You do not have access to this report', {
+    permission: r.missing[0],
+    missing: r.missing,
+  });
 }
 
 /** May the caller see this column at all? A key of its own is needed whatever opened the report (but `byDataView`). */
@@ -97,8 +109,10 @@ export class ReportAccess {
    * The openings of a file are not those of the screen: it holds only the area that the caller may export. It says
    * nothing about rows, only about scopes. null: no file for the caller.
    */
-  narrower(auth: AuthContext, def: ReportDef, v: Viewer): boolean | null {
-    const [view, file] = (['VIEW', 'EXPORT'] as const).map((p) => this.visible(auth, reportSets(def, v, p).sets));
+  narrower(auth: AuthContext, r: Pick<LoadedReport, 'def' | 'nodeTree'>, v: Viewer): boolean | null {
+    const [view, file] = (['VIEW', 'EXPORT'] as const).map((p) =>
+      this.visible(auth, reportSets(r.def, v, p, r.nodeTree).sets),
+    );
     if (!file!.length) return null;
     // one rule for every source of exports (P11-C84)
     return narrowerThan(view!, file!);

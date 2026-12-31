@@ -65,6 +65,8 @@ export type TargetLocated = {
   days: { from: IsoDay; to: IsoDay };
   byType: ReadonlyMap<string, readonly string[]>;
 };
+/** A {@link TargetAsk} inside a context that is there already (its keys, modules and `alsoKeys`) */
+export type InsideAsk = Omit<TargetAsk, keyof FigureCaller | 'alsoKeys'>;
 /** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
 export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[]; located: TargetLocated } | null;
 
@@ -123,73 +125,92 @@ export class TargetFigures {
   }
 
   async read(a: TargetAsk): Promise<TargetAnswer> {
-    const f = this.figures();
-    const subject = a.subject;
-    const period = { periodId: a.periodId };
-    const make = async (tx: Tx, c: FigureContext) => {
-      // the figures of a target are seen with the key that shows targets, in its scope (§2.8)
-      c.surfaces = a.authz.permissions.has(PERM.targetView) ? [PERM.targetView] : [];
-      c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
-      return f.plan(tx, c, { codes: a.kpis ? listed(c) : [], subject, filters: {}, period }, {});
-    };
     try {
-      return await f.answer(
+      return await this.figures().answer(
         a.auth,
         a.authz,
         a.modules,
-        make,
-        async (tx, p0) => {
-          const e0 = await f.evaluate(tx, p0, null);
-          const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
-          const items = new Map<string, TargetFigure>();
-          const codes = new Set(p0.c.kpis.map((k) => k.code));
-          const byType = new Map<string, string[]>();
-          for (const { code: type, kpiKey, draftValue } of a.types) {
-            const draft = draftValue !== undefined;
-            const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
-            if (draft && !(kpiKey && codes.has(kpiKey))) {
-              items.set(type, { ...EMPTY, target: draftValue });
-              continue;
-            }
-            const asked = draft ? [kpiKey!, ...plan] : [PCT, GAP, ...plan];
-            let p;
-            try {
-              const which = draft ? {} : { targetType: type };
-              p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
-            } catch (err) {
-              // nothing of it is open to the caller: NOT_OPEN
-              if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());
-              if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
-              throw err;
-            }
-            const e = await f.evaluate(tx, p, null);
-            const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
-            for (const who of e.seen) e0.seen.add(who);
-            byType.set(type, [...e.seen].sort());
-            const planned = vals.get(plannedCode(type));
-            const own = plan.length ? { ownPlanned: true as const } : {};
-            if (draft) {
-              // a node figure with a depth is never the whole node (§2.8, P11-K70)
-              const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
-              const actual = { code: kpiKey!, value: vals.get(kpiKey!) };
-              items.set(type, { ...this.draft(draftValue, p.omitted, actual, planned, cut), ...own });
-            } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
-          }
-          const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
-          if (a.logAccess !== false) await f.logLocation(tx, p0, e0);
-          const located: TargetLocated = {
-            subject: subject.kind === 'USER' ? subject.id : null,
-            days: { from: p0.days.from, to: p0.days.to },
-            byType,
-          };
-          return { items, kpis, located };
-        },
+        (tx, c) => this.make(tx, c, a),
+        (tx, p0) => this.work(tx, p0, a),
         { alsoKeys: a.alsoKeys },
       );
     } catch (err) {
       if (err instanceof AppError && err.code === 'NOT_FOUND') return null;
       throw err;
     }
+  }
+
+  /**
+   * The same answer inside a transaction and context that the caller already has (RPT-23, §4.2c: its rows ARE the
+   * achievement route). The keys a file needs besides are those of the context (`alsoKeys`); the context is not changed.
+   */
+  async inside(tx: Tx, c: FigureContext, a: InsideAsk): Promise<TargetAnswer> {
+    let p0: FigurePlan;
+    try {
+      p0 = await this.make(tx, { ...c }, a);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'NOT_FOUND') return null;
+      throw err;
+    }
+    return this.work(tx, p0, a);
+  }
+
+  private make(tx: Tx, c: FigureContext, a: InsideAsk): Promise<FigurePlan> {
+    // the figures of a target are seen with the key that shows targets, in its scope (§2.8)
+    c.surfaces = c.viewer.permissions.has(PERM.targetView) ? [PERM.targetView] : [];
+    c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
+    const period = { periodId: a.periodId };
+    return this.figures().plan(tx, c, { codes: a.kpis ? listed(c) : [], subject: a.subject, filters: {}, period }, {});
+  }
+
+  private async work(tx: Tx, p0: FigurePlan, a: InsideAsk): Promise<NonNullable<TargetAnswer>> {
+    const f = this.figures();
+    const { subject } = a;
+    const period = { periodId: a.periodId };
+    const e0 = await f.evaluate(tx, p0, null);
+    const shown = new Map((await f.values(tx, p0, e0, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+    const items = new Map<string, TargetFigure>();
+    const codes = new Set(p0.c.kpis.map((k) => k.code));
+    const byType = new Map<string, string[]>();
+    for (const { code: type, kpiKey, draftValue } of a.types) {
+      const draft = draftValue !== undefined;
+      const plan = codes.has(plannedCode(type)) ? [plannedCode(type)] : [];
+      if (draft && !(kpiKey && codes.has(kpiKey))) {
+        items.set(type, { ...EMPTY, target: draftValue });
+        continue;
+      }
+      const asked = draft ? [kpiKey!, ...plan] : [PCT, GAP, ...plan];
+      let p;
+      try {
+        const which = draft ? {} : { targetType: type };
+        p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
+      } catch (err) {
+        // nothing of it is open to the caller: NOT_OPEN
+        if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());
+        if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
+        throw err;
+      }
+      const e = await f.evaluate(tx, p, null);
+      const vals = new Map((await f.values(tx, p, e, [TOTAL])).get(TOTAL)!.map((v) => [v.code, v]));
+      for (const who of e.seen) e0.seen.add(who);
+      byType.set(type, [...e.seen].sort());
+      const planned = vals.get(plannedCode(type));
+      const own = plan.length ? { ownPlanned: true as const } : {};
+      if (draft) {
+        // a node figure with a depth is never the whole node (§2.8, P11-K70)
+        const cut = subject.kind === 'NODE' && p.items.some((i) => i.opening.limit !== null);
+        const actual = { code: kpiKey!, value: vals.get(kpiKey!) };
+        items.set(type, { ...this.draft(draftValue, p.omitted, actual, planned, cut), ...own });
+      } else items.set(type, { ...this.figure(p.omitted, vals.get(PCT), vals.get(GAP), planned), ...own });
+    }
+    const kpis = a.kpis ? await this.kpiList(tx, f, p0, e0.seen, a.periodId, shown) : [];
+    if (a.logAccess !== false) await f.logLocation(tx, p0, e0);
+    const located: TargetLocated = {
+      subject: subject.kind === 'USER' ? subject.id : null,
+      days: { from: p0.days.from, to: p0.days.to },
+      byType,
+    };
+    return { items, kpis, located };
   }
 
   /** Achievement and gap of each type, and the planned side of the KPI of each type that has one. */

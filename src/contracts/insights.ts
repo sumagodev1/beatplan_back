@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels, PageQuery } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery, PlainText } from './common.js';
 import { CustomersQuery } from './customers.js';
 
 /** Phase 11 contracts (PHASE11_CONTRACT §8.2): KPI definitions and the measure catalogue. */
@@ -274,8 +274,8 @@ export const KpiBreakdownRequest = z
     by: z.enum(['CHILD_NODES', 'PEOPLE', 'DAY']),
     /** Only the organization by CHILD_NODES: whose top nodes; ORG_REPORTING when left out */
     tree: z.enum(['ORG_REPORTING', 'TERRITORY']).optional(),
-    /** Code or name of the row; not with DAY */
-    q: z.string().trim().min(1).max(80).optional(),
+    /** Code or name of the row; not with DAY. A NUL character is 400, never a failing statement */
+    q: PlainText.trim().min(1).max(80).optional(),
     /** VALUE needs `code`, one of `codes` */
     sort: z
       .object({ by: z.enum(['NAME', 'DATE', 'VALUE']), code: KpiCode.optional(), dir: z.enum(['ASC', 'DESC']) })
@@ -463,7 +463,8 @@ export const FilterOptions = z
 export const ReportCode = z.string().regex(/^RPT-[0-9]{2}$/, 'a report code, e.g. "RPT-01"');
 /**
  * How to read a cell: TEXT string; NUMBER, MONEY, PERCENT, DISTANCE (km) a decimal string with two places; COUNT and
- * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON; CUSTOMER
+ * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON; CUSTOMER;
+ * NODE a node of the hierarchy with its level; SUBJECT the node or person a target is set for (RPT-23)
  */
 export const REPORT_COLUMN_TYPES = [
   'TEXT',
@@ -485,6 +486,8 @@ export const REPORT_COLUMN_TYPES = [
    * at most the organization's limit (then `over`). Cell `ReportMetersCell` or null.
    */
   'METERS',
+  'NODE',
+  'SUBJECT',
 ] as const;
 const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
 const CodedValue = z.object({ code: z.string(), label: z.string() });
@@ -502,6 +505,23 @@ export const ReportCell = z
     z.null(),
     CodedValue,
     z.array(CodedValue),
+    // NODE and SUBJECT before PERSON and CUSTOMER: an object of a union keeps only the keys of its first match
+    /** NODE: a node that was removed is `inactive` and cannot be opened */
+    z.object({
+      id: z.string(),
+      code: z.string(),
+      name: z.string(),
+      level: CodedValue,
+      inactive: z.literal(true).optional(),
+    }),
+    /** SUBJECT of a target (RPT-23) */
+    z.object({
+      kind: z.enum(['NODE', 'USER']),
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+      inactive: z.literal(true).optional(),
+    }),
     z.object({
       id: z.string(),
       code: z.string().nullable(),
@@ -554,8 +574,11 @@ export const ReportList = z
     views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
   })
   .meta({ id: 'ReportList' });
-/** What a row is: work of a person, a customer, a group of either, or a record that belongs to nobody (no such cell) */
-export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP', 'RECORD'] as const;
+/**
+ * What a row is: work of a person, a customer, a group of either, a record that belongs to nobody (no such cell), or a
+ * node of the hierarchy with its figures (RPT-16, 17) or a target (RPT-23)
+ */
+export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP', 'RECORD', 'NODE'] as const;
 export const ReportDefinition = z
   .object({
     ...ReportHead,
@@ -628,8 +651,8 @@ export const ReportRunRequest = z
       .object({ key: z.string().max(64), dir: z.enum(['ASC', 'DESC']) })
       .strict()
       .optional(),
-    /** Only names and codes are searched */
-    q: z.string().trim().min(1).max(80).optional(),
+    /** Only names and codes are searched; a NUL character is 400, never a failing statement */
+    q: PlainText.trim().min(1).max(80).optional(),
     /** `key` of a row: the answer has the rows behind it, with the columns of `detail` */
     groupKey: z.string().min(1).max(80).optional(),
     page: z.number().int().min(1).max(100_000).default(1),
@@ -638,8 +661,12 @@ export const ReportRunRequest = z
   .strict()
   .meta({ id: 'ReportRunRequest' });
 export const HIDDEN_WHY = ['LEFT', 'NOT_VISIBLE'] as const;
-/** Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing */
-const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE']);
+/**
+ * Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing. For
+ * figures and targets also: PARTIAL (only a part of the team is open to me, the actual beside it is that part),
+ * NOT_OPEN (the target is open, the figures of its KPI are not), WHOLE_MONTHS (commitments are made for whole months)
+ */
+const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE', 'PARTIAL', 'NOT_OPEN', 'WHOLE_MONTHS']);
 const ReportCells = z.record(z.string(), ReportCell);
 const ReportLine = {
   cells: ReportCells,

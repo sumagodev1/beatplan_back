@@ -264,7 +264,7 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       for (const kind of Object.keys(KINDS) as Kind[]) {
         const id =
           kind === 'EMPLOYEE'
-            ? (await h.owner.user.findFirstOrThrow({ where: { name: `Viewer ${who}` } })).id
+            ? (await h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, name: `Viewer ${who}` } })).id
             : o.p.Tina!;
         expect(await options(who, kind, { ids: `${id},${o.p.Tina}` }), `${who} ${kind}`).toMatchObject({
           available: false,
@@ -276,7 +276,8 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
   });
 
   it('P11-B9-10 the calendar names its subject: the same caller is offered exactly themselves there, KPI still nothing', async () => {
-    const me = (await h.owner.user.findFirstOrThrow({ where: { name: 'Viewer own' } })).id;
+    // by tenant: other specs of the same database have their own 'Viewer own' (phase11-reports-work)
+    const me = (await h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, name: 'Viewer own' } })).id;
     const calendar = async (kind: Kind, q: Record<string, string> = {}) => {
       const r = await h
         .http()

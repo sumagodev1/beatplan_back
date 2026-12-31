@@ -385,9 +385,12 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
   it('the list has only what the caller may open now', async () => {
     const days = ['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04', 'RPT-05'];
     const planning = ['RPT-08', 'RPT-09', 'RPT-10', 'RPT-11', 'RPT-12', 'RPT-13', 'RPT-22'];
-    expect(await codes('admin')).toEqual([...days, 'RPT-06', 'RPT-07', ...planning]);
-    // report.data.view opens every report without locations
-    expect(await codes('auditor')).toEqual([...days, ...planning]);
+    // B6c: figures (14, 16, 17), tasks (15), approvals (18), claims (24), targets (23); the audit trail (21)
+    const work = ['RPT-14', 'RPT-15', 'RPT-16', 'RPT-17', 'RPT-18', 'RPT-23', 'RPT-24'];
+    const sorted = (list: string[]) => [...list].sort();
+    expect(await codes('admin')).toEqual(sorted([...days, 'RPT-06', 'RPT-07', ...planning, ...work, 'RPT-21']));
+    // report.data.view opens every report without locations, never the audit trail
+    expect(await codes('auditor')).toEqual(sorted([...days, ...planning, ...work]));
     expect(await codes('self')).toEqual(['RPT-01', 'RPT-02', 'RPT-03', 'RPT-04']);
     expect(await codes('bare')).toEqual([]);
     expect((await get('settings', '/reports')).status).toBe(403);
@@ -724,7 +727,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
       org.send('patch', `/admin/reports/${code}`, body, s[who]!);
     expect((await patch('RPT-03', { version: 0, hidden: true }, 'lead')).status).toBe(403);
     const list = (await get('settings', '/admin/reports')).body.data as { code: string; version: number }[];
-    expect(list.map((x) => x.code)).toHaveLength(14);
+    expect(list.map((x) => x.code)).toHaveLength(22);
     const hid = await patch('RPT-03', { version: 0, hidden: true });
     expect([hid.status, hid.body.data.version, hid.body.data.hidden]).toEqual([200, 1, true]);
     for (const version of [0, 2]) {
@@ -914,7 +917,7 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
           false,
         ]);
         const people = rows.flatMap((r) => (r.cells.person as { id: string } | undefined)?.id ?? []);
-        expect([...totals.people].sort(), name).toEqual([...new Set(people)].sort());
+        expect([...(totals.people ?? ['not said'])].sort(), name).toEqual([...new Set(people)].sort());
       }
   });
 

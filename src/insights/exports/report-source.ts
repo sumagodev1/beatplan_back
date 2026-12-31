@@ -15,7 +15,7 @@ import { FiguresService } from '../kpi/figures.service.js';
 import { exportKeys, ReportAccess } from '../reports/report-access.js';
 import { type ReportCursor, ReportReader, usedColumnsOf } from '../reports/report-reader.js';
 import type { ColumnDef } from '../reports/report-types.js';
-import { type PreparedRun, ReportsService, subjectOf } from '../reports/reports.service.js';
+import { type PreparedRun, ReportsService, type RowSubject, subjectOf } from '../reports/reports.service.js';
 import { fileText, REASON_TEXT } from './report-texts.js';
 import {
   bitsOf,
@@ -52,7 +52,7 @@ type Definition = {
    */
   columns?: string[];
   /** Whose rows these are (`ReportsService.batch`): a file of customers is checked by its customers */
-  subject?: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
+  subject?: RowSubject;
   /**
    * The openings of the file (§6.6), once each: 0 = the rows, then one per set of keys of columns of their own (the five
    * visit columns of RPT-10 are one), as the keys of their columns. Bit i of a subject = opening i. Missing in jobs from
@@ -238,7 +238,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   async narrower(tx: Tx, viewer: ExportViewer, d: Definition): Promise<boolean> {
     const v = { permissions: viewer.authz.permissions, modules: viewer.modules };
     const { report } = await this.reports.opened(tx, viewer.auth, v, d.code, 'EXPORT');
-    return this.reportAccess.narrower(viewer.auth, report.def, v) === true;
+    return this.reportAccess.narrower(viewer.auth, report, v) === true;
   }
 
   countQuery(g: Grant): Prisma.Sql {

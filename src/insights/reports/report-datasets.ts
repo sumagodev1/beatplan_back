@@ -55,6 +55,12 @@ export class ReportDatasets {
     return this.all.get(key);
   }
 
+  /** The tree whose nodes are the rows of a dataset (a breakdown by child nodes); null for any other */
+  nodeTree(key: string): string | null {
+    const b = this.all.get(key)?.breakdown;
+    return b?.by === 'CHILD_NODES' ? b.tree : null;
+  }
+
   /** Does the dataset deliver what the definition promises? A definition is data, so this is checked when it is used. */
   complete(def: ReportDef): boolean {
     return (

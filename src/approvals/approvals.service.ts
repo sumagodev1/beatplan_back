@@ -878,6 +878,20 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /**
+   * Texts of the request types (entity keys) of these requests' organization, as the inbox names them, by the newest
+   * request of each type (RPT-18, PHASE11_CONTRACT §4.2c). Only types that have requests.
+   */
+  async typeLabels(tx: Tx): Promise<Map<string, Record<string, string>>> {
+    const newest = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT ON (entity_key) id::text FROM approval_requests ORDER BY entity_key, created_at DESC`;
+    const reqs = newest.length
+      ? await tx.approvalRequest.findMany({ where: { id: { in: newest.map((r) => r.id) } } })
+      : [];
+    const labels = await this.labels(tx, reqs);
+    return new Map(reqs.map((r) => [r.entityKey, labels.get(r.id)?.entityLabels ?? {}]));
+  }
+
+  /**
    * Display labels of requests (Phase 7, carried-in GAPS): entity labels, the transition / states of the workflow
    * version the request was raised on (latest published when unknown), the rule labels. Missing → {}.
    */

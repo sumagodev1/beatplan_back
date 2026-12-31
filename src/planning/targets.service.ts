@@ -32,7 +32,8 @@ import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { masterValues } from './planning-masters.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
-import { type FigureCaller, TargetFigures, type TargetFigure } from './target-figures.js';
+import { type FigureCaller, type TargetAnswer, TargetFigures, type TargetFigure } from './target-figures.js';
+import type { FigureContext } from '../insights/kpi/figures.service.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
 import {
   inForce,
@@ -1200,7 +1201,17 @@ export class TargetsService implements OnModuleInit {
       })),
       kpis: withKpis,
     });
-    const items = targets.map((tg) => {
+    return { items: this.itemsFrom(r, targets, types, commits), kpis: r ? r.kpis : null };
+  }
+
+  /** The items of the route from the answer of the figures; `null` = the subject is not open to the caller (NOT_OPEN). */
+  private itemsFrom(
+    r: TargetAnswer,
+    targets: readonly { typeCode: string; value: number | null }[],
+    types: Map<string, TypeInfo>,
+    commits: Commits,
+  ) {
+    return targets.map((tg) => {
       const type = this.typeOf(types, tg.typeCode);
       const f: TargetFigure = r?.items.get(tg.typeCode) ?? {
         target: null,
@@ -1225,7 +1236,51 @@ export class TargetsService implements OnModuleInit {
         ...(f.closedValueAvailable === false ? { closedValueAvailable: f.closedValueAvailable } : {}),
       };
     });
-    return { items, kpis: r ? r.kpis : null };
+  }
+
+  /**
+   * RPT-23 (§4.2c): the items of the achievement route for these subjects in one period, inside the transaction and
+   * context of the report (its keys, and for a file the export keys as `alsoKeys`). A subject without a target in force
+   * of these types has no entry. One subject after the other: a page holds few of them.
+   */
+  async reportItems(
+    tx: Tx,
+    c: FigureContext,
+    period: PlanningPeriod,
+    subjects: readonly Subject[],
+    typeCodes: readonly string[] | null,
+  ) {
+    const types = await this.types(tx);
+    const nodes = subjects.filter((x) => x.kind === 'NODE').map((x) => x.id);
+    const commits = await this.commitsMany(tx, nodes, period);
+    const frozen = new Set(
+      (
+        await tx.kpiSnapshot.findMany({
+          where: { periodId: period.id, frozen: true, subjectId: { in: subjects.map((x) => x.id) } },
+          select: { subjectKind: true, subjectId: true },
+          distinct: ['subjectKind', 'subjectId'],
+        })
+      ).map((x) => `${x.subjectKind}:${x.subjectId}`),
+    );
+    const out = new Map<string, { frozen: boolean; items: ReturnType<TargetsService['itemsFrom']> }>();
+    for (const s of subjects) {
+      const targets = (await this.targetsOf(tx, s, period.id)).filter(
+        (t) => !typeCodes || typeCodes.includes(t.typeCode),
+      );
+      if (!targets.length) continue;
+      const r = await this.figures.inside(tx, c, {
+        subject: s,
+        periodId: period.id,
+        types: targets.map((t) => ({ code: t.typeCode, kpiKey: this.typeOf(types, t.typeCode).kpiKey })),
+        kpis: false,
+      });
+      const own: Commits = (s.kind === 'NODE' && commits.get(s.id)) || new Map<string, number | 'NO_BASE'>();
+      out.set(`${s.kind}:${s.id}`, {
+        frozen: frozen.has(`${s.kind}:${s.id}`),
+        items: this.itemsFrom(r, targets, types, own),
+      });
+    }
+    return out;
   }
 
   /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */
