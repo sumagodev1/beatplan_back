@@ -186,7 +186,17 @@ describe('builder catalogue: registry (§5.2)', () => {
       { key: 'note', type: 'text' },
     ] as never[];
     const person = new Map(customFields(raw, 'custom.', 'PERSON').map((f) => [f.key, f]));
-    for (const k of ['lat', 'latitude', 'checkInLat', 'long', 'lng', 'gpsLongitude', 'accuracyM', 'spot.lat', 'spot.lng'])
+    for (const k of [
+      'lat',
+      'latitude',
+      'checkInLat',
+      'long',
+      'lng',
+      'gpsLongitude',
+      'accuracyM',
+      'spot.lat',
+      'spot.lng',
+    ])
       expect(person.get(`custom.${k}`), k).toMatchObject({
         sensitivity: 'LOCATION',
         requires: [PERM.gpsTimelineView],
