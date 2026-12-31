@@ -570,8 +570,11 @@ describeDb(
         // files of East only: those rows, not the ones of the screen
         const { rows } = await make('filer', code);
         const body = code === 'RPT-16' ? { filters: { nodeId: org.n.East } } : {};
-        expect(rows).toBe((await run('east', code, body)).pagination.total);
-        expect(rows).toBeLessThan((await run('filer', code)).pagination.total);
+        const east = await run('east', code, body);
+        expect(rows).toBe(east.pagination.total);
+        const screen = (await run('filer', code)).rows.map((x) => x.key);
+        expect(screen).not.toEqual(east.rows.map((x) => x.key));
+        expect(screen.length).toBeGreaterThanOrEqual(rows!);
       });
 
       it('a figure of locations as the only one: the file is made too, with the rows of the screen', async () => {
