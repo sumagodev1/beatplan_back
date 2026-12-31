@@ -78,15 +78,13 @@ function signsOf(e: object): { codes: string[]; kinds: string[]; text: string } 
 
 const TX_OVER_TIME = /expired transaction|timeout for this transaction/i;
 
-/** PostgreSQL ended a statement that ran longer than `statement_timeout` (not one that somebody cancelled). */
+/**
+ * PostgreSQL ended a statement that ran longer than `statement_timeout`. By the code alone: the text is in the language
+ * of the server, and when the limit falls between two statements it says "due to user request". Nothing here cancels a
+ * statement by hand; when an administrator does, the request ran too long as well.
+ */
 export function isStatementTimeout(e: unknown): boolean {
-  if (typeof e !== 'object' || e === null) return false;
-  const { codes, text } = signsOf(e);
-  const x = e as { meta?: { driverAdapterError?: { cause?: { originalMessage?: unknown } } } };
-  const original = x.meta?.driverAdapterError?.cause?.originalMessage;
-  return (
-    codes.includes('57014') && /statement timeout/i.test(`${text} ${typeof original === 'string' ? original : ''}`)
-  );
+  return typeof e === 'object' && e !== null && signsOf(e).codes.includes('57014');
 }
 
 /**

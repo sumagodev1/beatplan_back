@@ -141,6 +141,9 @@ describe('standard success envelope', () => {
           },
         },
       },
+      // the limit fell between two statements; or the server speaks another language
+      { code: 'P2010', cause: { code: '57014' }, m: 'canceling statement due to user request' },
+      { code: 'P2010', cause: { code: '57014' }, m: 'storniere Anfrage wegen Zeitüberschreitung der Anfrage' },
       { m: 'Connection terminated unexpectedly' },
       { m: 'Client has encountered a connection error and is not queryable' },
     ]) {
@@ -155,8 +158,6 @@ describe('standard success envelope', () => {
     for (const bug of [
       { code: 'P2028', m: 'Transaction already closed: Could not perform operation.' },
       { code: 'P2010', cause: { kind: 'postgres', code: '42601' } },
-      // somebody cancelled the statement: not the limit
-      { code: 'P2010', cause: { code: '57014' }, m: 'canceling statement due to user request' },
       {},
     ])
       expect(e(bug).status, JSON.stringify(bug)).toBe(500);

@@ -703,6 +703,23 @@ describeDb('Phase 11 B6a — standard reports on RPT-FIX', () => {
     }
   });
 
+  it('a limit that falls between two statements is the same to PostgreSQL as a cancelled one: 503, not 500', async () => {
+    const waiting = () => h.owner.$queryRaw<{ pid: number }[]>`
+      SELECT pid FROM pg_locks WHERE relation = 'attendance_days'::regclass AND NOT granted`;
+    const r = await h.owner.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`LOCK TABLE attendance_days IN ACCESS EXCLUSIVE MODE`;
+        const answer = Promise.resolve(post('RPT-01', {}));
+        await expect.poll(async () => (await waiting()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+        // "canceling statement due to user request", code 57014
+        for (const { pid } of await waiting()) await h.owner.$queryRaw`SELECT pg_cancel_backend(${pid}::int)`;
+        return answer;
+      },
+      { timeout: 25_000 },
+    );
+    expect([r.status, r.body.error.code]).toEqual([503, 'REPORT_TIMEOUT']);
+  });
+
   // ───────────────────────────── words and settings ─────────────────────────────
 
   it('speaks the language of the person and the words of the organization', async () => {
