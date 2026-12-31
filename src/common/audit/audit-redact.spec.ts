@@ -57,6 +57,17 @@ describe('redactAudit (P11-C83)', () => {
     expect(stored).toEqual(copy);
   });
 
+  it('names the position rules know are hidden too (shop_latitude, lat2, shopLong); harmless names stay', () => {
+    const v = { shop_latitude: 19.07, lat2: 19.1, shopLong: 72.87, long_description: 'Long text', belong: 'x' };
+    expect(redactAudit(v)).toEqual({
+      shop_latitude: AUDIT_HIDDEN,
+      lat2: AUDIT_HIDDEN,
+      shopLong: AUDIT_HIDDEN,
+      long_description: 'Long text',
+      belong: 'x',
+    });
+  });
+
   it('contact data only for reports; settings that name a position word are shown', () => {
     const v = { mobile: '9000000001', email: 'a@b.c', name: 'A', accuracyThresholdM: 50, geofences: [{ lat: 1 }] };
     expect(redactAudit(v)).toEqual({ ...v, geofences: [{ lat: AUDIT_HIDDEN }] });

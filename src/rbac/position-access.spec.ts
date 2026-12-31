@@ -262,6 +262,27 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
+  it('two numbers in one text under a position name are a position; under another name they stay (G2)', () => {
+    const { value } = hidePositions({
+      custom: {
+        shop_latitude: '19.07, 72.87',
+        gps: '19.07;72.87',
+        lat: '19.07 72.87',
+        note: '12, 14',
+        size: '12 14',
+        shop_long: 'twelve, fourteen',
+      },
+    });
+    expect(value.custom).toEqual({
+      shop_latitude: null,
+      gps: null,
+      lat: null,
+      note: '12, 14',
+      size: '12 14',
+      shop_long: 'twelve, fourteen',
+    });
+  });
+
   it('coordinates written as text or as a list are positions too (rows already stored); other texts stay', () => {
     expect(
       hidePositions({
