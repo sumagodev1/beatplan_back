@@ -7,7 +7,7 @@ import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
-import { retryOnSerializationFailure } from '../common/prisma-errors.js';
+import { dbErrorCode, retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
@@ -414,7 +414,7 @@ export class WeekClosureService implements OnModuleInit {
       return n;
     } catch (e) {
       await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT closure_last_day');
-      this.log.warn(`closure: the live facts of ${today} were left to the facts job: ${(e as Error).message}`);
+      this.log.warn(`closure: the live facts of ${today} were left to the facts job (${dbErrorCode(e)})`);
       await tx.$executeRaw`
         INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
         SELECT f.tenant_id, f.user_id, f.date, ${`${SET_ASIDE}closure`} FROM kpi_daily_facts f

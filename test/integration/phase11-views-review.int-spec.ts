@@ -273,4 +273,71 @@ describeDb('P11-B197 review — saving shared views back, chart series, closed p
       ]);
     }
   });
+  it('G1: a filter without a value on a closed field and a closed column or sort of a standard view are withheld', async () => {
+    // (a) "is not empty" on a closed field: hidden and named; not saved back by me; a copy goes without it
+    const f = await mk({ columns: [{ field: 'employee' }], filters: [{ field: 'check_in_lat', op: 'isNotEmpty' }] });
+    const d = (await get('nogps', `/reports/views/${f}`)).body.data;
+    expect([d.withheld, d.query.filters]).toEqual([
+      true,
+      [{ field: 'check_in_lat', op: 'isNotEmpty', value: { hidden: true } }],
+    ]);
+    const back = await patch('nogps', `/reports/views/${f}`, { version: d.version, query: d.query });
+    expect([back.status, back.body.error?.details?.reason, back.body.error?.details?.withheld]).toEqual([
+      403,
+      'WITHHELD_PARTS',
+      [LAT],
+    ]);
+    const fc = await post('nogps', `/reports/views/${f}/copy`, {});
+    expect([fc.status, fc.body.data.dropped]).toEqual([201, [LAT]]);
+    expect((await get('nogps', `/reports/views/${fc.body.data.view.id}`)).body.data.query.filters).toEqual([]);
+    // the owner reads it as saved
+    expect((await get('gps', `/reports/views/${f}`)).body.data.query.filters).toEqual([
+      { field: 'check_in_lat', op: 'isNotEmpty' },
+    ]);
+
+    // (b) a standard view with the Distance of RPT-05 (GPS): a column left out and named, but no restriction
+    const std = async (query: object) => {
+      const r = await post('gps', '/reports/views', {
+        view: { source: 'STANDARD', name: `S ${randomUUID()}`, report: 'RPT-05', query },
+        share: { visibility: 'SHARED', roleIds: [] },
+      });
+      expect(r.status, JSON.stringify(r.body.error)).toBe(201);
+      return r.body.data.id as string;
+    };
+    const cols = ['day', 'person', 'done', 'distance'];
+    const col = await std({ columns: cols, filters: { period: PERIOD } });
+    const cd = (await get('nogps', `/reports/views/${col}`)).body.data;
+    expect([cd.withheld, cd.query.columns]).toEqual([true, ['day', 'person', 'done']]);
+    const cb = await patch('nogps', `/reports/views/${col}`, { version: cd.version, query: cd.query });
+    expect([cb.status, cb.body.error?.details?.reason, cb.body.error?.details?.withheld]).toEqual([
+      403,
+      'WITHHELD_PARTS',
+      ['Distance'],
+    ]);
+    expect((await h.owner.savedReportView.findUniqueOrThrow({ where: { id: col } })).query).toMatchObject({
+      columns: cols,
+    });
+    // the run is not restricted: its rows stay, the column is left out
+    const r = await post('nogps', `/reports/views/${col}/run`, {});
+    expect([r.status, r.body.data?.restricted]).toEqual([200, false]);
+    expect(r.body.data.report).not.toBeNull();
+    const cc = await post('nogps', `/reports/views/${col}/copy`, {});
+    expect([cc.status, cc.body.data.dropped]).toEqual([201, ['Distance']]);
+    // the owner reads it as saved
+    expect((await get('gps', `/reports/views/${col}`)).body.data).toMatchObject({
+      withheld: false,
+      query: { columns: cols },
+    });
+
+    // a sort on Distance: left out of the detail and the copy and named
+    const sorted = await std({
+      columns: ['day', 'person', 'done'],
+      sort: { key: 'distance', dir: 'DESC' },
+      filters: { period: PERIOD },
+    });
+    const sd = (await get('nogps', `/reports/views/${sorted}`)).body.data;
+    expect([sd.withheld, sd.query.sort]).toEqual([true, undefined]);
+    const sc = await post('nogps', `/reports/views/${sorted}/copy`, {});
+    expect([sc.status, sc.body.data.dropped]).toEqual([201, ['Distance']]);
+  });
 });

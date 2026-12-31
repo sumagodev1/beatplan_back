@@ -225,6 +225,34 @@ export class ReportsService {
     return { report, open: this.access.visible(auth, sets) };
   }
 
+  /**
+   * The columns and the sort of a saved request of this report that are closed to the person (G1 of the P11-B202
+   * review), with their labels: a run leaves such a column out (`hiddenFields`) and refuses such a sort. The KPI columns
+   * with their keys and modules as a run has them; a column the report no longer has is no part of it.
+   */
+  async closedParts(
+    tx: Tx,
+    c: FigureContext,
+    code: string,
+    q: { columns?: readonly string[]; sort?: { key: string } },
+  ): Promise<{ columns: { key: string; label: string }[]; sort: string | null }> {
+    const { report } = await this.opened(tx, c.auth, c.viewer, code, 'VIEW');
+    const ds = this.datasets.get(report.def.dataset);
+    const days = await this.figures.days(tx, c, { preset: report.defaultPeriod });
+    const def = withKpis(report.def, ds, c, days, null);
+    const texts = await this.definitions.texts(tx, c.language, [report.def]);
+    const byKey = new Map(def.columns.map((x) => [x.key, x]));
+    const closed = (key: string) => {
+      const x = byKey.get(key);
+      return x && !columnOpen(x, c.viewer) ? texts.text(x.labels, x.term) : null;
+    };
+    const columns = (q.columns ?? []).flatMap((key) => {
+      const label = closed(key);
+      return label === null ? [] : [{ key, label }];
+    });
+    return { columns, sort: q.sort ? closed(q.sort.key) : null };
+  }
+
   /** The keys that a file of this report needs besides those of the screen, for the access rule of the exports (§6.6). */
   async exportKeys(tx: Tx, code: string): Promise<string[] | null> {
     const [report] = await this.definitions.load(tx, code);
