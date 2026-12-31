@@ -262,6 +262,49 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
+  it('a name that only ends in _long / Long is a position beside a latitude or with decimals (P11-B207)', () => {
+    const { value } = hidePositions({
+      task: { how_long: 30, howLong: '45', name: 'Audit' },
+      shop: { shop_lat: 19, shop_long: 72 },
+      alone: { shopLong: 72.87, visit_long: '72.5', pair_long: '19.07, 72.87' },
+      doubt: { how_long: 1.5 },
+    });
+    expect(value).toEqual({
+      task: { how_long: 30, howLong: '45', name: 'Audit' },
+      shop: { shop_lat: null, shop_long: null },
+      alone: { shopLong: null, visit_long: null, pair_long: null },
+      doubt: { how_long: null },
+    });
+    // a name alone (a column of the report builder) keeps the stricter reading
+    expect(isPositionName('how_long')).toBe(true);
+  });
+
+  it('a longitude written without a decimal point is hidden without a latitude too; only small plain values stay', () => {
+    const places: unknown[] = [
+      728777456,
+      '72877745',
+      '72,8777456',
+      '7287774e-5',
+      '-.8777',
+      [72, 52, 39],
+      '72 52',
+      72.8777,
+      '72.8777',
+      [72.8777],
+      1.5,
+    ];
+    for (const y of places)
+      expect.soft(hidePositions({ shop_long: y, shopLong: y, name: 'A' }), JSON.stringify(y)).toEqual({
+        value: { shop_long: null, shopLong: null, name: 'A' },
+        hidden: true,
+      });
+    for (const y of [30, '45', 'two days', -7, 9999, '', null])
+      expect.soft(hidePositions({ how_long: y, howLong: y }), JSON.stringify(y)).toEqual({
+        value: { how_long: y, howLong: y },
+        hidden: false,
+      });
+  });
+
   it('two numbers in one text under a position name are a position; under another name they stay (G2)', () => {
     const { value } = hidePositions({
       custom: {

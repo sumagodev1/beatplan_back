@@ -45,7 +45,7 @@ import type { BuilderTexts } from './builder-texts.js';
 import type { DatasetDef, FieldDef } from './builder-types.js';
 import { BUILDER_MODULE } from './catalogue.js';
 import type { Mode, Output, OwnerColumn, Plan, Query } from './query-plan.js';
-import { ViewsService } from './views.service.js';
+import { runnableStandard, ViewsService } from './views.service.js';
 
 /** The opening of the related records of rollup `<i>` (§6.6) in `Definition.openings`: never a key */
 const ROLLUP_OPENING = '@rollup:';
@@ -209,7 +209,8 @@ export class BuilderExportSource implements ExportSource<Definition, Grant, Curs
       if (view.source === 'STANDARD') {
         // §5.4: a stored view naming something outside my access has no rows, and no name is shown: no file either
         if (view.restricted) throw restricted();
-        const { columns, filters, sort } = view.query;
+        // only closed columns: refused as a run; a closed sort left out (P11-B207)
+        const { columns, filters, sort } = runnableStandard(view.query, view.closed).query;
         const prepared = await this.report.prepare(
           tx,
           viewer,

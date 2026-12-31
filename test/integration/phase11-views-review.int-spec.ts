@@ -61,6 +61,13 @@ describeDb('P11-B197 review — saving shared views back, chart series, closed p
         places: [],
         grants: [{ scope: 'ORG', keys: [...noGps, 'gps.timeline.view', 'gps.live.view'] }],
       },
+      // loses the GPS keys after saving a view of their own (P11-B207, 4)
+      lost: {
+        name: 'VR lost',
+        mobile: mobile(3),
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...noGps, 'gps.timeline.view', 'gps.live.view'] }],
+      },
     };
     for (const [k, v] of Object.entries(viewers)) {
       ids[k] = await addFixViewer(h, A.f, v);
@@ -339,5 +346,100 @@ describeDb('P11-B197 review — saving shared views back, chart series, closed p
     expect([sd.withheld, sd.query.sort]).toEqual([true, undefined]);
     const sc = await post('nogps', `/reports/views/${sorted}/copy`, {});
     expect([sc.status, sc.body.data.dropped]).toEqual([201, ['Distance']]);
+  });
+  const std = async (query: object) => {
+    const r = await post('gps', '/reports/views', {
+      view: {
+        source: 'STANDARD',
+        name: `S ${randomUUID()}`,
+        report: 'RPT-05',
+        query: { filters: { period: PERIOD }, ...query },
+      },
+      share: { visibility: 'SHARED', roleIds: [] },
+    });
+    expect(r.status, JSON.stringify(r.body.error)).toBe(201);
+    return r.body.data.id as string;
+  };
+
+  it('P11-B207 (1): a standard view with only closed columns is refused like a builder view, run and copy', async () => {
+    const id = await std({ columns: ['distance', 'stops'] });
+    const r = await post('nogps', `/reports/views/${id}/run`, {});
+    expect([r.status, r.body.error?.details?.reason, r.body.error?.details?.label]).toEqual([
+      403,
+      'FIELD_NOT_ALLOWED',
+      'Distance',
+    ]);
+    const c = await post('nogps', `/reports/views/${id}/copy`, {});
+    expect([c.status, c.body.error?.details?.reason, c.body.error?.details?.label]).toEqual([
+      403,
+      'FIELD_NOT_ALLOWED',
+      'Distance',
+    ]);
+    // the detail keeps its shape: withheld, the columns left out
+    const d = (await get('nogps', `/reports/views/${id}`)).body.data;
+    expect([d.withheld, d.query.columns]).toEqual([true, []]);
+    // one open column left: the run answers with it
+    const one = await std({ columns: ['distance', 'done'] });
+    const ok = await post('nogps', `/reports/views/${one}/run`, {});
+    expect([ok.status, ok.body.data?.restricted]).toEqual([200, false]);
+    expect(ok.body.data.report.columns.map((x: { key: string }) => x.key)).toEqual(['done']);
+  });
+
+  it('P11-B207 (2): a closed sort of a standard view is left out of the run too and named', async () => {
+    const id = await std({ columns: ['day', 'person', 'done'], sort: { key: 'distance', dir: 'DESC' } });
+    const r = await post('nogps', `/reports/views/${id}/run`, {});
+    expect([r.status, r.body.data?.restricted], JSON.stringify(r.body.error)).toEqual([200, false]);
+    expect(r.body.data.report.hiddenFields).toEqual(['Distance']);
+    const d = (await get('nogps', `/reports/views/${id}`)).body.data;
+    expect([d.withheld, d.query.sort]).toEqual([true, undefined]);
+    // whoever may see it runs it as saved
+    const g = await post('gps', `/reports/views/${id}/run`, {});
+    // (an answer without hidden columns has no hiddenFields)
+    expect([g.status, g.body.data.report.hiddenFields ?? []]).toEqual([200, []]);
+  });
+
+  it('P11-B207 (4): an own view whose owner lost a key, saved unchanged, says what is closed; it stays whole', async () => {
+    const r = await post('lost', '/reports/views', {
+      view: {
+        source: 'BUILDER',
+        name: `L ${randomUUID()}`,
+        query: {
+          dataset: 'visit',
+          period: PERIOD,
+          columns: [{ field: 'employee' }],
+          filters: [{ field: 'check_in_lat', op: 'gte', value: 10 }],
+        },
+      },
+      share: { visibility: 'PRIVATE', roleIds: [] },
+    });
+    expect(r.status, JSON.stringify(r.body.error)).toBe(201);
+    const id = r.body.data.id as string;
+    const before = (await h.owner.savedReportView.findUniqueOrThrow({ where: { id } })).query;
+    const { tenantId } = A;
+    for (const ur of await h.owner.userRole.findMany({ where: { userId: ids.lost } })) {
+      const role = await h.owner.role.findUniqueOrThrow({ where: { id: ur.roleId } });
+      await h.owner.role.update({
+        where: { id: role.id },
+        data: { permissionKeys: role.permissionKeys.filter((k) => !k.startsWith('gps.')) },
+      });
+    }
+    await h.owner.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+    const d = (await get('lost', `/reports/views/${id}`)).body.data;
+    expect(d.query.filters).toEqual([{ field: 'check_in_lat', op: 'gte', value: { hidden: true } }]);
+    const save = await patch('lost', `/reports/views/${id}`, { version: d.version, query: d.query });
+    expect([save.status, save.body.error?.details?.reason, save.body.error?.details?.withheld]).toEqual([
+      403,
+      'WITHHELD_PARTS',
+      [LAT],
+    ]);
+    expect((await h.owner.savedReportView.findUniqueOrThrow({ where: { id } })).query).toEqual(before);
+    // the owner may still change it without the closed part, and rename it
+    const renamed = await patch('lost', `/reports/views/${id}`, { version: d.version, name: 'Renamed own' });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+    const without = await patch('lost', `/reports/views/${id}`, {
+      version: renamed.body.data.version,
+      query: { ...d.query, filters: [] },
+    });
+    expect(without.status, JSON.stringify(without.body)).toBe(200);
   });
 });
