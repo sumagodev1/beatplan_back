@@ -92,10 +92,18 @@ export function withKpis(
       return { ...col, off: true };
     // calculated by the source: the figures service is not asked for it
     const { kpi: _kpi, ...own } = col;
-    // the keys of the report itself are met by whatever opened it (§4.1)
-    const requires = union([col.requires ?? [], ...needs.map((n) => n.requires)], def.viewKeys);
+    // the keys of the report itself are met by whatever opened it (§4.1). Where the rows are a breakdown each figure is
+    // opened by its own keys, or by `report.data.view` in their place (P11-B204)
+    const met = ds?.breakdown ? [] : def.viewKeys;
+    const requires = union([col.requires ?? [], ...needs.map((n) => n.requires)], met);
+    const byDataView = !!ds?.breakdown && def.openWithDataView && requires.length > 0;
     const modules = union([col.module ? [col.module] : [], ...needs.map((n) => n.modules)], [def.module]);
-    return { ...(inSql ? own : col), ...(requires.length ? { requires } : {}), ...(modules.length ? { modules } : {}) };
+    return {
+      ...(inSql ? own : col),
+      ...(byDataView ? { byDataView } : {}),
+      ...(requires.length ? { requires } : {}),
+      ...(modules.length ? { modules } : {}),
+    };
   });
   return { ...def, columns };
 }

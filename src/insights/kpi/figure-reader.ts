@@ -88,11 +88,12 @@ export function together(cells: readonly (Omit<People, 'some'> | undefined)[]): 
 /**
  * Rows of a breakdown; the total is the sum of exactly these rows. CHILD: the node that stood directly below `under`
  * (null = a top node) on the day of the fact, on the way to its placement: every fact is in one row (§2.8a). NODE: every
- * listed node with its whole subtree (targets).
+ * listed node with its whole subtree (targets); with `under` only on days on which the listed node itself lay in the
+ * subtree of that node (rows of levels, P11-B164), so a node never shows another number than as a child of it.
  */
 export type RowsOf =
   | { by: 'CHILD'; treeKey: string; under: string | null; ids: string[] }
-  | { by: 'NODE'; treeKey: string; ids: string[] }
+  | { by: 'NODE'; treeKey: string; ids: string[]; under?: string | null }
   | { by: 'USER'; ids: string[] }
   | { by: 'DAY' };
 /** First day of a row in a range; null = none. */
@@ -767,14 +768,14 @@ export class FigureReader {
     );
     const group = facts ? Prisma.empty : person ? Prisma.sql`GROUP BY 1, 2, 3` : Prisma.sql`GROUP BY 1, 2`;
     const added = runsOf(pieces).map(({ n, starts, from, to, edition }) => {
-      const { key, join, only } = this.rowKey(rows, edition);
+      const { key, join, only } = this.rowKey(rows, edition, s.areas);
       const piece = starts.length === 1 ? Prisma.empty : Prisma.sql`+ width_bucket(f.date, ${starts}::date[]) - 1`;
       return Prisma.sql`SELECT ${n}::int ${piece} AS n, ${key ?? Prisma.sql`NULL::text`} AS k, ${cols}
           FROM kpi_daily_facts f ${join}
          WHERE f.edition = ${edition} AND f.date BETWEEN ${from}::date AND ${to}::date
            AND ${this.dailyWithin(s, c.today, edition)} AND ${only} ${group}`;
     });
-    const { key } = this.rowKey(rows, 'LIVE');
+    const { key } = this.rowKey(rows, 'LIVE', s.areas);
     return {
       byPerson,
       added: Prisma.join(added, ' UNION ALL '),
@@ -802,7 +803,7 @@ export class FigureReader {
     const cols = measures.map((m, i) => {
       return Prisma.sql`COALESCE(sum(${column(m)}), 0)::text AS ${name(`m${i}`)}`;
     });
-    const { key, join, only } = this.rowKey(rows, r.edition, last);
+    const { key, join, only } = this.rowKey(rows, r.edition, s.areas, last);
     const list = await tx.$queryRaw<Record<string, string | number | null>[]>`
       SELECT ${key ? Prisma.sql`${key}::text` : Prisma.sql`NULL::text`} AS k,
              ${key ? Prisma.sql`GROUPING(${key})::int` : Prisma.sql`1`} AS whole, ${Prisma.join(cols, ', ')}
@@ -968,10 +969,52 @@ export class FigureReader {
     return r?.d ?? null;
   }
 
+  /** `subjectStart` of many people, or of many nodes of one tree. */
+  async startsOf(
+    tx: Tx,
+    of: { kind: 'USER' } | { kind: 'NODE'; treeKey: string },
+    ids: readonly string[],
+  ): Promise<Map<string, IsoDay>> {
+    const rows =
+      of.kind === 'USER'
+        ? await tx.$queryRaw<{ id: string; d: IsoDay | null }[]>`
+            SELECT u.id::text AS id, (${this.personStart()})::text AS d FROM users u WHERE u.id = ANY(${[...ids]}::uuid[])`
+        : await tx.$queryRaw<{ id: string; d: IsoDay | null }[]>`
+            SELECT h.descendant_id::text AS id, min(h.valid_from)::text AS d FROM hierarchy_closure_history h
+             WHERE h.tree_key = ${of.treeKey} AND h.depth = 0 AND h.descendant_id = ANY(${[...ids]}::uuid[])
+             GROUP BY 1`;
+    return new Map(rows.flatMap((r) => (r.d ? [[r.id, r.d] as const] : [])));
+  }
+
+  /**
+   * People who are `who` (over `f.user_id`) and have a fact in these days at a place that lies in the subtree of one of
+   * the nodes: of a live fact by the structure of its day, of a closed one by its stored path.
+   */
+  async peopleBelow(
+    tx: Tx,
+    treeKey: string,
+    nodeIds: readonly string[],
+    d: { from: IsoDay; to: IsoDay },
+    who: Prisma.Sql,
+  ): Promise<string[]> {
+    if (!nodeIds.length) return [];
+    const place = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_node_id` : Prisma.sql`f.org_node_id`;
+    const path = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_path` : Prisma.sql`f.org_path`;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT f.user_id::text AS id FROM kpi_daily_facts f
+       WHERE f.date BETWEEN ${d.from}::date AND ${d.to}::date AND ${who}
+         AND CASE WHEN f.edition = 'CLOSED' AND ${path} IS NOT NULL THEN ${path} && ${[...nodeIds]}::uuid[]
+                  ELSE EXISTS (SELECT 1 FROM hierarchy_closure_history h
+                     WHERE h.tree_key = ${treeKey} AND h.descendant_id = ${place}
+                       AND h.ancestor_id = ANY(${[...nodeIds]}::uuid[]) AND ${onDay('h', Prisma.sql`f.date`)}) END`;
+    return rows.map((r) => r.id);
+  }
+
   /** Group key of the rows, for a daily fact, or with `last` for coverage (the place on that day). */
   private rowKey(
     rows: RowsOf | null,
     edition: Edition,
+    areas: Areas | undefined,
     last?: IsoDay,
   ): { key: Prisma.Sql | null; join: Prisma.Sql; only: Prisma.Sql } {
     const all = Prisma.sql`TRUE`;
@@ -990,10 +1033,17 @@ export class FigureReader {
           ? Prisma.sql`f.customer_territory_node_id`
           : Prisma.sql`f.territory_node_id`
         : Prisma.sql`f.org_node_id`;
+    const row = Prisma.sql`rh.ancestor_id`;
+    const top = rows.by === 'NODE' ? rows.under : null;
     const history = {
       join: Prisma.sql`SELECT h.ancestor_id, NULL::bigint AS pos FROM hierarchy_closure_history h
          WHERE h.tree_key = ${rows.treeKey} AND h.descendant_id = ${place} AND ${onDay('h', day)}`,
-      only: rows.by === 'NODE' ? all : childOn(rows.treeKey, rows.under, Prisma.sql`rh.ancestor_id`, day),
+      only:
+        rows.by === 'CHILD'
+          ? childOn(rows.treeKey, rows.under, row, day)
+          : !top
+            ? all
+            : inArea(areas?.get(areaKey(rows.treeKey, top)), row, day, (n) => inSubtree(rows.treeKey, top, n, day)),
     };
     const paths = pathsOf(edition);
     if (!paths)
@@ -1013,7 +1063,12 @@ export class FigureReader {
       join: Prisma.sql`JOIN LATERAL (
           SELECT x.ancestor_id, x.pos FROM unnest(${path}) WITH ORDINALITY AS x(ancestor_id, pos) WHERE ${path} IS NOT NULL
           UNION ALL ${history.join} AND ${path} IS NULL) rh ON rh.ancestor_id = ANY(${rows.ids}::uuid[])`,
-      only: rows.by === 'NODE' ? all : byPath(path, Prisma.sql`rh.pos = ${next}`, history.only),
+      only:
+        rows.by === 'CHILD'
+          ? byPath(path, Prisma.sql`rh.pos = ${next}`, history.only)
+          : !top
+            ? all
+            : byPath(path, Prisma.sql`rh.pos >= array_position(${path}, ${top}::uuid)`, history.only),
     };
   }
 }

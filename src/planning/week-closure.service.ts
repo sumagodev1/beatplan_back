@@ -727,7 +727,11 @@ export class WeekClosureService implements OnModuleInit {
     if (people.length) {
       // what a closure now would freeze: on the last day all days of the week count as past (P11-B198)
       const c = await this.facts.context(tx, tenantId, today === to ? addDays(to, 1) : today);
-      // in slices and as one whole, as the closure (P11-B112)
+      // in slices and as one whole, as the closure (P11-B112). Without the organization lock: SHARED, as requests take
+      // it, would not keep the job out (it takes SHARED too), and EXCLUSIVE would stop the job and every figure request
+      // of the organization while a manager looks at a preview. So the job can delete a new mark between the slices and
+      // the last statement, and this one preview can count a hand-over made meanwhile twice or not at all; nothing of it
+      // is kept, and the next preview is right.
       await this.facts.writeSourcesSteady(
         tx,
         c,

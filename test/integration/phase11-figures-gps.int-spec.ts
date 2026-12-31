@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
+import { ExportAccessService } from '../../src/insights/exports/export-access.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import { TargetFigures } from '../../src/planning/target-figures.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { addKpiFixB3c, buildKpiFix, FIX, type KpiFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
@@ -11,6 +14,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Value = {
   code: string;
@@ -25,6 +29,10 @@ type Value = {
   denominator?: string;
   trend?: { from: string; value: string | null; reason?: string }[];
   [k: string]: unknown;
+};
+type Rpt23 = {
+  rows: { key: string; cells: Record<string, unknown>; reasons?: Record<string, string> }[];
+  totals: { cells: Record<string, unknown>; reasons?: Record<string, string> };
 };
 type Row = { key: { kind: string; id?: string; date?: string; name?: string }; values: Value[] };
 type Answer = { items: Value[]; hiddenPeople?: true; omitted: { code: string; reason: string }[] };
@@ -523,6 +531,124 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           where: { tenantId: f.tenantId, userId: k.userId, date: k.date, edition: k.edition },
           data: { distanceKm: k.distanceKm },
         });
+    });
+
+    it('a file narrows a frozen node figure by its export key: the live part, closedValueAvailable false (B6c, RPT-23)', async () => {
+      // the lead sees and may do everything for the whole organization, but export only for the own team (a second role)
+      await scope('ORG', [...KEYS, 'report.standard.view']);
+      const exporter = await h.owner.role.create({
+        data: {
+          tenantId: f.tenantId,
+          key: 'GPS_EXPORT',
+          name: 'GPS export',
+          status: 'ACTIVE',
+          dataScope: 'REPORTING_SUBTREE',
+          permissionKeys: ['report.export.run'],
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+        },
+      });
+      await h.owner.userRole.create({ data: { tenantId: f.tenantId, userId: leadId, roleId: exporter.id } });
+      await h.owner.tenant.update({ where: { id: f.tenantId }, data: { authzVersion: { increment: 1 } } });
+      try {
+        const v = await h.app
+          .get(PrismaService)
+          .withTenant(f.tenantId, (tx) => h.app.get(ExportAccessService).viewer(tx, f.tenantId, leadId));
+        if ('code' in v) throw new Error(v.code);
+        // as the export job reads: with the person's scopes of now (ExportAccessService.as)
+        const asked = async (alsoKeys?: string[]) =>
+          (
+            await h.app.get(ExportAccessService).as(v, () =>
+              h.app.get(TargetFigures).read({
+                auth: v.auth,
+                authz: v.authz,
+                modules: v.modules,
+                subject: { kind: 'NODE', id: x },
+                periodId: f.periods.week,
+                types: [{ code: 'KM', kpiKey: KM }],
+                kpis: false,
+                ...(alsoKeys ? { alsoKeys } : {}),
+              }),
+            )
+          )?.items.get('KM');
+        // the screen: the frozen actual of the node, everybody counts
+        expect(await asked()).toEqual({ target: 120, planned: null, actual: 48, gap: 72, achievementPct: 40 });
+        // the file: the export key reaches only the team, so its part today, against the frozen target
+        expect(await asked(['report.export.run'])).toEqual({
+          target: 120,
+          planned: null,
+          actual: 30,
+          gap: null,
+          achievementPct: null,
+          reason: 'PARTIAL',
+          hiddenPeople: true,
+          closedValueAvailable: false,
+        });
+
+        // RPT-23 says the same: rows of the achievement route, the file with the export key as a key of every figure
+        const input: object = {
+          filters: { period: { from: FIX.from, to: FIX.to }, nodeId: x, target_type: ['KM'] },
+          columns: ['subject', 'target', 'actual', 'gap', 'achievement_pct', 'frozen'],
+        };
+        const row = (rows: Rpt23['rows']) => {
+          const r = rows.find((o) => o.key === `NODE:${x}:KM`)!;
+          return { ...r.cells, subject: (r.cells.subject as { name: string }).name, reasons: r.reasons ?? {} };
+        };
+        const logged = () =>
+          h.owner.locationAccessAudit.findMany({ where: { tenantId: f.tenantId, kind: 'DISTANCE_VIEW' } });
+        const seen = new Set((await logged()).map((r) => r.id));
+        const screen = await h
+          .http()
+          .post('/api/v1/reports/RPT-23/run')
+          .set(lead.headers)
+          .send({ pageSize: 50, ...input });
+        expect(screen.status, JSON.stringify(screen.body)).toBe(200);
+        // the page writes the access log of the distance it shows, as the caller
+        const onPage = (await logged()).filter((r) => !seen.has(r.id));
+        expect(onPage.length).toBeGreaterThan(0);
+        expect(new Set(onPage.map((r) => r.actorUserId))).toEqual(new Set([leadId]));
+        const shown = screen.body.data as Rpt23;
+        expect(row(shown.rows)).toEqual({
+          subject: 'GX',
+          target: '120.00',
+          actual: '48.00',
+          gap: '72.00',
+          achievement_pct: '40.00',
+          frozen: true,
+          reasons: {},
+        });
+        // the chosen node's own figures are the totals, and they name it
+        expect(shown.totals.cells).toMatchObject({ subject: { kind: 'NODE', id: x }, actual: '48.00' });
+        const before = new Set((await logged()).map((r) => r.id));
+        const file = await reportFile(h, { tenantId: f.tenantId, userId: leadId }, 'RPT-23', input, 2);
+        // reading a file writes nothing: whose distance it holds comes with it, for the one entry at its end (P11-B193)
+        expect((await logged()).filter((r) => !before.has(r.id))).toEqual([]);
+        expect(file.located.filter((id) => id !== leadId)).toEqual([p.A]);
+        expect(row(file.rows)).toEqual({
+          subject: 'GX',
+          target: '120.00',
+          actual: '30.00',
+          gap: null,
+          achievement_pct: null,
+          frozen: true,
+          reasons: { gap: 'PARTIAL', achievement_pct: 'PARTIAL' },
+        });
+        expect(file.totals.people).toHaveLength(2);
+        expect(file.totals).toMatchObject({
+          cells: { actual: '30.00', gap: null },
+          hidden: true,
+          // somebody is missing, the figures do not say why
+          hiddenWhy: null,
+          // whose work is in the node's figures, as far as the export key opens them: B and D have no place any more
+          people: expect.arrayContaining([p.A, p.C]),
+          behind: [p.A],
+          structureChanged: false,
+        });
+      } finally {
+        // the role stays (its history refers to it); without its holder it opens nothing
+        await h.owner.userRole.deleteMany({ where: { roleId: exporter.id } });
+        await scope('REPORTING_SUBTREE', KEYS);
+      }
     });
   });
 

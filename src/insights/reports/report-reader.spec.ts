@@ -12,6 +12,8 @@ const records: ReportDataset = {
   key: 'test.records',
   subject: 'RECORD',
   open: () => Prisma.sql`s.kind = ${'mine'}`,
+  subjects: () => ({ userIds: [], customerIds: [] }),
+  customers: () => null,
   search: ['action'],
   applies: ['BEAT'],
   columns: ['action', 'who'],

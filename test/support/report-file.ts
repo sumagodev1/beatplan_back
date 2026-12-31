@@ -28,16 +28,26 @@ export async function reportFile(
       const { report, parts, reordered, narrower } = reports.file(asked);
       const rows: Batch['rows'] = [];
       let batches = 0;
+      const located = new Set<string>();
       for (const part of parts) {
         let after: ReportCursor | null = null;
         do {
-          const b: Batch = await reports.batch(tx, report, { part, after, limit });
+          const b: Batch = await reports.batch(tx, report, { q: input.q, part, after, limit });
           rows.push(...b.rows);
+          for (const id of b.located ?? []) located.add(id);
           after = b.next;
           batches++;
         } while (after);
       }
-      return { rows, batches, parts, reordered, narrower, totals: await reports.totals(tx, report, {}) };
+      return {
+        rows,
+        batches,
+        located: [...located],
+        parts,
+        reordered,
+        narrower,
+        totals: await reports.totals(tx, report, { q: input.q }),
+      };
     });
   });
 }

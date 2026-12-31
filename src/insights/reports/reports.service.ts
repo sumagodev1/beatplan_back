@@ -34,8 +34,10 @@ import {
   refuseReport,
   ReportAccess,
   reportSets,
+  withOpenOrder,
 } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
+import { type FigureAsk, ReportFigureRows } from './report-figure-rows.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
@@ -44,6 +46,7 @@ import {
   type ChartPoint,
   type ReportCursor,
   ReportReader,
+  type HiddenWhy,
   type Sort,
   type Totals,
   addedUp,
@@ -122,6 +125,7 @@ export class ReportsService {
     private readonly reader: ReportReader,
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
+    private readonly figureRows: ReportFigureRows,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly positions: PositionAccess,
   ) {}
@@ -136,7 +140,7 @@ export class ReportsService {
     const v: Viewer = { permissions: authz.permissions, modules };
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
       const open = (await this.definitions.load(tx)).filter(
-        (r) => !r.hidden && reportSets(r.def, v, 'VIEW').sets.length > 0,
+        (r) => !r.hidden && reportSets(r.def, v, 'VIEW', r.nodeTree).sets.length > 0,
       );
       const texts = await this.texts(tx, auth, open);
       return { reports: open.map((r) => this.head(r.def, texts)), views: [] };
@@ -156,7 +160,7 @@ export class ReportsService {
       const ds = this.datasets.get(report.def.dataset);
       const def = withKpis(report.def, ds, c, { from: c.today, to: c.today }, null);
       const texts = await this.texts(tx, auth, [report]);
-      const narrower = this.access.narrower(auth, report.def, v);
+      const narrower = this.access.narrower(auth, report, v);
       const shape = (d: ReportDef, defaults: readonly string[]) => {
         const columns = d.columns.filter((c) => columnOpen(c, v));
         const has = new Set(columns.map((c) => c.key));
@@ -164,7 +168,7 @@ export class ReportsService {
           columns: columns.map((c) => this.column(c, texts)),
           defaultColumns: defaults.filter((k) => has.has(k)),
           hiddenFields: d.columns.filter((c) => !has.has(c.key)).map((c) => texts.text(c.labels, c.term)),
-          defaultSort: d.defaultSort,
+          defaultSort: withOpenOrder(d, v).defaultSort,
         };
       };
       const behind = report.def.detail && detailOf(report.def, report.def.detail);
@@ -216,7 +220,7 @@ export class ReportsService {
   ): Promise<{ report: LoadedReport; open: Visible[] }> {
     const [report] = await this.definitions.load(tx, code);
     if (!report || report.hidden) throw notFound();
-    const { sets, refusal } = reportSets(report.def, v, purpose);
+    const { sets, refusal } = reportSets(report.def, v, purpose, report.nodeTree);
     if (refusal) throw refuseReport(refusal);
     return { report, open: this.access.visible(auth, sets) };
   }
@@ -328,7 +332,7 @@ export class ReportsService {
     refuseLong(days);
     // the facts have no beat, so with one every value is counted live and nothing comes from the closure (§4.2b)
     const closed = beatId ? null : await this.figures.closedWeek(tx, days);
-    const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
+    const def = withOpenOrder(withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest }), c.viewer);
 
     const wanted = input.columns ?? (group === null ? report.defaultColumns : asked.defaultColumns);
     const byKey = new Map(def.columns.map((x) => [x.key, x]));
@@ -361,7 +365,7 @@ export class ReportsService {
     const labelled = def.columns.filter((x) => x.type === 'LABEL' || x.type === 'LABELS');
     return {
       purpose,
-      narrower: purpose === 'EXPORT' && this.access.narrower(c.auth, report.def, c.viewer) === true,
+      narrower: purpose === 'EXPORT' && this.access.narrower(c.auth, report, c.viewer) === true,
       run: {
         def,
         c,
@@ -422,7 +426,8 @@ export class ReportsService {
         else issues.push({ path, code: 'INVALID' });
       } else if (f.kind === 'NUMBER') {
         const [min, max] = [f.min ?? 0, f.max ?? 1_000_000];
-        if (typeof v === 'number' && v >= min && v <= max) out[key] = v;
+        if (typeof v === 'number' && f.whole && !Number.isInteger(v)) issues.push({ path, code: 'INVALID' });
+        else if (typeof v === 'number' && v >= min && v <= max) out[key] = v;
         else issues.push({ path, code: 'OUT_OF_RANGE', params: { min, max } });
       } else {
         const codes = texts.values(f);
@@ -442,7 +447,13 @@ export class ReportsService {
     const days = { ...run.days, ...(await this.figures.days(tx, c, run.days)) };
     if (codes.length)
       try {
-        return await this.figures.plan(tx, c, { codes, period: run.days, filters: run.filters }, {});
+        return await this.figures.plan(tx, c, { codes, period: run.days, filters: run.filters }, {}).catch((e) => {
+          // only my own figures are open and I chose myself: they are the figures of a person, which take no filter
+          const { userId, ...others } = run.filters;
+          const mine = userId === c.auth.userId && !Object.values(others).some((x) => x !== undefined);
+          if (!mine || !(e instanceof AppError) || e.code !== 'VALIDATION_FAILED') throw e;
+          return this.figures.plan(tx, c, { codes, period: run.days, subject: { kind: 'ME' } }, {});
+        });
       } catch (e) {
         if (!(e instanceof AppError) || e.code !== 'NOT_FOUND') throw e;
       }
@@ -465,6 +476,7 @@ export class ReportsService {
     const asked = { ...p.report.run, c: p.c };
     const report = { ...p.report, run: { ...asked, areas: await this.reader.areas(tx, asked, p.c.today) } };
     const { run, ds, texts, sort } = report;
+    if (ds.breakdown || ds.pages) return this.figureAnswer(tx, p, report, input);
     const rows = await this.reader.rows(tx, run, ds, input.q);
     const drawn = this.chartOf(run);
     const { totals, ...page } = await this.reader.read(tx, run, ds, rows, {
@@ -509,13 +521,7 @@ export class ReportsService {
           rowCount: totals.count,
         },
       });
-    // the figures of the whole period know nothing of the filters that only this report has; one with a single choice
-    // says how the rows are cut and leaves nobody out
-    const ignored = [
-      ...Object.keys(run.own).filter((k) => !run.def.filters.find((f) => f.key === k)?.single),
-      ...(run.customerId ? ['customerId'] : []),
-      ...(run.beatId ? ['beatId'] : []),
-    ];
+    const ignored = this.ignoredByTiles(run);
     const why = await this.reader.hiddenPeople(tx, run, ds);
     const hidden = why.length > 0 || totals.hidden || kpis.hidden || tiles.some((t) => t.hiddenPeople);
     return {
@@ -540,6 +546,77 @@ export class ReportsService {
       ...(moved ? { structureChangedSinceClosure: true as const } : {}),
       ...(incomplete ? { incomplete } : {}),
     };
+  }
+
+  /**
+   * A report whose rows are the breakdown of the figures (RPT-14, 16, 17, §4.2c) or the achievement route (RPT-23):
+   * rows, totals and `hiddenPeople` come from it, the figures above and the record of the view as for every report. No
+   * chart.
+   */
+  private async figureAnswer(tx: Tx, p: ReportPlan, report: PreparedRun, input: RunInput): Promise<Answer> {
+    const { run, ds, texts } = report;
+    const f = await this.pageOf(tx, report, { q: input.q, page: input.page, pageSize: input.pageSize });
+    const e = await this.figures.evaluate(tx, p, null);
+    const tiles = p.items.length ? (await this.figures.values(tx, p, e, [TOTAL])).get(TOTAL)! : [];
+    const head = await this.figures.head(tx, p, e, tiles);
+    await this.figures.logLocation(tx, p, e);
+    if (input.page === 1)
+      await this.audit.record(tx, {
+        tenantId: run.c.auth.tenantId,
+        actorUserId: run.c.auth.userId,
+        action: 'report.viewed',
+        entity: 'report',
+        entityId: run.def.code,
+        metadata: { code: run.def.code, filters: { ...input.filters, period: run.days }, rowCount: f.total },
+      });
+    const hidden = f.hidden || tiles.some((t) => t.hiddenPeople);
+    const ignored = this.ignoredByTiles(run);
+    return {
+      code: run.def.code,
+      title: texts.text(run.def.labels, run.def.term),
+      subject: subjectOf(ds),
+      period: run.days,
+      currency: run.c.currency,
+      columns: run.columns.map((c) => this.column(c, texts)),
+      rows: f.rows,
+      totals: f.totals,
+      tiles,
+      ...(tiles.length && ignored.length ? { tilesIgnore: ignored } : {}),
+      chart: null,
+      pagination: { page: input.page, pageSize: input.pageSize, total: f.total },
+      generatedAt: head.generatedAt,
+      asOf: f.asOf < head.asOf ? f.asOf : head.asOf,
+      ...(hidden ? { hiddenPeople: true as const } : {}),
+      ...(f.incomplete ? { incomplete: f.incomplete } : {}),
+      ...(report.hiddenFields.length ? { hiddenFields: report.hiddenFields } : {}),
+    };
+  }
+
+  /**
+   * The figures of the whole period know nothing of the filters that only this report has; one with a single choice says
+   * how the rows are cut and leaves nobody out.
+   */
+  private ignoredByTiles(run: ReportRun): string[] {
+    return [
+      ...Object.keys(run.own).filter((k) => !run.def.filters.find((f) => f.key === k)?.single),
+      ...(run.customerId ? ['customerId'] : []),
+      ...(run.beatId ? ['beatId'] : []),
+    ];
+  }
+
+  /** A page of a report whose rows are another answer: the breakdown of the figures, or the dataset's own (`pages`). */
+  private pageOf(tx: Tx, report: PreparedRun, o: FigureAsk) {
+    return report.ds.pages ? report.ds.pages(tx, report, o) : this.figureRows.page(tx, report, o);
+  }
+
+  /**
+   * The number of rows of a file whose rows are figures: they are no statement that could be counted. null = the rows of
+   * this report are one (`ReportReader.rows`).
+   */
+  async figureCount(tx: Tx, report: PreparedRun, o: { q?: string }): Promise<number | null> {
+    const { ds } = forFile(report);
+    if (ds.pages) return (await ds.pages(tx, report, { q: o.q, pageSize: 0, file: { after: null } })).total;
+    return ds.breakdown ? this.figureRows.count(tx, report, o.q) : null;
   }
 
   /**
@@ -569,6 +646,25 @@ export class ReportsService {
   async totals(tx: Tx, report: PreparedRun, o: { q?: string }) {
     const { run, ds } = forFile(report);
     await this.whole(tx, run, ds);
+    if (ds.breakdown || ds.pages) {
+      const f = await this.pageOf(tx, report, { q: o.q, pageSize: 0, file: { after: null } });
+      const open = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
+      const reasons = Object.values(f.totals.reasons ?? {});
+      return {
+        ...f.totals,
+        count: f.total,
+        // figures of a closed week are read by the paths stored with them (P11-B100): no row moved since
+        structureChanged: false,
+        hidden: f.hidden,
+        // the figures say that somebody is missing, not why: unknown, not "nobody"
+        hiddenWhy: f.hidden ? null : ([] as HiddenWhy[]),
+        // each cell carries its own reason; the totals line says the worse of its figures
+        incomplete: worse([...reasons.filter((r) => r === 'BUILDING' || r === 'RETENTION'), f.incomplete]),
+        // a node figure names nobody: the people whose work is in it are noted beside the nodes (§6.6)
+        people: ds.pages ? ((await ds.behind?.(tx, report, o)) ?? []) : await this.figureRows.people(tx, report, open),
+        behind: f.located ?? [],
+      };
+    }
     const sums = run.def.defaultSort.key === 'day' && !run.columns.some((c) => c.total === 'OWN');
     const parts = [];
     for (const days of sums ? partsOf(run.days, TOTAL_WEEKS, run.c.weekStart) : [run.days]) {
@@ -624,9 +720,13 @@ export class ReportsService {
   ): Promise<{
     rows: Answer['rows'];
     /** Whose rows these are, as the rows are opened (`subject`): people, or customers */
-    subject: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
+    subject: RowSubject;
     userIds: string[];
     customerIds: string[];
+    /** Rows that are nodes */
+    nodeIds?: string[];
+    /** Rows of figures: whose location data they show. Without it: that of the people of the rows */
+    located?: string[];
     next: ReportCursor | null;
   }> {
     const { run: base } = forFile(report);
@@ -635,6 +735,18 @@ export class ReportsService {
     const needs = new Set([...orderedBy(base.def, ds, report.sort), ...(ds.groups?.of.columns ?? [])]);
     const run = { ...base, days: o.part ?? base.days, needs };
     await this.whole(tx, run, ds);
+    if (ds.breakdown || ds.pages) {
+      const f = await this.pageOf(tx, report, { q: o.q, pageSize: o.limit, file: { after: o.after } });
+      return {
+        rows: f.rows,
+        subject: subjectOf(ds),
+        userIds: f.userIds,
+        customerIds: [],
+        nodeIds: f.nodeIds,
+        located: f.located ?? [],
+        next: f.next ?? null,
+      };
+    }
     const rows = await this.reader.rows(tx, run, ds, o.q);
     const page = await this.reader.page(tx, run, ds, rows, {
       sort: report.sort,
@@ -645,8 +757,11 @@ export class ReportsService {
     const people = ds.groups
       ? await this.reader.people(tx, await this.reader.rows(tx, run, ds.groups.of, o.q))
       : page.rows.flatMap((r) => r.userId ?? []);
+    const cells = await this.cells(tx, report, page.rows);
+    // records say themselves whose they are, with what `cells` has read for them
+    if (ds.subject === 'RECORD') return { rows: cells, subject: 'RECORD', ...ds.subjects(page.rows), next: page.next };
     return {
-      rows: await this.cells(tx, report, page.rows),
+      rows: cells,
       subject: subjectOf(ds),
       userIds: [...new Set(people)],
       customerIds: [...new Set(page.rows.flatMap((r) => r.customer?.id ?? []))],
@@ -839,8 +954,9 @@ function groupLineOf(def: ReportDef, texts: ReportTexts, key: string): { label: 
   return { label: texts.text(col.labels, col.term) || col.key, value: texts.values(col).get(key) ?? key };
 }
 
+export type RowSubject = 'PERSON' | 'CUSTOMER' | 'NODE' | 'GROUP' | 'RECORD';
 /** Whose rows a report has: they open its rows (files are checked by them) */
-export const subjectOf = (ds: ReportDataset | undefined): 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD' =>
+export const subjectOf = (ds: ReportDataset | undefined): RowSubject =>
   ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON');
 
 /** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */

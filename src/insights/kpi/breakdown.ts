@@ -24,6 +24,7 @@ import {
   WHOLE_PERIOD,
 } from './figure-reader.js';
 import {
+  type Evaluated,
   type FigureContext,
   type FigurePlan,
   FiguresService,
@@ -45,6 +46,64 @@ type Rows = {
   first?: FirstDay;
   options: ValueOptions;
 };
+
+/**
+ * What only the standard reports ask of a breakdown (§4.2c), never the route: rows of hierarchy levels instead of the
+ * children (RPT-16, 17), and rows with at least a value of one figure (RPT-14).
+ */
+export type BreakdownMore = {
+  /** Every node of these levels (keys of `hierarchy_levels` of the tree) below the subject, in tree order */
+  levels?: readonly string[];
+  /** Only rows whose value of this figure (one of the codes) is known and at least `min`: the others are no rows at all */
+  atLeast?: { code: string; min: number };
+  /** Rows of a file, instead of a page of the request: those after the last one read before (P11-B192) */
+  read?: { after: RowMark | null; limit: number };
+  /** Nothing is written to the location log: the answer names the people instead (`located`) */
+  silent?: true;
+  /** The totals are the figures of the subject itself, also work that is in no row (RPT-16, 17 with a chosen node) */
+  ownTotals?: boolean;
+  /**
+   * The openings of the report itself. When no figure is open to the caller they decide who is a row (§4.1: closed
+   * figures are left out, not the rows); with a figure its own opening does.
+   */
+  open?: readonly Visible[];
+};
+/** Which people or nodes may be a row; `all`: everybody, removed nodes too */
+type OpenRows = {
+  all: boolean;
+  user: (id: Prisma.Sql, today: IsoDay) => Prisma.Sql;
+  node: (treeKey: string, id: Prisma.Sql, today: IsoDay) => Prisma.Sql;
+};
+/**
+ * The last row that a file has read: its id, the value it was ordered by, and how many rows were read. The next rows
+ * are found again by the place of this one in the order, so a row that came or went before it moves nothing.
+ */
+export type RowMark = { id: string; value: string | null; read: number };
+/** The answer to a report: with `atLeast`, why rows may be missing (an empty value that might meet the minimum) */
+export type InsideAnswer = Answer & {
+  unsure?: 'BUILDING' | 'RETENTION';
+  /** With `silent`: whose location data the answer shows, without the caller */
+  located?: string[];
+  /** With `read`: where the next rows begin; null = these were the last */
+  next?: RowMark | null;
+};
+
+/** The number of the first row behind the marked one, and the mark of a row */
+type Place = ((m: RowMark) => number) & { mark: (id: string, read: number) => RowMark };
+/** `by`: the place by the order; without it that of the row itself. A marked row that is gone: by the number read. */
+function placeIn(
+  list: Rows['list'],
+  by?: (m: RowMark) => number | null,
+  valueOf: (id: string) => string | null = () => null,
+): Place {
+  const own = (m: RowMark) => {
+    const at = list.findIndex((r) => r.id === m.id);
+    return at < 0 ? null : at + 1;
+  };
+  return Object.assign((m: RowMark) => (by ?? own)(m) ?? Math.min(m.read, list.length), {
+    mark: (id: string, read: number): RowMark => ({ id, value: valueOf(id), read }),
+  });
+}
 
 const refuse = (path: string, code = 'NOT_ALLOWED', params?: Record<string, unknown>): never => {
   const issue: FieldIssue = { path, code, ...(params ? { params } : {}) };
@@ -80,58 +139,158 @@ export class KpiBreakdownService {
     input: Input,
     o: BreakdownOptions = {},
   ): Promise<Answer & { belowBase: number }> {
-    const f = this.figures;
     this.combination(input);
-    const make = async (tx: Tx, c: FigureContext) => {
-      c.storedOnly = o.storedOnly;
-      const p = await f.plan(tx, c, input, {
-        ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
-        ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
-      });
-      const { kind } = p.subject.subject;
-      if (kind === 'USER' && input.by !== 'DAY') refuse('by');
-      if (kind !== 'ORG' && input.tree) refuse('tree');
-      return p;
+    return this.figures.answer(
+      auth,
+      authz,
+      modules,
+      (tx, c) => {
+        c.storedOnly = o.storedOnly;
+        return this.make(tx, c, input, o);
+      },
+      (tx, plan) => this.work(tx, plan, input, {}, o),
+      o,
+    );
+  }
+
+  /**
+   * The same answer inside a transaction and context that the caller already has (the standard reports RPT-14, 16 and
+   * 17, §4.2c: their rows ARE this breakdown). The caller is a figure answer itself, so the facts are refreshed and the
+   * state is that of its transaction. The context must be the report frame's (`ReportsService.prepare`): its `alsoKeys`
+   * hold the further keys of a file, and `more` is never taken from a request (review of c47bf95).
+   */
+  async inside(tx: Tx, c: FigureContext, input: Input, more: BreakdownMore = {}): Promise<InsideAnswer> {
+    this.combination(input);
+    if (more.levels && input.by !== 'CHILD_NODES') refuse('levels');
+    if (more.atLeast && !input.codes.includes(more.atLeast.code)) refuse('atLeast', 'NOT_IN_LIST', { list: 'codes' });
+    return this.work(tx, await this.make(tx, c, input, {}, true), input, more);
+  }
+
+  /**
+   * `ownTree`: a report names the tree of its rows whatever the subject turns out to be. Without a chosen node the
+   * subject of a caller who can't see the organization is their own node, and that is fine in the same tree.
+   */
+  private async make(
+    tx: Tx,
+    c: FigureContext,
+    input: Input,
+    o: BreakdownOptions,
+    ownTree = false,
+  ): Promise<FigurePlan> {
+    const p = await this.figures.plan(tx, c, input, {
+      ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
+      ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
+    });
+    const s = p.subject.subject;
+    // a report of people for somebody who sees only themself: one row, their own (§2.8); one of nodes has none
+    if (s.kind === 'USER' && input.by !== 'DAY' && !ownTree) refuse('by');
+    const sameTree = ownTree && s.kind === 'NODE' && s.treeKey === input.tree;
+    if (s.kind !== 'ORG' && input.tree && !sameTree && !(ownTree && s.kind === 'USER')) refuse('tree');
+    return p;
+  }
+
+  private async work(
+    tx: Tx,
+    plan: FigurePlan,
+    input: Input,
+    more: BreakdownMore,
+    o: BreakdownOptions = {},
+  ): Promise<InsideAnswer & { belowBase: number }> {
+    const f = this.figures;
+    const tree = plan.subject.subject.kind === 'ORG' ? (input.tree ?? o.topTree) : undefined;
+    let rows = await this.rows(tx, plan, { ...input, tree }, more);
+    const e = await f.evaluate(tx, plan, rows.of, rows.first);
+    const ids = rows.list.map((r) => r.id);
+    let unsure: InsideAnswer['unsure'];
+    if (more.atLeast) ({ rows, unsure } = await this.atLeast(tx, plan, e, rows, more.atLeast));
+    const {
+      list: order,
+      belowBase,
+      place,
+    } = await this.order(
+      plan,
+      input,
+      rows,
+      (only) => f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
+      o.minBase ?? 0,
+    );
+    const { read } = more;
+    const start = !read ? (input.page - 1) * input.pageSize : read.after ? place(read.after) : 0;
+    const page = order.slice(start, start + (read ? read.limit : input.pageSize));
+    // rows of levels can lie in each other: their sum is no figure, so the totals are the subject's own (as /kpis/values)
+    const own = more.ownTotals || !!more.levels;
+    const whole = own ? await f.evaluate(tx, plan, null) : e;
+    const values = await f.values(tx, plan, e, [...page.map((r) => r.id), ...(own ? [] : [TOTAL])], rows.options);
+    const totals = own ? (await f.values(tx, plan, whole, [TOTAL])).get(TOTAL)! : values.get(TOTAL)!;
+    if (whole !== e) for (const id of whole.seen) e.seen.add(id);
+    if (!more.silent) await f.logLocation(tx, plan, e);
+    const hidden =
+      [...values.values(), totals].some((list) => list.some((v) => v.hiddenPeople)) ||
+      (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
+    return {
+      ...(await f.head(tx, plan, whole, totals)),
+      omitted: plan.omitted,
+      columns: plan.items.map((i, n) => ({
+        code: i.kpi.code,
+        label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
+        unit: totals[n]!.unit,
+        direction: i.version.direction,
+      })),
+      rows: page.map((r) => ({
+        key: r.key,
+        values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
+      })),
+      totals,
+      pagination: { page: input.page, pageSize: input.pageSize, total: order.length },
+      belowBase,
+      ...(hidden ? { hiddenPeople: true as const } : {}),
+      ...(unsure ? { unsure } : {}),
+      ...(more.silent ? { located: [...e.seen].sort() } : {}),
+      ...(read
+        ? {
+            next:
+              start + page.length < order.length && page.length
+                ? place.mark(page.at(-1)!.id, start + page.length)
+                : null,
+          }
+        : {}),
     };
-    const work = async (tx: Tx, plan: FigurePlan) => {
-      const top = plan.subject.subject.kind === 'ORG' ? (input.tree ?? o.topTree) : undefined;
-      const rows = await this.rows(tx, plan, { ...input, tree: top });
-      const e = await f.evaluate(tx, plan, rows.of, rows.first);
-      const ids = rows.list.map((r) => r.id);
-      const { list: order, belowBase } = await this.order(
-        plan,
-        input,
-        rows,
-        (only) => f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
-        o.minBase ?? 0,
-      );
-      const page = order.slice((input.page - 1) * input.pageSize, input.page * input.pageSize);
-      const values = await f.values(tx, plan, e, [...page.map((r) => r.id), TOTAL], rows.options);
-      const totals = values.get(TOTAL)!;
-      await f.logLocation(tx, plan, e);
-      const hidden =
-        [...values.values()].some((list) => list.some((v) => v.hiddenPeople)) ||
-        (input.by === 'PEOPLE' && (await this.hiddenPeople(tx, plan)));
-      return {
-        ...(await f.head(tx, plan, e, totals)),
-        omitted: plan.omitted,
-        columns: plan.items.map((i, n) => ({
-          code: i.kpi.code,
-          label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
-          unit: totals[n]!.unit,
-          direction: i.version.direction,
-        })),
-        rows: page.map((r) => ({
-          key: r.key,
-          values: r.key.kind === 'DAY' ? this.dayRow(plan, r.id, values.get(r.id)!) : values.get(r.id)!,
-        })),
-        totals,
-        pagination: { page: input.page, pageSize: input.pageSize, total: order.length },
-        belowBase,
-        ...(hidden ? { hiddenPeople: true as const } : {}),
-      };
-    };
-    return f.answer(auth, authz, modules, make, work, o);
+  }
+
+  /** How many rows `inside` would have: for the size of a file, without calculating what they show. */
+  async count(tx: Tx, c: FigureContext, input: Input, more: BreakdownMore = {}): Promise<number> {
+    this.combination(input);
+    const plan = await this.make(tx, c, input, {}, true);
+    const tree = plan.subject.subject.kind === 'ORG' ? input.tree : undefined;
+    const rows = await this.rows(tx, plan, { ...input, tree }, more);
+    if (!more.atLeast) return rows.list.length;
+    const e = await this.figures.evaluate(tx, plan, rows.of, rows.first);
+    return (await this.atLeast(tx, plan, e, rows, more.atLeast)).rows.list.length;
+  }
+
+  /**
+   * People in scope today (`open`) whose work is in the figures of the subject (§6.6): a file of nodes names nobody, so
+   * these people are noted beside its nodes. With an opening of the report, not of each figure: a person is in it or not.
+   */
+  async peopleBehind(
+    tx: Tx,
+    c: FigureContext,
+    input: Input,
+    open: (user: Prisma.Sql) => Prisma.Sql,
+  ): Promise<string[]> {
+    this.combination(input);
+    const p = await this.make(tx, c, input, {}, true);
+    for (const i of p.items) i.asks ??= this.figures.asksOf(p, i);
+    const mine = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE ${open(Prisma.sql`u.id`)})`;
+    const groups = new Map<string, FigurePlan['items']>();
+    for (const i of p.items) {
+      const key = JSON.stringify(i.opening.limit);
+      groups.set(key, [...(groups.get(key) ?? []), i]);
+    }
+    const out = new Set<string>();
+    for (const items of groups.values())
+      for (const id of await this.working(tx, { ...p, items }, this.figures.scopedOf(p, items[0]!), mine)) out.add(id);
+    return [...out];
   }
 
   /**
@@ -184,7 +343,32 @@ export class KpiBreakdownService {
     return d.from > to ? null : { from: d.from, to };
   }
 
-  private async rows(tx: Tx, p: FigurePlan, input: Input): Promise<Rows> {
+  /**
+   * The rows whose value of one figure is known and at least `min` (RPT-14): read like the order, shown to nobody. A row
+   * left out with an empty value (BUILDING, RETENTION) might meet the minimum: `unsure` says so, never silently.
+   */
+  private async atLeast(
+    tx: Tx,
+    p: FigurePlan,
+    e: Evaluated,
+    rows: Rows,
+    o: NonNullable<BreakdownMore['atLeast']>,
+  ): Promise<{ rows: Rows; unsure: InsideAnswer['unsure'] }> {
+    if (!p.items.some((i) => i.kpi.code === o.code)) return { rows: { ...rows, list: [] }, unsure: undefined };
+    const ids = rows.list.map((r) => r.id);
+    const values = await this.figures.values(tx, p, e, ids, { ...rows.options, only: o.code, sorting: true });
+    const min = String(o.min);
+    const why = new Set<string>();
+    const list = rows.list.filter((r) => {
+      const v = values.get(r.id)?.[0];
+      if (v && v.value === null && v.reason) why.add(v.reason);
+      return v !== undefined && v.value !== null && compareDec(v.value, min) >= 0;
+    });
+    const unsure = why.has('RETENTION') ? 'RETENTION' : why.has('BUILDING') ? 'BUILDING' : undefined;
+    return { rows: { ...rows, list }, unsure };
+  }
+
+  private async rows(tx: Tx, p: FigurePlan, input: Input, { levels, open }: BreakdownMore): Promise<Rows> {
     for (const i of p.items) i.asks = this.figures.asksOf(p, i);
     if (input.by === 'DAY') {
       const list: Rows['list'] = [];
@@ -198,7 +382,10 @@ export class KpiBreakdownService {
       };
     }
     // a row must be open for every figure of the answer; the depth is the smallest of all of them
-    const visible = p.items.map((i) => i.opening.visible);
+    const visible = this.openTo(
+      p.items.map((i) => i.opening.visible),
+      open ?? [],
+    );
     const limit = p.items
       .flatMap((i) => (i.opening.limit ? [i.opening.limit] : []))
       .reduce<Scoped['limit']>((a, b) => (a && a.maxDepth <= b.maxDepth ? a : b), null);
@@ -212,8 +399,12 @@ export class KpiBreakdownService {
     const load = (d: Days, ids: string[] | null) =>
       input.by === 'PEOPLE'
         ? this.people(tx, p, scoped, d, visible, like, ids)
-        : this.children(tx, p, treeKey, under, d, visible, like, ids);
-    const found = p.items.length ? await load(p.days, null) : [];
+        : levels
+          ? // without a chosen node: below the node the subject fell back to, and that node too (P11-B164)
+            this.ofLevels(tx, p, treeKey, under, !input.subject, levels, d, visible, like, ids)
+          : this.children(tx, p, treeKey, under, d, visible, like, ids);
+    const none = s.kind === 'USER' && input.by !== 'PEOPLE';
+    const found = !none && (p.items.length || open?.length) ? await load(p.days, null) : [];
     const ids = found.map((r) => r.id);
     for (const d of ranges) {
       const key = `${d.from}|${d.to}`;
@@ -229,7 +420,12 @@ export class KpiBreakdownService {
     };
     const kind = input.by === 'PEOPLE' ? ('USER' as const) : ('NODE' as const);
     return {
-      of: kind === 'USER' ? { by: 'USER', ids } : { by: 'CHILD', treeKey, under, ids },
+      of:
+        kind === 'USER'
+          ? { by: 'USER', ids }
+          : levels
+            ? { by: 'NODE', treeKey, ids, under }
+            : { by: 'CHILD', treeKey, under, ids },
       list: found.map((r) => ({
         id: r.id,
         name: r.name,
@@ -244,6 +440,20 @@ export class KpiBreakdownService {
     };
   }
 
+  /** Open for every one of the figures; without any figure for one of the report's own openings (none = nobody). */
+  private openTo(figures: readonly Visible[], report: readonly Visible[]): OpenRows {
+    const { scope } = this.figures.access;
+    const of = (one: (v: Visible) => Prisma.Sql) =>
+      figures.length
+        ? andAll(figures.map(one))
+        : Prisma.sql`(${Prisma.join([Prisma.sql`FALSE`, ...report.map(one)], ' OR ')})`;
+    return {
+      all: figures.length ? figures.every((v) => seesAll(v)) : report.some((v) => seesAll(v)),
+      user: (id, today) => of((v) => scope.figureUserSql(v, id, today)),
+      node: (treeKey, id, today) => of((v) => scope.figureNodeSql(v, treeKey, id, today)),
+    };
+  }
+
   /**
    * People in scope today who had a place in the subject on a counted day, and with coverage those with a customer there.
    * Somebody who is not active any more only with work in the period (§2.8a).
@@ -253,14 +463,14 @@ export class KpiBreakdownService {
     p: FigurePlan,
     scoped: Scoped,
     d: Days,
-    visible: readonly Visible[],
+    visible: OpenRows,
     like: string | null,
     ids: string[] | null,
   ): Promise<(Row & { first: IsoDay | null })[]> {
     const c = p.c;
     const days = this.counted(p, d);
     const first = days ? this.reader.firstPlaced(scoped, days, c.today) : Prisma.sql`NULL::date`;
-    const open = andAll(visible.map((v) => this.figures.access.scope.figureUserSql(v, Prisma.sql`u.id`, c.today)));
+    const open = visible.user(Prisma.sql`u.id`, c.today);
     const work = ids ? null : await this.working(tx, p, scoped, Prisma.sql`TRUE`);
     const rows = await tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
       SELECT * FROM (
@@ -271,7 +481,7 @@ export class KpiBreakdownService {
            ${p.filters.userId ? Prisma.sql`AND u.id = ${p.filters.userId}::uuid` : Prisma.empty}
            ${like ? Prisma.sql`AND (u.full_name ILIKE ${like} OR u.employee_code ILIKE ${like})` : Prisma.empty}
         OFFSET 0) x
-       ${work ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
+       ${work && scoped.subject.kind !== 'USER' ? Prisma.sql`WHERE x.id = ANY(${work}::text[]) OR (x.first IS NOT NULL AND NOT x.inactive)` : Prisma.empty}
        ORDER BY x.name, x.id`;
     // coverage there without a place there: the days of the period are the person's own
     return ids ? rows : rows.map((r) => ({ ...r, first: r.first ?? d.from }));
@@ -284,16 +494,14 @@ export class KpiBreakdownService {
     treeKey: string,
     under: string | null,
     d: Days,
-    visible: readonly Visible[],
+    visible: OpenRows,
     like: string | null,
     ids: string[] | null,
   ): Promise<(Row & { first: IsoDay | null })[]> {
     const c = p.c;
     const days = this.counted(p, d);
-    const all = visible.every((v) => seesAll(v));
-    const open = andAll(
-      visible.map((v) => this.figures.access.scope.figureNodeSql(v, treeKey, Prisma.sql`n.id`, c.today)),
-    );
+    const { all } = visible;
+    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
     // a closed week: also every child on the path the week was closed with, where the structure was corrected since (§2.7)
@@ -335,15 +543,88 @@ export class KpiBreakdownService {
     );
   }
 
+  /**
+   * Nodes of these levels of the tree below `under` (null = the whole tree) on a counted day, open today; removed ones
+   * only for the organization. `self`: also `under` itself, when it is not a chosen node but the caller's own. The first
+   * day is the first one that `rowKey` counts for the row (`under` of the rows, P11-B164). A closed week: also the nodes
+   * behind `under` on the paths it was closed with. In tree order: by the names on the way from the top, then the id. A node of a level that
+   * lies below another chosen node is a row of its own as well (nothing is added up).
+   */
+  private async ofLevels(
+    tx: Tx,
+    p: FigurePlan,
+    treeKey: string,
+    under: string | null,
+    self: boolean,
+    levels: readonly string[],
+    d: Days,
+    visible: OpenRows,
+    like: string | null,
+    ids: string[] | null,
+  ): Promise<(Row & { first: IsoDay | null })[]> {
+    const c = p.c;
+    const days = this.counted(p, d);
+    const { all } = visible;
+    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
+    const from = days?.from ?? d.from;
+    const to = days?.to ?? addDays(d.from, -1);
+    const deep = self ? Prisma.sql`TRUE` : Prisma.sql`h.depth > 0`;
+    // below `under` on a day of the period (depth 1 and more), or in the tree at all (its own row of depth 0)
+    const first = Prisma.sql`(SELECT min(GREATEST(h.valid_from, ${from}::date)) FROM hierarchy_closure_history h
+         WHERE h.tree_key = ${treeKey} AND h.descendant_id = n.id
+           AND ${under ? Prisma.sql`h.ancestor_id = ${under}::uuid AND ${deep}` : Prisma.sql`h.ancestor_id = n.id AND h.depth = 0`}
+           AND GREATEST(h.valid_from, ${from}::date) <= LEAST(h.valid_to - 1, ${to}::date))`;
+    const candidates = under
+      ? Prisma.sql`SELECT h.descendant_id FROM hierarchy_closure_history h
+           WHERE h.tree_key = ${treeKey} AND h.ancestor_id = ${under}::uuid AND ${deep}`
+      : Prisma.sql`SELECT t.id FROM hierarchy_nodes t WHERE t.tree_key = ${treeKey}`;
+    const kept = ids ? [] : await this.closedBelow(tx, p, treeKey, under, self);
+    const path = Prisma.sql`(SELECT array_agg(a.name ORDER BY cl.depth DESC) FROM hierarchy_closure cl
+         JOIN hierarchy_nodes a ON a.id = cl.ancestor_id WHERE cl.tree_key = ${treeKey} AND cl.descendant_id = n.id)`;
+    return tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
+      SELECT x.id, x.code, x.name, x.inactive, x.first FROM (
+        SELECT n.id::text AS id, n.code, n.name, n.deleted_at IS NOT NULL AS inactive, (${first})::text AS first,
+               COALESCE(${path}, ARRAY[n.name]) AS path
+          FROM hierarchy_nodes n JOIN hierarchy_levels l ON l.id = n.level_id
+         WHERE n.tree_key = ${treeKey} AND l.tree_key = ${treeKey} AND l.key = ANY(${[...levels]}::text[])
+           AND ${ids ? Prisma.sql`n.id = ANY(${ids}::uuid[])` : Prisma.sql`(n.id IN (${candidates}) OR n.id = ANY(${kept}::uuid[])) AND ${open}`}
+           ${all ? Prisma.empty : Prisma.sql`AND n.deleted_at IS NULL`}
+           ${like ? Prisma.sql`AND (n.name ILIKE ${like} OR n.code ILIKE ${like})` : Prisma.empty}
+        OFFSET 0) x
+       ${ids ? Prisma.empty : Prisma.sql`WHERE x.first IS NOT NULL OR x.id = ANY(${kept}::text[])`}
+       ORDER BY x.path, x.id`.then((list) =>
+      list.map((r) => (r.first === null && kept.includes(r.id) ? { ...r, first: from } : r)),
+    );
+  }
+
   /** Children of `under` (null = top nodes) on the stored paths of the CLOSED rows that this answer reads (§2.7). */
-  private async closedChildren(tx: Tx, p: FigurePlan, treeKey: string, under: string | null): Promise<string[]> {
+  private closedChildren(tx: Tx, p: FigurePlan, treeKey: string, under: string | null): Promise<string[]> {
+    return this.closedNodes(tx, p, treeKey, (path) =>
+      under ? Prisma.sql`${path}[array_position(${path}, ${under}::uuid) + 1]` : Prisma.sql`${path}[1]`,
+    );
+  }
+
+  /** The same for every node behind `under` on those paths (null = on them at all), with `self` also `under`. */
+  private closedBelow(tx: Tx, p: FigurePlan, treeKey: string, under: string | null, self: boolean): Promise<string[]> {
+    return this.closedNodes(tx, p, treeKey, (path) =>
+      under
+        ? Prisma.sql`unnest(CASE WHEN ${path} IS NOT NULL
+            THEN ${path}[array_position(${path}, ${under}::uuid) + ${self ? 0 : 1}:] END)`
+        : Prisma.sql`unnest(${path})`,
+    );
+  }
+
+  private async closedNodes(
+    tx: Tx,
+    p: FigurePlan,
+    treeKey: string,
+    of: (path: Prisma.Sql) => Prisma.Sql,
+  ): Promise<string[]> {
     const ranges = this.mainRanges(p)
       .map((x) => x.range)
       .filter((r) => r.edition === 'CLOSED');
     if (!ranges.length) return [];
     const parts = ranges.flatMap((r) => {
-      const of = (path: Prisma.Sql) =>
-        under ? Prisma.sql`${path}[array_position(${path}, ${under}::uuid) + 1]` : Prisma.sql`${path}[1]`;
       const daily = treeKey === TERRITORY_TREE ? Prisma.sql`f.territory_path` : Prisma.sql`f.org_path`;
       return [
         Prisma.sql`SELECT ${of(daily)} AS id FROM kpi_daily_facts f
@@ -410,12 +691,13 @@ export class KpiBreakdownService {
     rows: Rows,
     valuesOf: (code: string) => Promise<Map<string, KpiValueView[]>>,
     minBase: number,
-  ): Promise<{ list: Rows['list']; belowBase: number }> {
+  ): Promise<{ list: Rows['list']; belowBase: number; place: Place }> {
     const { sort } = input;
     const down = sort?.dir === 'DESC';
-    if (!sort || sort.by !== 'VALUE') return { list: down ? [...rows.list].reverse() : rows.list, belowBase: 0 };
+    const asIs = (list: Rows['list']) => ({ list, belowBase: 0, place: placeIn(list) });
+    if (!sort || sort.by !== 'VALUE') return asIs(down ? [...rows.list].reverse() : rows.list);
     const item = p.items.find((i) => i.kpi.code === sort.code);
-    if (!item) return { list: rows.list, belowBase: 0 }; // not shown to this person: its order would tell something about it
+    if (!item) return asIs(rows.list); // not shown to this person: its order would tell something about it
     const values = await valuesOf(item.kpi.code);
     const of = (id: string) => {
       const v = values.get(id)![0]!;
@@ -424,14 +706,29 @@ export class KpiBreakdownService {
     // only a percentage has a base; a sum is what it is
     const base = (id: string) => values.get(id)![0]!.denominator;
     const small = (id: string) => minBase > 0 && base(id) !== undefined && compareDec(base(id)!, String(minBase)) < 0;
-    const known = rows.list.filter((r) => !small(r.id)).map((r, n) => ({ r, n, v: of(r.id) }));
-    const list = known
-      .sort((a, b) => {
-        if (a.v === null || b.v === null) return a.v === b.v ? a.n - b.n : a.v === null ? 1 : -1;
-        return (down ? -1 : 1) * compareDec(a.v, b.v) || a.n - b.n;
-      })
-      .map((x) => x.r);
-    return { list, belowBase: rows.list.length - list.length };
+    type Known = { n: number; v: string | null };
+    const before = (a: Known, b: Known) => {
+      if (a.v === null || b.v === null) return a.v === b.v ? a.n - b.n : a.v === null ? 1 : -1;
+      return (down ? -1 : 1) * compareDec(a.v, b.v) || a.n - b.n;
+    };
+    const known = rows.list
+      .map((r, n) => ({ r, n, v: of(r.id) }))
+      .filter((x) => !small(x.r.id))
+      .sort(before);
+    const list = known.map((x) => x.r);
+    // the last row read may have another value by now: the rows go on behind the place it had
+    const places = new Map(rows.list.map((r, n) => [r.id, n]));
+    const place = placeIn(
+      list,
+      (m) => {
+        const n = places.get(m.id);
+        if (n === undefined) return null;
+        const at = known.findIndex((x) => before(x, { n, v: m.value }) > 0);
+        return at < 0 ? known.length : at;
+      },
+      of,
+    );
+    return { list, belowBase: rows.list.length - list.length, place };
   }
 
   private after(p: FigurePlan, rows: Rows, id: string): boolean {

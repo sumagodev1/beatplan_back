@@ -9,13 +9,14 @@ import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ScopeService, seesAll, storedScope, type Visible } from '../../rbac/scope.service.js';
 import { compareGrants } from '../../rbac/scope.js';
+import { PERM } from '../../rbac/permission-keys.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { Days } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
-import { exportKeys, ReportAccess } from '../reports/report-access.js';
+import { byDataKey, exportKeys, ReportAccess } from '../reports/report-access.js';
 import { type ReportCursor, ReportReader, usedColumnsOf } from '../reports/report-reader.js';
-import type { ColumnDef } from '../reports/report-types.js';
-import { type PreparedRun, ReportsService, subjectOf } from '../reports/reports.service.js';
+import type { ColumnDef, ReportDef } from '../reports/report-types.js';
+import { type PreparedRun, ReportsService, type RowSubject, subjectOf } from '../reports/reports.service.js';
 import { fileText, REASON_TEXT } from './report-texts.js';
 import {
   bitsOf,
@@ -52,13 +53,18 @@ type Definition = {
    */
   columns?: string[];
   /** Whose rows these are (`ReportsService.batch`): a file of customers is checked by its customers */
-  subject?: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
+  subject?: RowSubject;
   /**
    * The openings of the file (§6.6), once each: 0 = the rows, then one per set of keys of columns of their own (the five
    * visit columns of RPT-10 are one), as the keys of their columns. Bit i of a subject = opening i. Missing in jobs from
    * before: the rows only.
    */
   openings?: string[][];
+  /**
+   * Rows at the request, of a report whose rows are figures (RPT-14, 16, 17, 23): no statement could count them. Only
+   * for the size of the file (§6.2).
+   */
+  figureRows?: number;
 };
 /** A run prepared for a file, as `ReportsService.file` cuts it, with what the frame needs of it. */
 type Grant = {
@@ -69,7 +75,8 @@ type Grant = {
   q: string | undefined;
   /** A column with location data is read (shown, sorted or filtered by): the people of a batch are logged */
   located: boolean;
-  count: Prisma.Sql;
+  /** null = its rows are figures (`Definition.figureRows`) */
+  count: Prisma.Sql | null;
 };
 /** Where the next batch starts: a part of the period, and the last row read in it */
 type Cursor = { part: number; after: ReportCursor | null };
@@ -114,10 +121,36 @@ export function openingsOfColumns(report: PreparedRun): string[][] {
   // off at the time (then everything is exact): a file made then is refused once the module is on for whoever may not
   // see them (review of B6d)
   if (run.def.columns.some((c) => c.type === 'METERS' && used.has(c.key))) out.push([POSITIONS_OPENING]);
-  // one bit each in an integer
-  if (out.length > MAX_OPENINGS) throw new Error(`Report ${run.def.code} has more than ${MAX_OPENINGS} openings`);
-  return out;
+  return withinBits(out, run.def.code);
 }
+/** One bit each in an integer */
+function withinBits(openings: string[][], code: string): string[][] {
+  if (openings.length > MAX_OPENINGS) throw new Error(`Report ${code} has more than ${MAX_OPENINGS} openings`);
+  return openings;
+}
+/**
+ * An opening of one key by itself: in a file of records each key that opens the rows, in a file of figures (RPT-14, 16,
+ * 17, 23) `report.data.view` and the keys behind the values, as far as the person held them when the file was made. So
+ * the file says by which way it was made: losing that key, or a smaller scope of it, closes the download (P11-B204).
+ */
+const KEY_OPENING = '@key:';
+/** Customers named in a file of records */
+const CUSTOMERS_OPENING = '@customers';
+/**
+ * Stands in a file of records for rows that were read while every key was open for the whole organization: they may be
+ * nobody's (the system, support staff). Nobody has this id, so any smaller scope ends the file. The scope type of the file
+ * is that of its first moment and does not say it, when a role was wider for a moment while the file was made.
+ */
+export const NOBODY = '00000000-0000-0000-0000-000000000000';
+/**
+ * A file of records (RPT-21) is open key by key: an entry may lie in the scope of one key by its actor and in that of
+ * another by the person it is about. So each key is an opening of its own, and the customers named in it are the last.
+ */
+export const openingsOfRecords = (def: Pick<ReportDef, 'viewKeys' | 'exportKeys'>): string[][] => [
+  [],
+  ...[...new Set([PERM.reportStandardView, ...def.viewKeys, ...exportKeys(def)])].map((k) => [`${KEY_OPENING}${k}`]),
+  [CUSTOMERS_OPENING],
+];
 /** The widest scope of one opening and its ways in */
 function scopeTypeOf(open: readonly Visible[]): DataScope {
   if (open.some((v) => seesAll(v))) return 'ORG';
@@ -200,6 +233,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const report = await this.prepared(tx, viewer, source.report, run, locale);
     const { def } = report.run;
     const file = this.reports.file(report);
+    const figureRows = await this.reports.figureCount(tx, report, { q: run.q });
     const definition: Definition = {
       code: def.code,
       input: {
@@ -212,7 +246,11 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       module: def.module,
       columns: report.run.columns.map((c) => c.key),
       subject: subjectOf(report.ds),
-      openings: openingsOfColumns(report),
+      openings:
+        report.ds.subject === 'RECORD'
+          ? openingsOfRecords(def)
+          : withinBits([...openingsOfColumns(report), ...(await this.figureKeys(tx, report))], def.code),
+      ...(figureRows === null ? {} : { figureRows }),
     };
     return {
       definition,
@@ -238,11 +276,11 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
   async narrower(tx: Tx, viewer: ExportViewer, d: Definition): Promise<boolean> {
     const v = { permissions: viewer.authz.permissions, modules: viewer.modules };
     const { report } = await this.reports.opened(tx, viewer.auth, v, d.code, 'EXPORT');
-    return this.reportAccess.narrower(viewer.auth, report.def, v) === true;
+    return this.reportAccess.narrower(viewer.auth, report, v) === true;
   }
 
-  countQuery(g: Grant): Prisma.Sql {
-    return g.count;
+  countQuery(g: Grant, d: Definition): Prisma.Sql {
+    return g.count ?? Prisma.sql`SELECT 1 FROM generate_series(1, ${d.figureRows ?? 0}::int)`;
   }
 
   async batch(
@@ -268,7 +306,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       rows: (b.rows as Row[]).map((r) => this.row(g.report, r)),
       next,
       subjects,
-      ...(g.located ? { located: b.userIds.filter((u) => u !== me) } : {}),
+      // figures say themselves whose location data they show; other rows show that of their people
+      ...(b.located || g.located ? { located: (b.located ?? b.userIds).filter((u) => u !== me) } : {}),
     };
   }
 
@@ -301,6 +340,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
           .filter((w) => (extra.hiddenWhy ?? (t.hidden ? ['NOT_VISIBLE'] : [])).includes(w))
           .map((w) => note(w === 'LEFT' ? 'hiddenLeft' : 'hiddenNotVisible')),
         ...(extra.structureChanged ? [note('structureChangedAfterClosure')] : []),
+        ...((t as { changedSinceClosure?: true }).changedSinceClosure ? [note('totalsOfClosure')] : []),
       ],
       located: t.behind.filter((u) => u !== me),
       // the people behind the totals; a file of customers names its customers (the rows), not the people
@@ -339,6 +379,17 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return report;
   }
 
+  /** The keys by which the figures of this file are open to the person now, each an opening of its own (`KEY_OPENING`). */
+  private async figureKeys(tx: Tx, report: PreparedRun): Promise<string[][]> {
+    const { run, ds } = report;
+    if (!ds.breakdown && !ds.pages) return [];
+    const keys = [
+      ...(byDataKey(run.def, run.c.viewer) ? [PERM.reportDataView] : []),
+      ...((await ds.keys?.(tx, report)) ?? []),
+    ];
+    return [...new Set(keys)].filter((k) => run.c.viewer.permissions.has(k)).map((k) => [`${KEY_OPENING}${k}`]);
+  }
+
   private async grantOf(tx: Tx, viewer: ExportViewer, d: Definition): Promise<Grant | null> {
     let report: PreparedRun;
     try {
@@ -355,45 +406,129 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     }
     const file = this.reports.file(report);
     const { run, ds, sort } = file.report;
-    const { sql: rows } = await this.reader.rows(tx, run, ds, d.input.q);
+    const figures = !!ds.breakdown || !!ds.pages;
+    const rows = figures ? null : (await this.reader.rows(tx, run, ds, d.input.q)).sql;
     return {
       ...file,
       q: d.input.q,
-      located: this.reader.usedColumns(run, ds, sort).some((c) => this.reader.isLocation(run, c)),
-      count: Prisma.sql`SELECT 1 FROM (${rows}) r WHERE r."__row"`,
+      located: !figures && this.reader.usedColumns(run, ds, sort).some((c) => this.reader.isLocation(run, c)),
+      count: rows && Prisma.sql`SELECT 1 FROM (${rows}) r WHERE r."__row"`,
     };
   }
 
   /**
    * Whose records went into the file: the people of the rows, the customer and the nodes that were asked for, each with
    * the openings it was open to in this batch (§6.6). The rows' opening opens all of them (bit 0); a column of its own
-   * only the people (customers) of the rows it was open for. People who were outside the scope when the file was made
-   * are in no row and are not collected.
+   * only the people (customers, nodes) of the rows it was open for. People who were outside the scope when the file was
+   * made are in no row and are not collected. A node that was only asked for has no values: bit 0.
    */
   private async subjects(
     tx: Tx,
     g: Grant,
     d: Definition,
-    b: { subject: Definition['subject']; userIds: readonly string[]; customerIds: readonly string[] },
+    b: {
+      subject: Definition['subject'];
+      userIds: readonly string[];
+      customerIds: readonly string[];
+      nodeIds?: readonly string[];
+      rows?: readonly unknown[];
+    },
   ): Promise<ExportSubjects> {
+    if (b.subject === 'RECORD') return this.recordSubjects(tx, g, d, b);
     const { filters, customerId } = g.report.run;
     // the rows of a customer report are open by their customer (RPT-10), not by the person of their last day
     const byCustomer = b.subject === 'CUSTOMER';
+    const nodes = [...new Set(b.nodeIds ?? [])];
     const rows = byCustomer ? [...new Set(b.customerIds)] : [...new Set(b.userIds)];
     const bits: OpeningBits = {};
     const openings = this.openingsOf(g, d);
     for (let i = 1; i < openings.length; i++) {
-      if (!rows.length) break;
+      if (!rows.length && !nodes.length) break;
       if (!openings[i]!.length) continue;
-      for (const x of await this.openFor(tx, g, openings[i]!, rows, byCustomer))
-        if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
+      const open = [
+        ...(rows.length ? await this.openFor(tx, g, openings[i]!, rows, byCustomer ? 'CUSTOMER' : 'PERSON') : []),
+        ...(nodes.length ? await this.openFor(tx, g, openings[i]!, nodes, 'NODE') : []),
+      ];
+      for (const x of open) if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
     }
     return {
       userIds: byCustomer ? [] : rows,
       customerIds: [...new Set([...(byCustomer ? rows : []), ...(customerId ? [customerId] : [])])],
-      nodeIds: [filters.nodeId, filters.territoryNodeId].filter((x): x is string => !!x),
+      nodeIds: [...new Set([...nodes, ...[filters.nodeId, filters.territoryNodeId].filter((x): x is string => !!x)])],
       bits,
     };
+  }
+
+  /**
+   * The people of records with the keys whose scope they were in, and the customers named. Somebody who was in the scope
+   * of no smaller key opened no row and is not collected; a key for the whole organization is noted with everybody who is,
+   * so that the rows stay covered when it gets a smaller scope. Without any smaller key: `NOBODY`.
+   */
+  private async recordSubjects(
+    tx: Tx,
+    g: Grant,
+    d: Definition,
+    b: { userIds: readonly string[]; customerIds: readonly string[]; rows?: readonly unknown[] },
+  ): Promise<ExportSubjects> {
+    const openings = this.openingsOf(g, d);
+    const bits: OpeningBits = {};
+    let whole = 1;
+    if (b.rows?.length && g.report.run.open.some((v) => seesAll(v))) bits[NOBODY] = 1;
+    for (const [i, [v]] of openings.entries()) {
+      if (!d.openings?.[i]?.[0]?.startsWith(KEY_OPENING) || !v) continue;
+      if (seesAll(v)) whole |= 1 << i;
+      else for (const id of await this.inScope(tx, v, b.userIds)) bits[id] = (bits[id] ?? 1) | (1 << i);
+    }
+    const userIds = Object.keys(bits);
+    for (const id of userIds) bits[id]! |= whole;
+    return { userIds, customerIds: [...b.customerIds], nodeIds: [], bits };
+  }
+
+  /** Which of these people the audit rule opens for one key (`ScopeService.sql`, as `auditOpen`)? */
+  private async inScope(tx: Tx, v: Visible, ids: readonly string[]): Promise<string[]> {
+    if (!ids.length) return [];
+    const rows = await withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<{ id: string }[]>`
+        SELECT f.id::text AS id FROM unnest(${[...ids]}::uuid[]) f(id) JOIN users u ON u.id = f.id
+         WHERE ${this.scope.sql(v, Prisma.sql`f.id`)}`,
+    );
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * May the person still have a file of records? For every key by itself, everybody who was in its scope must be in it
+   * now: then every row is still open by the same person. The customers it names must be open too.
+   */
+  private async recordsStillOpen(
+    tx: Tx,
+    file: Pick<ExportFileRef<Definition>, 'subjects' | 'hashed' | 'scopeType' | 'startedAt' | 'definition'>,
+    g: Grant,
+  ): Promise<boolean> {
+    const d = file.definition;
+    const { run } = g.report;
+    const all = run.open.some((v) => seesAll(v));
+    // a file of before these openings, or of other keys than the report has now: nobody knows whose rows it holds
+    if (JSON.stringify(d.openings) !== JSON.stringify(openingsOfRecords(run.def))) return all;
+    // the whole organization also has the entries of the system and of support staff, who are nobody's people
+    if (file.scopeType === 'ORG' && !all) return false;
+    for (const [i, open] of this.openingsOf(g, d).entries()) {
+      const mark = d.openings![i]![0];
+      if (mark === CUSTOMERS_OPENING) {
+        // no key for customers: none may be named (a hash that is the same says that none was)
+        if (!open.length && (file.hashed || !file.subjects.customerIds.length)) continue;
+        const asOpened = { ...file, scopeType: open.length ? scopeTypeOf(open) : file.scopeType };
+        if (!(await customersStillOpen(this.scope, tx, open, asOpened))) return false;
+      } else if (mark?.startsWith(KEY_OPENING)) {
+        // the frame has compared the hash of every key; the people in its scope are the same
+        const [v] = open;
+        if (!v) return false;
+        if (seesAll(v) || file.hashed) continue;
+        const then = file.subjects.userIds.filter((id) => (bitsOf(file.subjects, id) & (1 << i)) !== 0);
+        if ((await this.inScope(tx, v, then)).length !== then.length) return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -405,6 +540,16 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return [
       run.open,
       ...(d.openings ?? [[]]).slice(1).map((cols): readonly Visible[] => {
+        if (cols[0]?.startsWith(KEY_OPENING)) {
+          const key = cols[0].slice(KEY_OPENING.length);
+          // a key that went would count as one's own records only: it opens nothing
+          if (!run.c.viewer.permissions.has(key)) return [];
+          return [this.scope.visible(run.c.auth, g.report.ds.subject === 'RECORD' ? [key] : [key, ...run.fileKeys])];
+        }
+        if (cols[0] === CUSTOMERS_OPENING) {
+          const see = g.report.ds.subject === 'RECORD' ? g.report.ds.customers(run) : null;
+          return see ? [see] : [];
+        }
         // exact places: by gps.timeline.view now; with the GPS module off now everybody of the rows sees them
         if (cols[0] === POSITIONS_OPENING) return run.positions ? [run.positions.visible] : run.open;
         const now = cols.map((k) => run.columnOpen.get(k)).find((v) => v !== undefined);
@@ -429,10 +574,9 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const d = file.definition;
     // a report file of before the openings: which of its values were open by what is not known (closed, not open)
     if (!d.openings) return false;
+    // rows of nobody in the hierarchy are open by whom they are about, key by key
+    if (d.subject === 'RECORD') return this.recordsStillOpen(tx, file, g);
     const openings = this.openingsOf(g, d);
-    // rows of nobody (a list of records) can be checked by nobody: only the whole organization keeps such a file, by
-    // every opening (§4.3: records need a person before anything narrower is allowed)
-    if (d.subject === 'RECORD') return openings.every((o) => o.some((v) => seesAll(v)));
     const today = g.report.run.c.today;
     const byCustomer = d.subject === 'CUSTOMER';
     for (const [i, open] of openings.entries()) {
@@ -441,7 +585,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       if (!open.length) {
         if (file.hashed) return false;
         const s = file.subjects;
-        if ([...s.userIds, ...s.customerIds].some((id) => (bitsOf(s, id) & (1 << i)) !== 0)) return false;
+        if ([...s.userIds, ...s.customerIds, ...s.nodeIds].some((id) => (bitsOf(s, id) & (1 << i)) !== 0)) return false;
         continue;
       }
       // the rows of a file of the whole organization: more than its subjects can say (people who left, records of nobody)
@@ -457,7 +601,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       const s = file.subjects;
       const bit = 1 << i;
       const of = (ids: readonly string[]) => ids.filter((id) => (bitsOf(s, id) & bit) !== 0);
-      const [users, customers, nodes] = [of(s.userIds), of(s.customerIds), i === 0 ? s.nodeIds : []];
+      const [users, customers, nodes] = [of(s.userIds), of(s.customerIds), of(s.nodeIds)];
       if (!users.length && !customers.length && !nodes.length) continue;
       const [r] = await withoutNestedLoops(
         tx,
@@ -472,20 +616,44 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
             SELECT 1 FROM unnest(${nodes}::uuid[]) f(id) LEFT JOIN hierarchy_nodes n ON n.id = f.id
              WHERE n.id IS NULL
                 OR (n.tree_key = ${REPORTING_TREE}
-                    AND (${this.reportAccess.node(open, REPORTING_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)
+                    AND (${this.nodeOpen(g, open, REPORTING_TREE)}) IS NOT TRUE)
                 OR (n.tree_key = ${TERRITORY_TREE}
-                    AND (${this.reportAccess.node(open, TERRITORY_TREE, Prisma.sql`n.id`, today)}) IS NOT TRUE)) AS gone`,
+                    AND (${this.nodeOpen(g, open, TERRITORY_TREE)}) IS NOT TRUE)) AS gone`,
       );
       if (r?.gone !== false) return false;
     }
     return true;
   }
 
-  /** Is each of these people (customers) open by one of these ways in today? */
-  private async openFor(tx: Tx, g: Grant, open: readonly Visible[], ids: readonly string[], byCustomer: boolean) {
+  /** "Node `n` is open by one of these ways in", by the rule of the rows of this report. */
+  private nodeOpen(g: Grant, open: readonly Visible[], tree: string): Prisma.Sql {
+    const { run, ds } = g.report;
+    const id = Prisma.sql`n.id`;
+    return ds.pages && tree === REPORTING_TREE
+      ? this.reportAccess.target(open, id, run.c.today)
+      : this.reportAccess.node(open, tree, id, run.c.today);
+  }
+
+  /** Is each of these people (customers, nodes) open by one of these ways in today? */
+  private async openFor(
+    tx: Tx,
+    g: Grant,
+    open: readonly Visible[],
+    ids: readonly string[],
+    kind: 'PERSON' | 'CUSTOMER' | 'NODE',
+  ) {
     const today = g.report.run.c.today;
+    if (kind === 'NODE') {
+      const of = (tree: string) => Prisma.sql`(n.tree_key = ${tree} AND (${this.nodeOpen(g, open, tree)}) IS TRUE)`;
+      return withoutNestedLoops(
+        tx,
+        () => tx.$queryRaw<{ id: string; open: boolean }[]>`
+          SELECT n.id::text AS id, (${of(REPORTING_TREE)} OR ${of(TERRITORY_TREE)}) AS open
+            FROM hierarchy_nodes n WHERE n.id = ANY(${[...ids]}::uuid[])`,
+      );
+    }
     return withoutNestedLoops(tx, () =>
-      byCustomer
+      kind === 'CUSTOMER'
         ? tx.$queryRaw<{ id: string; open: boolean }[]>`
           SELECT f.id::text AS id, (c.id IS NOT NULL AND (${this.reportAccess.customer(open, 'c')}) IS TRUE) AS open
             FROM unnest(${[...ids]}::uuid[]) f(id) LEFT JOIN customers c ON c.id = f.id`

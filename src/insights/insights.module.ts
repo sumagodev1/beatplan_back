@@ -47,15 +47,22 @@ import { MapController, MobileMapController } from './map/map.controller.js';
 import { MapService } from './map/map.service.js';
 
 import { ActivityReports } from './reports/datasets/activity.js';
+import { ApprovalReports } from './reports/datasets/approvals.js';
 import { AttendanceReports } from './reports/datasets/attendance.js';
+import { AuditReports } from './reports/datasets/audit.js';
+import { ClaimReports } from './reports/datasets/claims.js';
+import { PerformanceReports } from './reports/datasets/performance.js';
+import { TargetReports } from './reports/datasets/targets.js';
 import { CustomerReports } from './reports/datasets/customers.js';
 import { LeaveReports } from './reports/datasets/leave.js';
 import { PlanReports } from './reports/datasets/plans.js';
+import { TaskReports } from './reports/datasets/tasks.js';
 import { TrackingReports } from './reports/datasets/tracking.js';
 import { VisitReports } from './reports/datasets/visits.js';
 import { ReportAccess } from './reports/report-access.js';
 import { ReportDatasets } from './reports/report-datasets.js';
 import { ReportDefinitions } from './reports/report-definitions.js';
+import { ReportFigureRows } from './reports/report-figure-rows.js';
 import { ReportGate } from './reports/report-gate.js';
 import { ReportReader } from './reports/report-reader.js';
 import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
@@ -112,6 +119,7 @@ import { TargetShortfall } from './shortfall.js';
     ReportAccess,
     ReportReader,
     ReportGate,
+    ReportFigureRows,
     ReportsService,
     ReportExportSource,
     BuilderExportSource,
@@ -126,6 +134,12 @@ import { TargetShortfall } from './shortfall.js';
     PlanReports,
     VisitReports,
     CustomerReports,
+    TaskReports,
+    ApprovalReports,
+    AuditReports,
+    ClaimReports,
+    PerformanceReports,
+    TargetReports,
     CalendarItems,
     CalendarDaysOff,
     CalendarService,

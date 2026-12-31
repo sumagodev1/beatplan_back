@@ -58,6 +58,12 @@ export class ReportDatasets {
     return this.all.get(key);
   }
 
+  /** The tree whose nodes are the rows of a dataset (a breakdown by child nodes); null for any other */
+  nodeTree(key: string): string | null {
+    const b = this.all.get(key)?.breakdown;
+    return b?.by === 'CHILD_NODES' ? b.tree : null;
+  }
+
   /** Does the dataset deliver what the definition promises? A definition is data, so this is checked when it is used. */
   complete(def: ReportDef): boolean {
     return (
@@ -87,11 +93,13 @@ export class ReportDatasets {
   }
   /**
    * Records belong to no person, so nothing may depend on one: no location data, no column with keys of its own, no
-   * person, and no common filter that the dataset does not apply itself (it would be accepted and ignored).
+   * person, and no common filter that the dataset does not apply itself (it would be accepted and ignored). One set of
+   * keys opens them: a file of records is checked key by key (§6.6).
    */
   private recordsOnly(def: ReportDef, columns: readonly ColumnDef[], applies: readonly string[]): boolean {
     return (
       !def.viewKeys.includes(PERM.gpsTimelineView) &&
+      !def.openWithDataView &&
       columns.every((c) => !c.requires?.length && c.kpi === undefined && c.type !== 'PERSON') &&
       def.pickers.every((k) => k !== 'CUSTOMER' && applies.includes(k))
     );

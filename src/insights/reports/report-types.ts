@@ -7,6 +7,8 @@ import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
 import type { Areas, Filters, Paths } from '../kpi/figure-reader.js';
+import type { FigureAsk, FigurePage } from './report-figure-rows.js';
+import type { PreparedRun } from './reports.service.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 /** Code of the rows without a value, where a definition has a text for them ("No outcome") */
@@ -40,6 +42,8 @@ export type ColumnDef = {
   off?: boolean;
   /** The value is this KPI, calculated by FiguresService and by nothing else */
   kpi?: string;
+  /** With `kpi`: one side of its value instead (a percentage: numerator = what counts, denominator = what it is of) */
+  part?: 'numerator' | 'denominator';
   /** LABEL, LABELS: master list or states of a workflow of the organization with the texts, and codes with their own */
   list?: string;
   workflow?: string;
@@ -59,6 +63,8 @@ export type FilterDef = {
   values?: CodedLabels;
   /** SELECT: only one choice at a time */
   single?: true;
+  /** NUMBER: whole numbers only */
+  whole?: true;
   min?: number;
   max?: number;
 };
@@ -214,9 +220,15 @@ export type ReportDataset = DatasetBase & (PeopleRows | RecordRows);
 /**
  * PERSON: work of `user_id` on `day`. CUSTOMER: the customer in the column of that type; `user_id` is the person it was
  * assigned to, or null, and `__territory` the territory of the customer. Who may see a customer is decided by the
- * customer, not by the person.
+ * customer, not by the person. NODE: a node of the hierarchy, only for rows that are a breakdown of the figures
+ * (`breakdown`).
  */
-type PeopleRows = { subject?: 'PERSON' | 'CUSTOMER'; open?: undefined; search?: undefined; applies?: undefined };
+type PeopleRows = {
+  subject?: 'PERSON' | 'CUSTOMER' | 'NODE';
+  open?: undefined;
+  search?: undefined;
+  applies?: undefined;
+};
 /**
  * Rows that belong to no person of the hierarchy (the audit list): the frame checks nobody, so the dataset has to say
  * which rows `s` the caller may see; `source` delivers no `user_id`. Such a report can have no location data and no column with keys of its own: both
@@ -226,6 +238,14 @@ type RecordRows = {
   subject: 'RECORD';
   /** From `run.open`, which also holds the narrower scope of an export */
   open(run: ReportRun): Prisma.Sql;
+  /**
+   * Whose records these rows of a file are (§6.6), read after `late`: the people by whom `open` may have opened them, and
+   * the customers that they name. A file is checked by them at the download; `open` must hold for a row whenever, for
+   * every key of the opening by itself, one of its people is in the scope of that key.
+   */
+  subjects(rows: readonly RawRow[]): { userIds: string[]; customerIds: string[] };
+  /** The scope that names a customer in a row now (null = none is named) */
+  customers(run: ReportRun): Visible | null;
   /** Columns that are searched */
   search: readonly string[];
   /**
@@ -245,6 +265,31 @@ type RecordRows = {
 };
 type DatasetBase = {
   key: string;
+  /**
+   * The rows ARE the breakdown of the figures (RPT-14, 16, 17, §4.2c): people or child nodes of the chosen node, with the
+   * KPI columns of the run, its filters and its order. No `source`: the frame asks `KpiBreakdownService`, so who is a
+   * row, what it counts, the totals (the chosen node's own figures) and `hiddenPeople` are those of /kpis/breakdown, and
+   * every figure keeps its own keys. `late` fills the other columns of a page.
+   */
+  breakdown?: {
+    by: 'PEOPLE' | 'CHILD_NODES';
+    tree: 'ORG_REPORTING' | 'TERRITORY';
+    /** Own filter with level keys of the tree: the rows are all nodes of these levels below the chosen node instead */
+    levels?: string;
+    /** Own NUMBER filters → KPI: only rows whose value of that KPI is known and at least the number */
+    atLeast?: Readonly<Record<string, string>>;
+  };
+  /**
+   * The rows ARE another answer of the platform, a page at a time (RPT-23: the achievement route of each target, §4.2c).
+   * No `source`: as for `breakdown`, the frame takes rows, totals and `hiddenPeople` from it, and the dataset applies who
+   * may see a row (`run.open`, which for a file also holds the export keys) and writes the location log itself
+   * (`FigureAsk`: not for a file).
+   */
+  pages?(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage>;
+  /** With `pages`: the people open to the caller whose work is in the figures of the rows, for a file (§6.6) */
+  behind?(tx: Tx, report: PreparedRun, o: { q?: string }): Promise<string[]>;
+  /** With `pages`: the keys behind its values that are no keys of a column; a file is checked by each of them (§6.6) */
+  keys?(tx: Tx, report: PreparedRun): Promise<string[]>;
   /**
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).

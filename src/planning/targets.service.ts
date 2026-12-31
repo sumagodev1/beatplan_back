@@ -33,7 +33,8 @@ import { PeriodsService } from './periods.service.js';
 import { type PlanCtx, PlanStore, versionConflict } from './plan-store.js';
 import { type MasterEntry, masterValues } from './planning-masters.js';
 import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
-import { type FigureCaller, TargetFigures, type TargetFigure } from './target-figures.js';
+import { type FigureCaller, type TargetAnswer, TargetFigures, type TargetFigure } from './target-figures.js';
+import type { FigureContext } from '../insights/kpi/figures.service.js';
 import { achievementOf, cascadeIssues, type ChildIn } from './target-rules.js';
 import {
   inForce,
@@ -118,6 +119,12 @@ export class TargetsService implements OnModuleInit {
         ];
       }),
     );
+  }
+
+  /** The keys of the figures that `reportItems` shows for these types (null = all), whoever holds them (§6.6). */
+  async reportKeys(tx: Tx, c: FigureContext, typeCodes: readonly string[] | null): Promise<string[]> {
+    const types = [...(await this.types(tx)).values()].filter((t) => !typeCodes || typeCodes.includes(t.code));
+    return this.figures.keysOf(c, types);
   }
 
   private typeOf(types: Map<string, TypeInfo>, code: string): TypeInfo {
@@ -1212,7 +1219,17 @@ export class TargetsService implements OnModuleInit {
       })),
       kpis: withKpis,
     });
-    const items = targets.map((tg) => {
+    return { items: this.itemsFrom(r, targets, types, commits), kpis: r ? r.kpis : null };
+  }
+
+  /** The items of the route from the answer of the figures; `null` = the subject is not open to the caller (NOT_OPEN). */
+  private itemsFrom(
+    r: TargetAnswer,
+    targets: readonly { typeCode: string; value: number | null }[],
+    types: Map<string, TypeInfo>,
+    commits: Commits,
+  ) {
+    return targets.map((tg) => {
       const type = this.typeOf(types, tg.typeCode);
       const f: TargetFigure = r?.items.get(tg.typeCode) ?? {
         target: null,
@@ -1237,7 +1254,89 @@ export class TargetsService implements OnModuleInit {
         ...(f.closedValueAvailable === false ? { closedValueAvailable: f.closedValueAvailable } : {}),
       };
     });
-    return { items, kpis: r ? r.kpis : null };
+  }
+
+  /**
+   * RPT-23 (§4.2c): the items of the achievement route for these subjects in one period, inside the transaction and
+   * context of the report (its keys, and for a file the export keys as `alsoKeys`). A subject without a target in force
+   * of these types has no entry. All people together and all nodes together (`TargetFigures.many`), the caller as on
+   * the route. `located`: whose location data the items show; with `silent` it is written to no log here.
+   */
+  async reportItems(
+    tx: Tx,
+    c: FigureContext,
+    period: PlanningPeriod,
+    subjects: readonly Subject[],
+    typeCodes: readonly string[] | null,
+    o: { surfaces: readonly string[]; silent: boolean },
+  ) {
+    const types = await this.types(tx);
+    const commits = await this.commitsMany(
+      tx,
+      subjects.filter((x) => x.kind === 'NODE').map((x) => x.id),
+      period,
+    );
+    const frozen = new Set(
+      (
+        await tx.kpiSnapshot.findMany({
+          where: { periodId: period.id, frozen: true, subjectId: { in: subjects.map((x) => x.id) } },
+          select: { subjectKind: true, subjectId: true },
+          distinct: ['subjectKind', 'subjectId'],
+        })
+      ).map((x) => `${x.subjectKind}:${x.subjectId}`),
+    );
+    const values = new Map<string, { frozen: boolean; items: ReturnType<TargetsService['itemsFrom']> }>();
+    const located = new Set<string>();
+    for (const kind of ['NODE', 'USER'] as const) {
+      const ids = subjects.filter((x) => x.kind === kind).map((x) => x.id);
+      if (!ids.length) continue;
+      const which = Prisma.sql`t.period_id = ${period.id}::uuid`;
+      const rows = await tx.$queryRaw<{ type_code: string; id: string; v: Prisma.Decimal }[]>`
+        SELECT type_code, id::text AS id, v FROM (${targetValuesSql(kind, ids, which)}) x ORDER BY type_code, id`;
+      const targets = new Map<string, { typeCode: string; value: number | null }[]>();
+      for (const r of rows)
+        if (!typeCodes || typeCodes.includes(r.type_code))
+          targets.set(r.id, [...(targets.get(r.id) ?? []), { typeCode: r.type_code, value: num(r.v) }]);
+      const put = (id: string, r: TargetAnswer) =>
+        values.set(`${kind}:${id}`, {
+          frozen: frozen.has(`${kind}:${id}`),
+          items: this.itemsFrom(r, targets.get(id)!, types, commits.get(id) ?? new Map<string, number | 'NO_BASE'>()),
+        });
+      const me = kind === 'USER' && targets.has(c.auth.userId) ? c.auth.userId : null;
+      const others = [...targets.keys()].filter((id) => id !== me);
+      const kpiKey = (code: string) => this.typeOf(types, code).kpiKey;
+      if (others.length) {
+        const byType = new Map<string, string[]>();
+        for (const id of others)
+          for (const t of targets.get(id)!) byType.set(t.typeCode, [...(byType.get(t.typeCode) ?? []), id]);
+        const r = await this.figures.many(tx, c, {
+          kind,
+          periodId: period.id,
+          types: [...byType].map(([code, of]) => ({ code, kpiKey: kpiKey(code), ids: of })),
+          ...o,
+        });
+        for (const id of r.seen) located.add(id);
+        const days = { from: dateToDay(period.startDate), to: dateToDay(period.endDate) };
+        for (const id of others) {
+          const items = r.items.get(id);
+          put(id, items ? { items, kpis: [], located: { subject: null, days, byType: new Map() } } : null);
+        }
+      }
+      if (me)
+        put(
+          me,
+          await this.figures.inside(tx, c, {
+            subject: { kind, id: me },
+            periodId: period.id,
+            types: targets.get(me)!.map((t) => ({ code: t.typeCode, kpiKey: kpiKey(t.typeCode) })),
+            kpis: false,
+            surfaces: o.surfaces,
+            // one's own location data is in no log
+            logAccess: false,
+          }),
+        );
+    }
+    return { values, located: [...located].sort() };
   }
 
   /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */
