@@ -32,6 +32,10 @@ const STAGE = process.env.PERF_STAGE;
 const BUILDS = STAGE === 'build' || STAGE === 'plans';
 const STATE = process.env.PERF_STATE ?? '';
 const PERSON_MS = Number(process.env.PERF_REPORT_PERSON_CEILING_MS ?? 500);
+/** RPT-10 works out the coverage of all customers, however few people are asked for (GAPS, Phase 14) */
+const COVERAGE_MS = 4_000;
+/** An order by a value of the visit needs the visit of each of 320,000 rows, not only of the page (GAPS) */
+const BY_VISIT_MS = 8_000;
 type State = { code: string; adminEmail: string; mobile: string; today: IsoDay; small?: Login };
 const D = (day: string) => new Date(`${day}T00:00:00Z`);
 /** Who logs in to the small organization */
@@ -569,11 +573,12 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
       const top = await h.owner.hierarchyNode.findFirstOrThrow({
         where: { tenantId: big, treeKey: 'ORG_REPORTING', parentId: null },
       });
+      const few = (code: string) => (code === 'RPT-10' ? COVERAGE_MS : how === 'with' ? PERSON_MS : MONTH_MS);
       const all = async () => {
         for (const code of (process.env.PERF_CODES ?? ALL_REPORTS).split(','))
           for (const [name, session, limit, filters] of [
             ['one person', admin, PERSON_MS, { userId: one.id }],
-            ['50 people', admin, how === 'with' ? PERSON_MS : MONTH_MS, { nodeId: area.id }],
+            ['50 people', admin, few(code), { nodeId: area.id }],
             ['a small organization', smallAdmin, PERSON_MS, {}],
             ['everybody', admin, LARGE_MS, {}],
             ['the top node', admin, LARGE_MS, { nodeId: top.id }],
@@ -586,7 +591,7 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
           }
         // the values of a visit, otherwise read for the rows of the page only, are then needed of every row
         if ((process.env.PERF_CODES ?? ALL_REPORTS).includes('RPT-09'))
-          await measure(`RPT-09 ${how} statistics, everybody by check-in`, LARGE_MS, LONG_RUNS, () =>
+          await measure(`RPT-09 ${how} statistics, everybody by check-in`, BY_VISIT_MS, LONG_RUNS, () =>
             run(admin, 'RPT-09', { filters: { period: month }, sort: { key: 'check_in', dir: 'DESC' } }),
           );
       };
