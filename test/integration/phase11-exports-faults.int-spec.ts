@@ -176,7 +176,9 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
 
   it('ended because it cannot be taken: the person is told once, nothing collected for it stays', async () => {
     const j = await ask(5);
-    await h.owner.exportJobSubject.create({ data: { jobId: j.id, tenantId: A.tenantId, userIds: [a.userId], openBits: [1] } });
+    await h.owner.exportJobSubject.create({
+      data: { jobId: j.id, tenantId: A.tenantId, userIds: [a.userId], openBits: [1] },
+    });
     const told: unknown[] = [];
     closed = (_tx, x) => {
       told.push([x.id, x.status, x.reason]);

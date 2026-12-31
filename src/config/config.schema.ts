@@ -147,7 +147,12 @@ export const ConfigSchema = z
      * §4.2d (B6d): a reload of a dataset whose record shape changed is spread over this many hours, each person at a time
      * of its own after the moment the migration wrote; 0 = at once.
      */
-    SYNC_RESHAPE_SPREAD_HOURS: z.coerce.number().int().min(0).max(24 * 14).default(24),
+    SYNC_RESHAPE_SPREAD_HOURS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(24 * 14)
+      .default(24),
     CORS_ORIGINS: z
       .string()
       .default('')
