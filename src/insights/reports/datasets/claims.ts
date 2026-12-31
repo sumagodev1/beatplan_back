@@ -1,6 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
-import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
+import { among, codesOf, inDays, isFew, ReportDatasets } from '../report-datasets.js';
 import type { ReportDataset, ReportRun } from '../report-types.js';
 import { stateCategory } from './records-sql.js';
 
@@ -71,7 +71,11 @@ const claims = (): ReportDataset => ({
         FROM expense_items i WHERE i.claim_id = cl.id`;
     // only claims that can stand in the period: with an item on one of its days, or whose own period begins on one.
     // The day below decides; without this every claim the organization ever had would be added up
-    const near = Prisma.sql`(cl.id IN (SELECT n.claim_id FROM expense_items n WHERE ${inDays(run, Prisma.sql`n.date`)})
+    // For few people the items are looked up claim by claim, not all of the period read first
+    const itemNear = isFew(run)
+      ? Prisma.sql`EXISTS (SELECT 1 FROM expense_items n WHERE n.claim_id = cl.id AND ${inDays(run, Prisma.sql`n.date`)})`
+      : Prisma.sql`cl.id IN (SELECT n.claim_id FROM expense_items n WHERE ${inDays(run, Prisma.sql`n.date`)})`;
+    const near = Prisma.sql`(${itemNear}
       OR ${inDays(run, Prisma.sql`cl.period_from`)})`;
     return Prisma.sql`
       SELECT cl.id::text AS key, cl.user_id, COALESCE(x.first, cl.period_from) AS day, cl.number AS claim,

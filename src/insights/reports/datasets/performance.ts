@@ -2,6 +2,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../../../prisma/without-nested-loops.js';
 import { ScopeService } from '../../../rbac/scope.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { byDataKey } from '../report-access.js';
@@ -81,12 +82,15 @@ const nodeRows = (scope: ScopeService, key: string, tree: Tree, count: 'people' 
     const ids = rows.map((r) => r.key);
     if (!ids.length) return;
     const asked = new Set(run.columns.map((c) => c.key));
-    const names = asked.has('manager') ? await managers(tx, run, tree, ids) : new Map<string, string>();
-    const counts = !asked.has(count)
-      ? new Map<string, number>()
-      : count === 'people'
-        ? await people(scope, tx, run, tree, ids)
-        : await customers(scope, tx, run, ids);
+    // without statistics PostgreSQL would compare every person with every other, and every customer with every node
+    const [names, counts] = await withoutNestedLoops(tx, async () => [
+      asked.has('manager') ? await managers(tx, run, tree, ids) : new Map<string, string>(),
+      !asked.has(count)
+        ? new Map<string, number>()
+        : count === 'people'
+          ? await people(scope, tx, run, tree, ids)
+          : await customers(scope, tx, run, ids),
+    ]);
     for (const r of rows) {
       r.values.manager = names.get(r.key) ?? null;
       r.values[count] = counts.get(r.key) ?? 0;
