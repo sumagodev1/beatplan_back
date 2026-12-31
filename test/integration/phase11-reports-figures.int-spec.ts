@@ -74,7 +74,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
   beforeAll(async () => {
     h = await createHarness();
     org = await rptFix(h, 'RPY');
-    for (const n of ['Move1', 'Move2', 'Shut', 'Lost', 'Pct', 'Fill', 'Work']) await org.node(n, 'Root');
+    for (const n of ['Move1', 'Move2', 'Shut', 'Lost', 'Pct', 'Fill', 'Work', 'Kept']) await org.node(n, 'Root');
     // no role: nobody of them holds the key to mark attendance today
     await org.person('Mover', 'Move1', { to: RPT.wed });
     await h.owner.nodeUserAssignment.create({
@@ -591,8 +591,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
 
   it('an organization that was never upgraded: the days it no longer keeps are named as gone (P11-K85)', async () => {
     const where = { id: org.tenantId };
-    const t = await h.owner.tenant.findUniqueOrThrow({ where, select: { createdAt: true, policySettings: true } });
-    await org.node('Kept', 'Root');
+    const t = await h.owner.tenant.findUniqueOrThrow({ where, select: { createdAt: true, policyDefaults: true } });
+    const policy = t.policyDefaults as { insights?: object };
     const people = ['Long1', 'Long2', 'Late1'];
     for (const n of people) await org.person(n, 'Kept');
     const role = await h.owner.role.findFirstOrThrow({
@@ -616,7 +616,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       where,
       data: {
         createdAt: new Date('2025-01-01T06:00:00Z'),
-        policySettings: { ...((t.policySettings as object) ?? {}), insights: { factsRetentionMonths: 13 } },
+        policyDefaults: { ...policy, insights: { ...policy.insights, factsRetentionMonths: 13 } },
         configVersion: { increment: 1 },
       },
     });
@@ -643,7 +643,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
         where,
         data: {
           createdAt: t.createdAt,
-          policySettings: (t.policySettings as object) ?? {},
+          policyDefaults: t.policyDefaults as object,
           configVersion: { increment: 1 },
         },
       });
