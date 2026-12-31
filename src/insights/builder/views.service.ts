@@ -708,9 +708,10 @@ const isWithheld = (v: unknown): boolean =>
 /** The query of a copy: a filter loses its withheld values, and goes when none is left (§5.4) */
 /**
  * §5.4, P11-B192: what of somebody else's view a person may not use is not in the view they read, and not in their copy:
- * a column, group or aggregate of a field they may not open, and a rollup of records they may not open, with its own
- * label; a sort and a chart series on such a part go with it (the places of aggregates and rollups are counted anew). A
- * field no longer in the dataset goes the same way. `dropped` gets its name, "a field" for a restricted one.
+ * a column, group or aggregate of a field they may not open, with its own label; a sort and a chart series on such a part
+ * go with it (the places of aggregates are counted anew). A field no longer in the dataset goes the same way. `dropped`
+ * gets its name, "a field" for a restricted one. A rollup they may not open keeps its place with its filters withheld
+ * (P11-B140), without its own label.
  */
 function withoutClosed(
   q: Query,
@@ -737,25 +738,22 @@ function withoutClosed(
     aggPlace.set(i, aggPlace.size);
     return true;
   });
-  const rollPlace = new Map<number, number>();
-  const rollups = q.rollups.filter((r, i) => {
+  // a rollup keeps its place (its filters are withheld as above, P11-B140); a closed one loses its own label
+  const rollups = q.rollups.map((r, i) => {
     const rd = rds[i];
     const f = rd && r.field !== undefined ? rd.fields.find((x) => x.key === r.field) : undefined;
     const ok = !!rd && (r.field === undefined || (!!f && fieldOpen(f, m.viewer)));
-    if (!ok) {
-      dropped.push(rd && f ? name(f) : 'a field');
-      return false;
-    }
-    rollPlace.set(i, rollPlace.size);
-    return true;
+    if (ok || r.label === undefined) return r;
+    const { label: _label, ...rest } = r;
+    return rest;
   });
   const gone = new Set([...q.columns, ...q.groupBy].map((x) => x.field));
   for (const x of [...columns, ...groupBy]) gone.delete(x.field);
   /** a reference of sort or chart as it reads now; null: its part is not there any more */
   const moved = (by: string): string | null => {
     const [kind, n] = by.split(':');
-    if ((kind === 'aggregate' || kind === 'rollup') && n !== undefined && /^[0-9]+$/.test(n)) {
-      const to = (kind === 'aggregate' ? aggPlace : rollPlace).get(Number(n));
+    if (kind === 'aggregate' && n !== undefined && /^[0-9]+$/.test(n)) {
+      const to = aggPlace.get(Number(n));
       return to === undefined ? null : `${kind}:${to}`;
     }
     if (gone.has(by)) return null;
