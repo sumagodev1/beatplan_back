@@ -1,5 +1,6 @@
 import type { Field } from '../../../form-engine/index.js';
 import { Prisma } from '../../../generated/prisma/client.js';
+import { isPlaceKey } from '../../../rbac/position-access.js';
 import type { Labels } from '../../reports/report-types.js';
 import type { FieldDef, FieldType } from '../builder-types.js';
 import { LOCATION } from './fields.js';
@@ -10,7 +11,9 @@ import { LOCATION } from './fields.js';
  * that does not have the form of its type reads as empty instead of failing the whole answer.
  *
  * Sensitivity (P11-B130, the stricter reading): the form engine has no marker yet. A field with `sensitive: true` is
- * RESTRICTED and needs its `permission`; without one it is not offered at all. Geo fields are LOCATION. Files, photos,
+ * RESTRICTED and needs its `permission`; without one it is not offered at all. Geo fields are LOCATION; on the records of
+ * a person (`places: 'PERSON'`) so is any field named like a position, whatever its type (a number `checkInLat`, a text
+ * `lat`, a number kept as text), as `hidePositions` reads them; with `places: 'NONE'` neither is offered. Files, photos,
  * signatures, lists and repeats are not offered. Free text of the organization counts as personal: in the filters of a
  * shared view only its owner reads it.
  */
@@ -97,11 +100,13 @@ const typeOf = (f: Field): { type: FieldType; list?: string; values?: FieldDef['
 };
 
 /** The builder fields of one form schema. `prefix` keeps them apart from the dataset's own (`custom.`, `data.`). */
-export function customFields(fields: readonly Field[], prefix: string): FieldDef[] {
+export function customFields(fields: readonly Field[], prefix: string, places?: 'PERSON' | 'NONE'): FieldDef[] {
   const out: FieldDef[] = [];
   for (const raw of fields) {
     const f = raw as Marked;
     if (f.sensitive && !f.permission) continue;
+    const named = places !== undefined && isPlaceKey(f.key);
+    if (places === 'NONE' && (f.type === 'geo' || named)) continue;
     const labels = { en: f.key, ...(f.labels ?? {}) } as Labels;
     if (f.type === 'geo') {
       for (const part of ['lat', 'lng'] as const)
@@ -120,6 +125,21 @@ export function customFields(fields: readonly Field[], prefix: string): FieldDef
     }
     const t = typeOf(f);
     if (!t) continue;
+    if (named) {
+      // a position under a name of its own (P11-B192): LOCATION like a geo field, read as a number whatever its type
+      out.push({
+        key: `${prefix}${f.key}`,
+        labels,
+        type: 'number',
+        sql: valueSql('number', f.key),
+        sensitivity: 'LOCATION',
+        ...LOCATION,
+        decimals: /accuracy/i.test(f.key) ? 2 : 6,
+        ...(f.sensitive ? { requires: [...LOCATION.requires!, f.permission!] } : {}),
+        custom: true,
+      });
+      continue;
+    }
     out.push({
       key: `${prefix}${f.key}`,
       labels,

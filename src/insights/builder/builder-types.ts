@@ -139,6 +139,14 @@ export type DatasetDef = {
   /** Custom fields of this target (`custom_field_schemas`) are fields of the dataset; `__custom` of the source */
   customTarget?: string;
   /**
+   * Places among those custom fields (§4.2d, P11-B179, P11-B192). `PERSON`: the records are a person's (visits, expense
+   * claims): a `geo` field and any field named like a position (`lat`, `checkInLat`, `long` …, `isPlaceKey`) is
+   * LOCATION, decided by the row's person. `NONE`: such fields are not offered (tasks: their places are decided by the
+   * creator, else the assignee, which the scope of the builder cannot follow yet; GAPS). Left out: places of things or of
+   * the record (customers, employees, plans, entity records): geo fields LOCATION, other names as their type.
+   */
+  customPlaces?: 'PERSON' | 'NONE';
+  /**
    * Keys a file of these rows needs besides `report.export.run` (§6.1: customers `customer.record.export`, expense claims
    * `exp.claim.export`); their scope cuts the rows of the file as the view keys do (P11-C84)
    */

@@ -103,7 +103,7 @@ export async function loadDatasets(tx: Tx): Promise<DatasetDef[]> {
   ]);
   const byTarget = new Map(custom.map((c) => [c.target, fieldsOf(c.schema)]));
   const core = CORE_DATASETS.map((d) => {
-    const extra = d.customTarget ? customFields(byTarget.get(d.customTarget) ?? [], 'custom.') : [];
+    const extra = d.customTarget ? customFields(byTarget.get(d.customTarget) ?? [], 'custom.', d.customPlaces) : [];
     return extra.length ? { ...d, fields: [...d.fields, ...extra] } : d;
   });
   const defs = entities.map((e) => ({

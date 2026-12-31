@@ -213,6 +213,12 @@ const PLACE_EXTRA = new Set([
 ]);
 const LAT_KEY = /^(lat|latitude)$/i;
 const LNG_KEY = /^(lng|lon|long|longitude)$/i;
+/**
+ * A key under which a single value is taken as a position wherever the record belongs to a person: a position name
+ * (`isPositionName`) or a longitude name (`long`, `lon`, `longitude`). `hidePositions` hides `long` only beside a
+ * latitude; a column of the report builder stands alone, so it takes the stricter reading (P11-B192).
+ */
+export const isPlaceKey = (k: string): boolean => isPositionName(k) || LNG_KEY.test(k);
 /** A number written as text ("19.99"), as an old upload or a document from outside may hold it */
 const numericText = (y: unknown): boolean => typeof y === 'string' && y.trim() !== '' && Number.isFinite(Number(y));
 /**
