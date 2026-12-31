@@ -251,6 +251,12 @@ describeDb('Phase 7 — carried-in gaps (§11.7)', () => {
     }).expect(201);
     // the field user lacks employee.record.view → check-in refused per operation
     const visit = A.visitIds[2]!;
+    // a visit made before the change keeps the rules of its own version (P11-C79); this one runs in the new version
+    const { version: newest } = await h.owner.workflowDefinition.findFirstOrThrow({
+      where: { tenantId: A.tenantId, key: 'visit', isPublished: true },
+      orderBy: { version: 'desc' },
+    });
+    await h.owner.visit.update({ where: { id: visit }, data: { workflowVersion: newest } });
     const ci = syncOp({ entity: 'visit', entityId: visit, op: 'ACTION', action: 'check_in', baseVersion: 1 });
     const r4 = (await push([ci]).expect(200)).body.data.results[0];
     expect(r4.error).toMatchObject({ code: 'FORBIDDEN', details: { anyOf: ['employee.record.view'] } });

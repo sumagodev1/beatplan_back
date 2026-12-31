@@ -31,6 +31,7 @@ import { customerActiveSql } from '../beats/beat-records.js';
 import { runParse } from '../common/parse-worker/run-parse.js';
 import { assertExportSize, toCsv } from '../common/export/csv.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { visitInCategory } from '../visits/visit-states.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TransferService } from '../people/transfer.service.js';
 import { CUSTOMER_EXPORT_COLUMNS, type CustomerExportCursor, customerExportRows } from './customer-export.js';
@@ -391,16 +392,10 @@ export class CustomersService implements OnModuleInit {
 
   /** `actor`: whose deactivation is previewed (the visits they may cancel, SEC2-M2); null = no deactivation. */
   async impactOf(tx: Tx, ids: string[], today: IsoDay, actor: { userId: string } | null): Promise<Impact> {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const open = (wf?.definition.states ?? [])
-      .filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS')
-      .map((s) => s.code);
-    const [visits] = open.length
-      ? await tx.$queryRaw<{ n: bigint }[]>`
-          SELECT count(*) AS n FROM visits v
-           WHERE v.customer_id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL
-             AND v.planned_date >= ${today}::date AND v.status IN (${Prisma.join(open)})`
-      : [{ n: 0n }];
+    const [visits] = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM visits v
+       WHERE v.customer_id = ANY(${ids}::uuid[]) AND v.deleted_at IS NULL AND v.planned_date >= ${today}::date
+         AND (${visitInCategory(Prisma.sql`v`, 'OPEN')} OR ${visitInCategory(Prisma.sql`v`, 'IN_PROGRESS')})`;
     const plan = await this.writer.cancelPlan(tx, ids, today, actor);
     const out: Impact = {
       futureVisits: Number(visits?.n ?? 0),

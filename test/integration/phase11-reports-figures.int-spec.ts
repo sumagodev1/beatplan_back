@@ -3,6 +3,9 @@ import { vi } from 'vitest';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
+import { FiguresService } from '../../src/insights/kpi/figures.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { D, type Value } from '../fixtures/figure-org.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
@@ -74,7 +77,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
   beforeAll(async () => {
     h = await createHarness();
     org = await rptFix(h, 'RPY');
-    for (const n of ['Move1', 'Move2', 'Shut', 'Lost', 'Pct', 'Fill', 'Work']) await org.node(n, 'Root');
+    for (const n of ['Move1', 'Move2', 'Shut', 'Lost', 'Pct', 'Fill', 'Work', 'Kept']) await org.node(n, 'Root');
     // no role: nobody of them holds the key to mark attendance today
     await org.person('Mover', 'Move1', { to: RPT.wed });
     await h.owner.nodeUserAssignment.create({
@@ -558,6 +561,28 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       expect((await run('RPT-02', 'Work', month)).incomplete).toBeUndefined();
       const after = { period: { from: RPT.thu, to: RPT.sun } };
       expect((await run('RPT-05', 'Fill', { filters: after })).incomplete).toBeUndefined();
+
+      // the backfill is finished and ended on Wednesday: the days before it never come (P11-K85)
+      const where = { tenantId: org.tenantId };
+      const before = await h.owner.kpiFactState.findUnique({ where });
+      const done = { backfillFrom: D(RPT.wed), backfillUntil: D(RPT.wed), backfillDoneAt: new Date() };
+      await h.owner.kpiFactState.upsert({ where, create: { ...where, ...done }, update: done });
+      try {
+        const days = await run('RPT-05', 'Fill', { columns: ['day', 'done'], filters: { userId: org.p.Fill1 } });
+        expect([table(days), total(days, ['done']), days.incomplete]).toEqual([
+          ['14 (RETENTION)', '15 (RETENTION)', '16 0', '17 1', '18 0'],
+          '(RETENTION)',
+          'RETENTION',
+        ]);
+        // the few stored days are not shown as the whole month, and who has none of them is not left out in silence
+        expect(await lone()).toEqual([['Fill1@Fill (RETENTION)'], 'RETENTION']);
+        expect((await run('RPT-02', 'Work', month)).incomplete).toBeUndefined();
+      } finally {
+        if (before) {
+          const { backfillFrom, backfillUntil, backfillDoneAt } = before;
+          await h.owner.kpiFactState.update({ where, data: { backfillFrom, backfillUntil, backfillDoneAt } });
+        } else await h.owner.kpiFactState.delete({ where });
+      }
     } finally {
       await h.owner.kpiVersion.update({
         where: { id: v.id },
@@ -565,6 +590,137 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       });
       await h.owner.tenant.update({ where: { id: org.tenantId }, data: { createdAt: tenant.createdAt } });
     }
+  });
+
+  it('an organization that was never upgraded: the days it no longer keeps are named as gone (P11-K85)', async () => {
+    const where = { id: org.tenantId };
+    const t = await h.owner.tenant.findUniqueOrThrow({ where, select: { createdAt: true, policyDefaults: true } });
+    const policy = t.policyDefaults as { insights?: object };
+    const people = ['Long1', 'Long2', 'Late1'];
+    for (const n of people) await org.person(n, 'Kept');
+    const role = await h.owner.role.findFirstOrThrow({
+      where: { tenantId: org.tenantId, deletedAt: null, permissionKeys: { has: 'att.record.mark' } },
+    });
+    for (const n of people)
+      await h.owner.userRole.create({ data: { tenantId: org.tenantId, userId: org.p[n]!, roleId: role.id } });
+    // the structure and two of the people were there all the time, the third came after the first kept day
+    await h.owner.hierarchyClosureHistory.updateMany({
+      where: { tenantId: org.tenantId, descendantId: org.n.Kept },
+      data: { validFrom: D('2025-01-01') },
+    });
+    const from = (n: string, day: string) =>
+      h.owner.nodeUserAssignment.updateMany({ where: { userId: org.p[n] }, data: { effectiveFrom: D(day) } });
+    for (const n of ['Long1', 'Long2']) await from(n, '2025-01-01');
+    await from('Late1', '2025-12-15');
+    for (const n of ['Long1', 'Late1'])
+      await day(n, 'Kept', '2025-12-15', { workingDay: 1, attendedDays: 1, completedVisits: 1 });
+    // today is 11 January 2027 and 13 months are kept: from 11 December 2025 on
+    await h.owner.tenant.update({
+      where,
+      data: {
+        createdAt: new Date('2025-01-01T06:00:00Z'),
+        policyDefaults: { ...policy, insights: { ...policy.insights, factsRetentionMonths: 13 } },
+        configVersion: { increment: 1 },
+      },
+    });
+    try {
+      const of = (a: string, b: string) => ({
+        columns: ['person', 'attended'],
+        filters: { period: { from: `2025-12-${a}`, to: `2025-12-${b}` } },
+      });
+      const december = await run('RPT-02', 'Kept', of('01', '31'));
+      expect([table(december), total(december, ['attended']), december.incomplete]).toEqual([
+        ['Late1@Kept 1.00', 'Long1@Kept (RETENTION)'],
+        '(RETENTION)',
+        'RETENTION',
+      ]);
+      // an upgrade whose days are still being filled up to 19 December: who came on the 15th misses only such days
+      const v = await h.owner.kpiVersion.findFirstOrThrow({
+        where: { tenantId: org.tenantId },
+        orderBy: { createdAt: 'asc' },
+      });
+      const release = { ...(v.definition as object), release: 'phase-11' };
+      await h.owner.kpiVersion.update({
+        where: { id: v.id },
+        data: { createdAt: new Date('2025-12-20T06:00:00Z'), definition: release },
+      });
+      try {
+        const both = await run('RPT-02', 'Kept', of('01', '31'));
+        expect([table(both), total(both, ['attended']), both.incomplete]).toEqual([
+          ['Late1@Kept (BUILDING)', 'Long1@Kept (RETENTION)'],
+          '(RETENTION)',
+          'RETENTION',
+        ]);
+      } finally {
+        await h.owner.kpiVersion.update({
+          where: { id: v.id },
+          data: { createdAt: v.createdAt, definition: v.definition as object },
+        });
+      }
+      // from the first kept day on nothing is missing
+      const kept = await run('RPT-02', 'Kept', of('11', '31'));
+      expect([table(kept), total(kept, ['attended']), kept.incomplete]).toEqual([
+        ['Late1@Kept 1.00', 'Long1@Kept 1.00'],
+        '2.00',
+        undefined,
+      ]);
+    } finally {
+      await h.owner.tenant.update({
+        where,
+        data: {
+          createdAt: t.createdAt,
+          policyDefaults: t.policyDefaults as object,
+          configVersion: { increment: 1 },
+        },
+      });
+    }
+  });
+
+  it('until when the figures are complete: the facts of the period are read, not those of every month', async () => {
+    await org.person('Marked', 'Kept');
+    const { tenantId } = org;
+    const userId = org.p.Marked!;
+    // half a year of facts, in Kept; the person works elsewhere today, so only the stored place of the day counts
+    for (let i = 0; i < 180; i += 1) {
+      const date = new Date(D(RPT.sun).getTime() - i * 86_400_000).toISOString().slice(0, 10);
+      await day('Marked', 'Kept', date, {});
+    }
+    await h.owner.nodeUserAssignment.updateMany({ where: { userId }, data: { nodeId: org.n.Work! } });
+    await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId } });
+    const mark = (date: string, markedAt: string) =>
+      h.owner.kpiDirtyMark.create({
+        data: { tenantId, userId, date: D(date), reason: 'test', markedAt: new Date(markedAt) },
+      });
+    await mark(RPT.tue, '2026-12-20T05:00:00Z');
+    await mark(RPT.wed, '2026-12-20T04:00:00Z');
+    await mark(RPT.before, '2026-12-20T03:00:00Z');
+    const figures = h.app.get<unknown>(FiguresService) as {
+      marksSql(p: object, days: { from: string; to: string }): Prisma.Sql;
+    };
+    const plan = {
+      subject: { subject: { kind: 'NODE', treeKey: 'ORG_REPORTING', id: org.n.Kept } },
+      filters: {},
+      c: { today: '2027-01-11' },
+    };
+    const marks = figures.marksSql(plan, WEEK);
+    type Node = { 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; Plans?: Node[] };
+    const [at, plans] = await h.app.get(PrismaService).withTenant(tenantId, async (tx) => {
+      const [r] = await tx.$queryRaw<{ at: Date }[]>`SELECT min(m.marked_at) AS at FROM ${marks}`;
+      // without a loop per mark nothing but the condition itself keeps the other months out
+      await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+      const e = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Node }[] }[]>`
+        EXPLAIN (ANALYZE, FORMAT JSON) SELECT min(m.marked_at) FROM ${marks}`;
+      return [r!.at, e[0]!['QUERY PLAN']] as const;
+    });
+    expect(at).toEqual(new Date('2026-12-20T04:00:00Z'));
+    const read = (n: Node): number =>
+      (n['Relation Name']?.startsWith('kpi_daily_facts') ? n['Actual Rows'] * n['Actual Loops'] : 0) +
+      (n.Plans ?? []).reduce((sum, x) => sum + read(x), 0);
+    const inWeek = await h.owner.kpiDailyFact.count({
+      where: { tenantId, edition: 'LIVE', date: { gte: D(WEEK.from), lte: D(WEEK.to) } },
+    });
+    expect(read(plans[0]!.Plan)).toBeGreaterThan(0);
+    expect(read(plans[0]!.Plan)).toBeLessThanOrEqual(inWeek);
   });
 
   // ───────────────────────────── the security review of b62814c ─────────────────────────────

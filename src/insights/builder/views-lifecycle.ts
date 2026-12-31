@@ -23,7 +23,7 @@ export class ViewsLifecycle implements OnModuleInit {
 
   onModuleInit(): void {
     this.people.on(async (tx, e) => {
-      if (e.change === 'DEACTIVATED') await handOver(tx, e.tenantId, e.userId);
+      if (e.change === 'DEACTIVATED') for (const userId of e.userIds) await handOver(tx, e.tenantId, userId);
     });
     this.maintenance.addStep({
       key: 'saved_views',

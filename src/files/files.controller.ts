@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { RequestContext } from '../common/context/request-context.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, Public } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow, uuidParam } from '../common/validation/parse.js';
 import { FileCompleteRequest, FilePresignUploadRequest } from '../contracts/files.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
@@ -33,11 +34,12 @@ export class FilesController {
 
   @Post('presign-upload')
   @HttpCode(200)
-  @Idempotent({ repeatable: true })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['forUserId'] })
   @ApiOperation({
     summary:
       'Short-lived upload link for a new file (or a fresh link for a file still waiting: resume). 400 mime NOT_ALLOWED, ' +
-      'sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS',
+      'sizeBytes TOO_LARGE { max }; 409 STORAGE_LIMIT_EXCEEDED { usedMb, limitMb }; 409 CONFLICT FILE_EXISTS; 409 PERSON_MISMATCH',
   })
   @ApiZodBody('FilePresignUploadRequest')
   @ApiEnvelope('FileUploadTicket')

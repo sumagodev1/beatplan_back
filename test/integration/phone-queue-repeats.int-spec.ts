@@ -496,6 +496,7 @@ describeDb('Consent and profile confirmation sent more than once', () => {
         'CLIENT_IDS',
         'DEVICE_CONSENT_TIME',
         'UNSENT_COUNTS',
+        'FOR_USER_ID',
         'LATE_SHIFT_CHECK_IN',
       ]);
     });

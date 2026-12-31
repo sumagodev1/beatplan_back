@@ -592,7 +592,10 @@ export class FiguresService {
       Prisma.sql`(${user} = ${c.auth.userId}::uuid OR ${this.access.scope.figureUserSql(visible, user, c.today)})`;
   }
 
-  /** Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. */
+  /**
+   * Open marks of the subject in the days of the request: a mark counts where the person is, or was, placed that day. The
+   * days stand at the facts too: PostgreSQL does not conclude them from the marks and would read every month there is.
+   */
   private marksSql(p: FigurePlan, days: Days): Prisma.Sql {
     const scoped: Scoped = { subject: p.subject.subject, filters: p.filters, limit: null };
     const placed = (tree: string) => Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
@@ -609,6 +612,7 @@ export class FiguresService {
     const now = within(placed(REPORTING_TREE), placed(TERRITORY_TREE));
     return Prisma.sql`kpi_dirty_marks m
         LEFT JOIN kpi_daily_facts f ON f.user_id = m.user_id AND f.date = m.date AND f.edition = 'LIVE'
+             AND f.date BETWEEN ${days.from}::date AND ${days.to}::date
        WHERE m.date BETWEEN ${days.from}::date AND ${days.to}::date AND (${stored} OR ${now})`;
   }
 
@@ -650,6 +654,8 @@ export class FiguresService {
     const user = p.subject.subject.kind === 'USER' ? p.subject.subject.id : null;
     const today = p.days.running && p.items.some((i) => this.requiresOf(p, i).some((k) => TODAY_BY_JOB.has(k)));
     const yesterday = addDays(c.today, -1);
+    // the first day the rollover has to do: the backfill does the days before an upgrade
+    const first = c.since.upgraded ? addDays(c.since.upgraded, -1) : c.since.created;
     // the period and, in a comparison, the one before it: a change that waits there still moves the answer
     const parts = this.shownDays(p).flatMap((d) => {
       const stored =
@@ -670,7 +676,7 @@ export class FiguresService {
     });
     const [r] = await tx.$queryRaw<{ at: Date | null }[]>`
       SELECT LEAST(${Prisma.join(parts, ', ')}, CASE WHEN ${today} THEN st.today_at END) AS at
-        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${c.since.complete ?? c.since.created}::date) AS missed,
+        FROM (SELECT COALESCE(max(f.rollover_day) + 1, ${first}::date) AS missed,
                      max(f.period_at) AS period_at, max(f.today_at) AS today_at
                 FROM kpi_fact_state f WHERE f.tenant_id = ${c.tenantId}::uuid) st`;
     return r?.at && r.at < c.now ? r.at : c.now;

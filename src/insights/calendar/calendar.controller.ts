@@ -12,6 +12,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { ACTIVE_SUBSCRIPTION } from '../../saas/module-keys.js';
+import { CardGate, personOf } from '../card-gate.js';
 import { CalendarService } from './calendar.service.js';
 
 const CALENDAR_SUMMARY =
@@ -35,6 +36,7 @@ export class CalendarController {
   constructor(
     private readonly calendar: CalendarService,
     private readonly entitlements: EntitlementService,
+    private readonly gate: CardGate,
   ) {}
 
   @Get()
@@ -43,7 +45,8 @@ export class CalendarController {
   @ApiEnvelope('CalendarAnswer')
   async get(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(CalendarQuery, query);
-    return this.calendar.calendar(auth, authzOf(req), await modulesOf(this.entitlements, req), q);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.calendar.calendar(auth, authzOf(req), modules, q));
   }
 
   @Get('day')
@@ -52,7 +55,8 @@ export class CalendarController {
   @ApiEnvelope('CalendarDayPeople')
   async day(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(CalendarDayQuery, query);
-    return this.calendar.day(auth, authzOf(req), await modulesOf(this.entitlements, req), q);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.calendar.day(auth, authzOf(req), modules, q));
   }
 }
 
@@ -67,6 +71,7 @@ export class MobileCalendarController {
   constructor(
     private readonly calendar: CalendarService,
     private readonly entitlements: EntitlementService,
+    private readonly gate: CardGate,
   ) {}
 
   @Get()
@@ -75,7 +80,8 @@ export class MobileCalendarController {
   @ApiEnvelope('CalendarAnswer')
   async get(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(CalendarQuery, query);
-    return this.calendar.calendar(auth, authzOf(req), await modulesOf(this.entitlements, req), q);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.calendar.calendar(auth, authzOf(req), modules, q));
   }
 
   @Get('day')
@@ -84,6 +90,7 @@ export class MobileCalendarController {
   @ApiEnvelope('CalendarDayPeople')
   async day(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Query() query: unknown) {
     const q = parseOrThrow(CalendarDayQuery, query);
-    return this.calendar.day(auth, authzOf(req), await modulesOf(this.entitlements, req), q);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.calendar.day(auth, authzOf(req), modules, q));
   }
 }

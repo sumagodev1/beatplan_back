@@ -57,6 +57,8 @@ export const ERROR_CODES = [
   'EXPORT_SCOPE_CHANGED',
   /** Phase 11 reports: the query took too long; narrow the filters or export */
   'REPORT_TIMEOUT',
+  /** P11-C82 (409): `forUserId` names somebody other than the signed-in person; nothing was stored. Send it as them */
+  'PERSON_MISMATCH',
   /** Phase 11 report files: days of it are still being prepared; the file is made when they are ready */
   'REPORT_BUILDING',
 ] as const;
@@ -105,5 +107,6 @@ export const ERROR_HTTP: Record<ErrorCode, { status: number; retryable: boolean 
   EXPORT_EXPIRED: { status: 410, retryable: false },
   EXPORT_SCOPE_CHANGED: { status: 403, retryable: false },
   REPORT_TIMEOUT: { status: 503, retryable: false },
+  PERSON_MISMATCH: { status: 409, retryable: false },
   REPORT_BUILDING: { status: 503, retryable: true },
 };

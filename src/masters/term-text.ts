@@ -1,0 +1,73 @@
+import type { Tx } from '../prisma/prisma.service.js';
+
+type Texts = Record<string, string>;
+/**
+ * A text of the platform with `{{term.<key>}}` in the place of a word that organizations can rename (Terminology). It
+ * never leaves the server and is never stored: an app that is already installed would show the braces (P11-K73).
+ */
+export type TermText = { en: string; hi: string; mr: string };
+
+/** The words of the platform (TERM_CATALOGUE) these texts use; a test compares both lists. */
+export const SHIPPED_TERMS: Record<string, TermText> = {
+  attendance: { en: 'Attendance', hi: 'उपस्थिति', mr: 'हजेरी' },
+  beat: { en: 'Beat', hi: 'बीट', mr: 'बीट' },
+  customers: { en: 'Customers', hi: 'ग्राहक', mr: 'ग्राहक' },
+  order: { en: 'Order', hi: 'ऑर्डर', mr: 'ऑर्डर' },
+  target: { en: 'Target', hi: 'लक्ष्य', mr: 'लक्ष्य' },
+  task: { en: 'Task', hi: 'कार्य', mr: 'काम' },
+  tasks: { en: 'Tasks', hi: 'कार्य', mr: 'कामे' },
+  team: { en: 'Team', hi: 'टीम', mr: 'टीम' },
+  territories: { en: 'Territories', hi: 'क्षेत्र', mr: 'क्षेत्रे' },
+  visit: { en: 'Visit', hi: 'विज़िट', mr: 'भेट' },
+  visits: { en: 'Visits', hi: 'विज़िट', mr: 'भेटी' },
+};
+export type Terms = (key: string, language: string) => string;
+const shipped: Terms = (key, language) => (SHIPPED_TERMS[key] as Texts)[language]!;
+
+/** Inside an English text a word is written small ("Planned site visits"); abbreviations stay ("Open RFQs"). */
+const inside = (word: string, language: string): string =>
+  language === 'en' ? word.replace(/(?<!\p{L})\p{Lu}(?=\p{Ll})/gu, (x) => x.toLowerCase()) : word;
+const fill = (text: string, language: string, terms: Terms): string =>
+  text.replace(/\{\{term\.(\w+)\}\}/g, (_, key: string, at: number) => {
+    const word = terms(key, language);
+    return at === 0 ? word : inside(word, language);
+  });
+
+/** The text as it is stored and shown while nobody renamed anything. */
+export const plainText = (t: TermText): TermText => ({
+  en: fill(t.en, 'en', shipped),
+  hi: fill(t.hi, 'hi', shipped),
+  mr: fill(t.mr, 'mr', shipped),
+});
+
+/** The words of the organization in a language, with the same order of fallbacks as `GET /terms` (TerminologyService). */
+export async function termsOf(tx: Tx): Promise<Terms> {
+  const key = { in: Object.keys(SHIPPED_TERMS) };
+  const select = { key: true, labels: true } as const;
+  const base = await tx.terminologyTerm.findMany({ where: { key }, select });
+  const own = await tx.tenantTerminology.findMany({ where: { key, deletedAt: null }, select });
+  const of = (rows: typeof base) => new Map(rows.map((r) => [r.key, (r.labels ?? {}) as Texts]));
+  const [b, o] = [of(base), of(own)];
+  return (k, l) => o.get(k)?.[l] || b.get(k)?.[l] || o.get(k)?.en || b.get(k)?.en || shipped(k, l);
+}
+
+/**
+ * Stored labels with the words of the organization. Only a text that is still the one of the platform changes, each
+ * language for itself: what an organization wrote stays exactly as it is.
+ */
+export function withTerms(stored: Texts, text: TermText | undefined, terms: Terms): Texts {
+  if (!text) return stored;
+  const plain: Texts = plainText(text);
+  return Object.fromEntries(
+    Object.entries(stored).map(([l, x]) => [l, x === plain[l] ? fill((text as Texts)[l]!, l, terms) : x]),
+  );
+}
+
+/**
+ * Labels as a screen sends them back that showed `withTerms`. A text nobody changed is stored as before, so saving the
+ * form does not turn today's word into a text of the organization.
+ */
+export function withoutTerms(sent: Texts, stored: Texts, text: TermText | undefined, terms: Terms): Texts {
+  const shown = withTerms(stored, text, terms);
+  return Object.fromEntries(Object.entries(sent).map(([l, x]) => [l, x === shown[l] ? stored[l]! : x]));
+}

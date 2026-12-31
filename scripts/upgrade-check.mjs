@@ -225,9 +225,47 @@ try {
                                       ELSE '{"source":"SPREADSHEET"}'::jsonb END
         FROM tenants t WHERE t.id = k.tenant_id AND t.tenant_code = 'DEMO' AND k.code IN ('sales_value', 'order_count')`);
 
+  // visits whose state is not in the workflow version they run in: a phone's action wrote the state of the newest version
+  const strayStates = `
+    SELECT count(*)::int AS n FROM visits v WHERE NOT EXISTS (
+      SELECT 1 FROM workflow_definitions w, jsonb_array_elements(w.definition -> 'states') s
+       WHERE w.tenant_id = v.tenant_id AND w.key = 'visit' AND w.version = v.workflow_version AND s ->> 'code' = v.status)`;
+  const [stray] = await query(strayStates);
+  log(`visits with a state their workflow version does not have, in the base data: ${stray.n}`);
+  // one that belongs to version 90 only, and one no version knows
+  await query(`
+    INSERT INTO workflow_definitions (id, tenant_id, key, version, is_published, definition)
+    SELECT gen_random_uuid(), w.tenant_id, 'visit', 90, false,
+           jsonb_set(w.definition, '{states}', (w.definition -> 'states') || '[{"code":"VISIT_DONE_90","category":"DONE"}]'::jsonb)
+      FROM workflow_definitions w JOIN tenants t ON t.id = w.tenant_id
+     WHERE t.tenant_code = 'DEMO' AND w.key = 'visit' AND w.is_published
+    ON CONFLICT DO NOTHING`);
+  const strayIds = (
+    await query(`SELECT v.id::text FROM visits v JOIN tenants t ON t.id = v.tenant_id WHERE t.tenant_code = 'DEMO'
+                    AND v.workflow_version <> 90 ORDER BY v.id LIMIT 2`)
+  ).map((x) => x.id);
+  if (strayIds.length !== 2) throw new Error('no two DEMO visits for the check of the visit states');
+  await query(
+    `UPDATE visits SET status = CASE WHEN id = $1::uuid THEN 'VISIT_DONE_90' ELSE 'NOWHERE' END
+                WHERE id = ANY($2::uuid[])`,
+    [strayIds[0], strayIds],
+  );
+
   log('current migrations');
   process.stdout.write(run(root, 'npx', ['prisma', 'migrate', 'deploy']));
   run(root, 'node', ['scripts/db-roles.mjs']);
+  const [strayNow] = await query(strayStates);
+  const strayRows = await query(
+    `SELECT id::text, status, workflow_version AS v FROM visits WHERE id = ANY($1::uuid[]) ORDER BY id`,
+    [strayIds],
+  );
+  const strayOk =
+    strayNow.n >= 1 &&
+    strayNow.n <= stray.n + 1 &&
+    strayRows[0].v === 90 &&
+    strayRows[1].status === 'NOWHERE' &&
+    strayRows[1].v !== 90;
+  log(`visit states after the repair: ${JSON.stringify(strayRows.map((x) => `${x.status} v${x.v}`))}`);
   // checked before the seed runs: the seed rewrites the DEMO organization's own policy layer and unedited system roles
   const p11Problems = [];
   if (!p11InBase) {
@@ -452,6 +490,7 @@ try {
     `SELECT count(*)::int AS n FROM visits v JOIN tenants t ON t.id = v.tenant_id WHERE t.tenant_code = 'DEMO'`,
   );
   if (!demo || demo.n < before.n) problems.push('DEMO visits lost in the upgrade');
+  if (!strayOk) problems.push(`visit states: ${strayNow.n} without a version, ${JSON.stringify(strayRows)}`);
   if (problems.length) {
     failed = true;
     for (const p of problems) log(`FAIL ${p}`);

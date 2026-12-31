@@ -78,6 +78,8 @@ export const VisitRecord = z
     checkOutLng: z.number().nullable().optional(),
     // Phase 9 visit execution (PHASE9_CONTRACT §6.3) — optional so older builds keep parsing
     purposeCode: z.string().nullable().optional(),
+    /** The version of the visit workflow this visit runs in (bootstrap: `workflowVersions`, `olderWorkflows`) */
+    workflowVersion: z.number().int().optional(),
     /** What `status` means, in the version of the workflow this visit runs in (the phone knows only the newest) */
     statusCategory: z.enum(['OPEN', 'IN_PROGRESS', 'DONE', 'CANCELLED']).optional(),
     /** PLANNED | UNPLANNED */

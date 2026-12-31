@@ -180,13 +180,20 @@ describeDb('Phase 10 — pull records match their contract schemas (simulator re
     });
     const sql = readFileSync('prisma/migrations/20270205700000_phase10_attendance_resend/migration.sql', 'utf8');
     await h.owner.$executeRawUnsafe(sql.slice(sql.indexOf('DO $$')));
-    const again = (
-      await h
-        .http()
-        .get(`${api}/mobile/sync/pull?dataset=attendance&cursor=${encodeURIComponent(end!)}`)
-        .set(s.headers)
-        .expect(200)
-    ).body.data.changes as { id: string; version: number; record?: { fieldWorkStartedAt?: string | null } }[];
+    // all pages: the DEMO person has more days than one page holds, in the order of their ids
+    const again: { id: string; version: number; record?: { fieldWorkStartedAt?: string | null } }[] = [];
+    for (let i = 0; i < 20; i++) {
+      const d = (
+        await h
+          .http()
+          .get(`${api}/mobile/sync/pull?dataset=attendance&cursor=${encodeURIComponent(end!)}`)
+          .set(s.headers)
+          .expect(200)
+      ).body.data as { changes: typeof again; nextCursor: string; hasMore: boolean };
+      again.push(...d.changes);
+      end = d.nextCursor;
+      if (!d.hasMore) break;
+    }
     expect(again.find((c) => c.id === before.id)).toMatchObject({
       version: before.version,
       record: { fieldWorkStartedAt: before.fieldWorkStartedAt!.toISOString() },

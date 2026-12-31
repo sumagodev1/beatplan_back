@@ -10,7 +10,6 @@ import { Prisma, type Plan, type PlanningPeriod } from '../generated/prisma/clie
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
@@ -215,12 +214,6 @@ export class PlanStore {
       this.specs.set(key, spec);
     }
     return { version: row.version, spec };
-  }
-
-  /** Codes of the OPEN-category states of the published visit workflow. */
-  async openVisitStates(tx: Tx): Promise<string[]> {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    return (wf?.definition.states ?? []).filter((s) => s.category === 'OPEN').map((s) => s.code);
   }
 
   /** Effective planning policy of the plan owner (organization → role → employee layers). */

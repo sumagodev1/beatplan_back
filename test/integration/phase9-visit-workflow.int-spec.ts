@@ -126,6 +126,24 @@ describeDb('Phase 9 audit — visit workflow evidence and side effects (P9-B4)',
     }).expect(201);
   });
 
+  it('a visit planned before stays on its version: no photo asked for, no side effects (decision 34)', async () => {
+    const visitId = A.visitIds[1]!;
+    expect((await act(visitId, 'check_in', { lat: 20.0015, lng: 73.7928 })).status).toBe('ACCEPTED');
+    const effects = { tenantId: A.tenantId, aggregateId: visitId, eventType: { startsWith: 'workflow.' } };
+    expect(await h.owner.outboxEvent.count({ where: effects })).toBe(0);
+    // the visits of the next tests are planned after the change
+    const wf = { tenantId: A.tenantId, key: 'visit', isPublished: true };
+    const { version } = await h.owner.workflowDefinition.findFirstOrThrow({
+      where: wf,
+      orderBy: { version: 'desc' },
+    });
+    await h.owner.visit.update({ where: { id: visitId }, data: { status: 'CANCELLED' } });
+    await h.owner.visit.updateMany({
+      where: { tenantId: A.tenantId, id: { not: visitId } },
+      data: { workflowVersion: version },
+    });
+  });
+
   it('push: check-in without the photo → EVIDENCE_REQUIRED; with it → side effects run (notify, SLA, task)', async () => {
     const visitId = A.visitIds[0]!;
     const no = await act(visitId, 'check_in', { lat: 20.0015, lng: 73.7928 });

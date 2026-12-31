@@ -12,6 +12,7 @@ import { customerActiveSql, onUsersBeatSql, userOnBeatSql } from '../beats/beat-
 import { Prisma } from '../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { cancelOpenVisits, visitInCategory } from '../visits/visit-states.js';
 import { isoWeekday, OrgSetupService, weeklyOffOn } from '../org-setup/org-setup.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -965,9 +966,6 @@ export class PlanGenerationService implements OnModuleInit {
     const wf = await loadPublishedWorkflow(tx, 'visit');
     if (!wf) throw new AppError('CONFLICT', 'The visit workflow is not published', { reason: 'WORKFLOW_MISSING' });
     const initial = (wf.definition.states.find((s) => s.initial) ?? wf.definition.states[0]!).code;
-    const codes = (category: string) => wf.definition.states.filter((s) => s.category === category).map((s) => s.code);
-    const open = codes('OPEN');
-    const running = codes('IN_PROGRESS');
     await tx.$executeRaw`
       WITH linked AS (
         UPDATE plan_items i SET visit_id = v.id, updated_at = now()
@@ -976,7 +974,7 @@ export class PlanGenerationService implements OnModuleInit {
            AND i.item_type = 'VISIT' AND i.state = 'PLANNED'
            AND v.user_id = i.user_id AND v.customer_id = i.customer_id AND v.planned_date = i.date AND v.deleted_at IS NULL
            -- a visit the weekly item carries can have begun before its day was published: still the same visit
-           AND (v.status = ANY(${open}::text[]) OR (v.status = ANY(${running}::text[]) AND EXISTS (
+           AND (${visitInCategory(Prisma.sql`v`, 'OPEN')} OR (${visitInCategory(Prisma.sql`v`, 'IN_PROGRESS')} AND EXISTS (
                  SELECT 1 FROM plan_items s WHERE s.id = i.source_item_id AND s.visit_id = v.id)))
            AND NOT EXISTS (SELECT 1 FROM plan_items o WHERE o.visit_id = v.id AND o.deleted_at IS NULL
                              AND o.id IS DISTINCT FROM i.source_item_id)
@@ -1009,16 +1007,9 @@ export class PlanGenerationService implements OnModuleInit {
 
   /** Removed / cancelled items of a published plan: their still-open visits are cancelled (visit workflow `cancel`). */
   async cancelVisitsOfRemoved(tx: Tx, planId: string, actorId: string | null): Promise<void> {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    if (!wf) return;
-    for (const t of wf.definition.transitions.filter((x) => x.action === 'cancel')) {
-      await tx.$executeRaw`
-        UPDATE visits v SET status = ${t.to}, notes = COALESCE(v.notes, 'Removed from the published plan'),
-               version = v.version + 1, updated_by = ${actorId}::uuid, updated_at = now()
-          FROM plan_items i
-         WHERE i.plan_id = ${planId}::uuid AND i.visit_id = v.id AND i.deleted_at IS NOT NULL AND v.status = ${t.from}
-           AND v.check_in_at IS NULL`;
-    }
+    const removed = Prisma.sql`v.id IN (
+      SELECT i.visit_id FROM plan_items i WHERE i.plan_id = ${planId}::uuid AND i.deleted_at IS NOT NULL)`;
+    await cancelOpenVisits(tx, removed, actorId, 'Removed from the published plan');
   }
 
   async generateDaily(auth: AuthContext, input: In<typeof DailyGenerateRequest>) {

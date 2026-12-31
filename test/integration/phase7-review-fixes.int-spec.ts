@@ -216,7 +216,8 @@ describeDb('Phase 7 review — fixes and reviewer test gaps (§11.8)', () => {
     });
     await h.owner.visit.updateMany({
       where: { tenantId: A.tenantId, userId: A.userId, status: 'PLANNED' },
-      data: { status: 'SCHEDULED' },
+      // a state and the version it belongs to always go together (P11-C79)
+      data: { status: 'SCHEDULED', workflowVersion: wf.version + 1 },
     });
     const open = await h.owner.visit.count({ where: { tenantId: A.tenantId, userId: A.userId, status: 'SCHEDULED' } });
     expect(open).toBeGreaterThan(0);
@@ -240,7 +241,7 @@ describeDb('Phase 7 review — fixes and reviewer test gaps (§11.8)', () => {
     await h.owner.workflowDefinition.update({ where: { id: wf.id }, data: { isPublished: true } });
     await h.owner.visit.updateMany({
       where: { tenantId: A.tenantId, userId: takerId, status: 'SCHEDULED' },
-      data: { status: 'PLANNED', userId: A.userId },
+      data: { status: 'PLANNED', userId: A.userId, workflowVersion: wf.version },
     });
   });
 

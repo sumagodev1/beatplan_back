@@ -1,5 +1,6 @@
 import type { AttendanceRecord, CustomerRecord, VisitRecord } from '../contracts/records.js';
 import type { TenantPolicies, WorkflowDefinition } from '../contracts/bootstrap.js';
+import type { VisitWorkflows } from '../visits/visit-states.js';
 import type { SyncEntity, SyncOperation } from '../contracts/sync.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import type { VisitRules } from './visit-hooks.js';
@@ -49,6 +50,8 @@ export type VisitPatch = Partial<Omit<VisitRecord, 'id' | 'version'>> & {
    */
   flagsBase?: readonly string[];
   flagsAsserted?: readonly string[];
+  /** the version of the workflow the new state belongs to, when it is not the one the visit ran in */
+  workflowVersion?: number;
 };
 export type AttendancePatch = Partial<
   Pick<
@@ -136,7 +139,7 @@ export interface SyncStore {
   ): Promise<VisitRow>;
   updateVisit(id: string, expectedVersion: number, patch: VisitPatch, actorId: string): Promise<VisitRow | null>;
   /** Phase 8: tells the in-transaction visit listeners (plan item states, exceptions) that a visit changed state. */
-  visitTransitioned?(before: VisitRow, after: VisitRow, category: string | null): Promise<void>;
+  visitTransitioned?(before: VisitRow, after: VisitRow, category: string | null, action: string): Promise<void>;
 
   getAttendance(id: string): Promise<AttendanceRow | null>;
   findAttendanceByDate(userId: string, date: string): Promise<AttendanceRow | null>;
@@ -152,6 +155,8 @@ export interface SyncStore {
   /** Metadata of an active master value (e.g. missed_reason `remarkRequired`); absent = not supported here. */
   masterMetadata?(listKey: string, code: string): Promise<Record<string, unknown> | null>;
   loadWorkflow(key: string): Promise<{ version: number; definition: WorkflowDefinition } | null>;
+  /** The workflow version a visit runs in, beside the newest one (absent = there is only one). */
+  workflowsOfVisit?(visitId: string, newest: VisitWorkflows['newest']): Promise<VisitWorkflows>;
   getSettings(): Promise<TenantSyncSettings>;
 
   audit(e: {
