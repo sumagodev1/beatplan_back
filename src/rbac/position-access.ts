@@ -262,8 +262,9 @@ export function geoKeysOf(schema: unknown): Set<string> {
  * lists: a place field (`isPlaceField`, or any object under a key of `geoKeys`, the `geo` fields of the form) becomes null
  * as a whole; a single coordinate (`isCoordinate`: a number, also written as text or as a list of numbers) under a
  * position name inside another object (`lat` of a step's evidence, `checkInLat` of a record; `long` beside a latitude;
- * `shop_long` beside a latitude or with decimals, `positionKeyIn`) becomes null. The document itself and an object directly in a list (a row of a
- * repeated group) are never replaced: clients read their fields. `hidden`: at least one was there.
+ * `shop_long` beside a latitude or with more than a small whole number, `positionKeyIn`) becomes null. The document itself
+ * and an object directly in a list (a row of a repeated group) are never replaced: clients read their fields. `hidden`:
+ * at least one was there.
  */
 export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } = {}): { value: T; hidden: boolean } {
   let hidden = false;
