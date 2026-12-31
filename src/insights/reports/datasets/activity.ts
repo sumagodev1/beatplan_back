@@ -177,8 +177,11 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
       SELECT q.user_id::text, q.day::text, ${FIRST} AS first_at, ${LAST} AS last_at, a.status_code AS status,
              s.id IS NOT NULL AS made, jsonb_array_length(s.stops) AS stops
         FROM ${pairs} CROSS JOIN LATERAL ${dayOf(Prisma.sql`q.day`, tz)}
-        LEFT JOIN attendance_days a ON a.user_id = q.user_id AND a.date = q.day AND a.deleted_at IS NULL
-        LEFT JOIN location_daily_summaries s ON s.user_id = q.user_id AND s.date = q.day
+        -- looked up for each of these rows: joined, PostgreSQL without statistics reads all days of attendance (0.5 s)
+        LEFT JOIN LATERAL (SELECT ad.check_in_at, ad.check_out_at, ad.status_code FROM attendance_days ad
+                            WHERE ad.user_id = q.user_id AND ad.date = q.day AND ad.deleted_at IS NULL OFFSET 0) a ON TRUE
+        LEFT JOIN LATERAL (SELECT sd.id, sd.stops FROM location_daily_summaries sd
+                            WHERE sd.user_id = q.user_id AND sd.date = q.day OFFSET 0) s ON TRUE
         LEFT JOIN LATERAL (${checkIns(tz, inDay, who)}) v ON TRUE
         LEFT JOIN LATERAL (${joint(tz, inDay, who)}) j ON TRUE
         LEFT JOIN LATERAL (${forms(tz, inDay, who)}) fs ON TRUE`;

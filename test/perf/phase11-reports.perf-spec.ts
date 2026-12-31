@@ -430,6 +430,41 @@ describeDb(`Phase 11 stress — standard reports of ${N} people × ${DAYS} days`
   );
 
   it.skipIf(STAGE === 'build')(
+    'a month of everybody right after an import, before PostgreSQL has any statistics',
+    async () => {
+      slow.length = 0;
+      const top = await h.owner.hierarchyNode.findFirstOrThrow({ where: { treeKey: 'ORG_REPORTING', parentId: null } });
+      const own = Prisma.sql`relnamespace = 'public'::regnamespace`;
+      // autovacuum stays away meanwhile: these tables keep their visibility map, which a freshly imported table does not
+      // have, so a VACUUM would read a few nearly empty pages and take 4 million visits for 1 753
+      const autovacuum = (how: string) =>
+        h.owner.$executeRawUnsafe(`DO $$ DECLARE t REGCLASS; BEGIN
+          FOR t IN SELECT oid FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace LOOP
+            EXECUTE format('ALTER TABLE %s ${how}', t); END LOOP; END $$`);
+      await autovacuum('SET (autovacuum_enabled = off)');
+      await h.owner.$executeRaw`DELETE FROM pg_statistic WHERE starelid IN (SELECT oid FROM pg_class WHERE ${own})`;
+      await h.owner
+        .$executeRaw`UPDATE pg_class SET reltuples = -1, relpages = 0, relallvisible = 0 WHERE relkind = 'r' AND ${own}`;
+      try {
+        for (const [code, longest] of REPORTS)
+          for (const [name, node] of [
+            ['the organization', {}],
+            ['the top node', { nodeId: top.id }],
+          ] as const) {
+            const period = LONGEST ? { from: addDays(month.to, 1 - longest), to: month.to } : month;
+            const title = `${code} ${LONGEST ? longest : 'month'} of ${name} without statistics`;
+            await measure(title, LARGE_MS, LONG_RUNS, () => run(admin, code, { filters: { period, ...node } }));
+          }
+      } finally {
+        await autovacuum('RESET (autovacuum_enabled)');
+        await h.owner.$executeRaw`ANALYZE`;
+      }
+      expect(slow).toEqual([]);
+    },
+    1_800_000,
+  );
+
+  it.skipIf(STAGE === 'build')(
     'RPT-07: a month by the reason of the gaps, stored or read from the positions',
     async () => {
       slow.length = 0;
