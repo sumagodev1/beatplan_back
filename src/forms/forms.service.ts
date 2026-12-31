@@ -1,3 +1,4 @@
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { fileIdsInValues } from '../files/content.js';
 import { FilesService } from '../files/files.service.js';
 import { Injectable, Optional } from '@nestjs/common';
@@ -89,6 +90,7 @@ export class FormsService {
     private readonly entitlements: EntitlementService,
     private readonly clientRequests: ClientRequests,
     @Optional() private readonly files?: FilesService,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   // ───────────────────────────── studio ─────────────────────────────
@@ -497,8 +499,12 @@ export class FormsService {
 
   // ───────────────────────────── submissions ─────────────────────────────
 
-  /** Views of `rows` with the submitter's and the customer's names (two queries per page). */
-  private async views(tx: Tx, rows: FormSubmission[]) {
+  /**
+   * Views of `rows` with the submitter's and the customer's names (two queries per page). §4.2d: with `auth`, the places
+   * in the answers of somebody the caller may not follow are left out (own answers and those of people followed with
+   * `gps.timeline.view` stay exact).
+   */
+  private async views(tx: Tx, rows: FormSubmission[], auth?: AuthContext) {
     const names = await this.names(
       tx,
       rows.map((r) => r.submittedBy),
@@ -512,7 +518,29 @@ export class FormsService {
           ]),
         )
       : new Map<string, string>();
-    return rows.map((r) => this.submissionView(r, names, customers));
+    const pos =
+      auth && this.positions
+        ? await this.positions.view(
+            tx,
+            auth,
+            rows.map((r) => r.submittedBy),
+          )
+        : null;
+    const shown = new Set<string>();
+    const out = rows.map((r) => {
+      const v = this.submissionView(r, names, customers);
+      if (!pos) return v;
+      const cut = hidePositions(v.data);
+      if (!cut.hidden) return v;
+      if (pos.exact(r.submittedBy)) {
+        shown.add(r.submittedBy);
+        return v;
+      }
+      return { ...v, data: cut.value, positionsHidden: true as const };
+    });
+    // exact places of somebody else were shown: the location access log, once per person (review of B6d)
+    if (auth && this.positions && shown.size) await this.positions.logShown(tx, auth, 'FORM_ANSWER', shown);
+    return out;
   }
 
   private submissionView(s: FormSubmission, names: Map<string, string>, customers = new Map<string, string>()) {
@@ -668,7 +696,7 @@ export class FormsService {
         eventType: 'form.submitted',
         payload: { formKey: key, formVersion: v.version, purpose: form.purpose, recordId: s.recordId, entityKey },
       });
-      return (await this.views(tx, [s]))[0]!;
+      return (await this.views(tx, [s], auth))[0]!;
     }
   }
 
@@ -719,7 +747,7 @@ export class FormsService {
       });
       const last = rows.at(-1);
       return {
-        data: await this.views(tx, rows),
+        data: await this.views(tx, rows, auth),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
@@ -760,7 +788,7 @@ export class FormsService {
       });
       const labels = new Map(forms.map((f) => [f.key, f.labels as z.infer<typeof LanguageLabels>]));
       return {
-        data: (await this.views(tx, kept)).map((v) => ({ ...v, formLabels: labels.get(v.formKey) ?? null })),
+        data: (await this.views(tx, kept, auth)).map((v) => ({ ...v, formLabels: labels.get(v.formKey) ?? null })),
         nextCursor: ids.length > q.limit && last ? encodeCursor(last.createdAt, last.id) : null,
         hasMore: ids.length > q.limit,
       };
@@ -781,7 +809,7 @@ export class FormsService {
       ) {
         throw new AppError('NOT_FOUND', 'Submission not found');
       }
-      return (await this.views(tx, [s]))[0]!;
+      return (await this.views(tx, [s], auth))[0]!;
     });
   }
 }

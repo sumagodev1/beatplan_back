@@ -22,6 +22,7 @@ import { TrackingMaintenanceJob } from '../jobs/field-jobs.js';
 import { ExceptionsService } from '../planning/exceptions.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import type { VisitRow } from '../sync/sync.types.js';
 import {
@@ -81,6 +82,7 @@ export class VisitHandoverService implements OnModuleInit {
     private readonly outbox: OutboxService,
     private readonly audit: AuditService,
     private readonly maintenance: TrackingMaintenanceJob,
+    private readonly positions: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -518,6 +520,13 @@ export class VisitHandoverService implements OnModuleInit {
     const readable = new Set(page.filter((r) => r.open).map((r) => r.id));
     const hidden = (k: VisitHandoverConflict) => !readable.has(k.id);
     const open = list.filter((k) => !hidden(k));
+    // §4.2d: positions are the sender's; whoever may not see them gets the record without them
+    const pos = await this.positions.view(
+      tx,
+      auth,
+      list.map((k) => k.submittedBy),
+    );
+    const limited = (k: VisitHandoverConflict) => !pos.exact(k.submittedBy);
     const files = await this.files.ofParents(
       tx,
       PARENT,
@@ -529,15 +538,17 @@ export class VisitHandoverService implements OnModuleInit {
       (!k.positionsRemovedAt && (files.get(k.id) ?? []).some((f) => f.exif?.lat != null || f.exif?.lng != null));
     // positions of an employee are shown here as in the visit detail, and noted the same way
     if (auditReads)
-      for (const userId of new Set(open.filter(shows).map((k) => k.submittedBy))) {
+      for (const userId of new Set(open.filter((k) => shows(k) && !limited(k)).map((k) => k.submittedBy))) {
         const days = open
-          .filter((k) => k.submittedBy === userId && shows(k))
+          .filter((k) => k.submittedBy === userId && shows(k) && !limited(k))
           .map((k) => dateToDay(k.plannedDate))
           .sort();
         await this.tracking.access(tx, auth, 'VISIT_DETAIL', userId, { from: days[0], to: days[days.length - 1] });
       }
     const rows = list.map((k): z.output<typeof ConflictRow> => {
       const v = visits.get(k.visitId)!;
+      const cut = !hidden(k) && limited(k) ? hidePositions(obj(k.payload)) : null;
+      const exifCut = limited(k) && (files.get(k.id) ?? []).some((f) => f.exif?.lat != null || f.exif?.lng != null);
       return {
         id: k.id,
         visitId: k.visitId,
@@ -555,12 +566,13 @@ export class VisitHandoverService implements OnModuleInit {
         clientTime: k.clientTime.toISOString(),
         workedAt: k.workedAt?.toISOString() ?? null,
         receivedAt: k.createdAt.toISOString(),
-        payload: hidden(k) ? null : obj(k.payload),
+        payload: hidden(k) ? null : (cut?.value ?? obj(k.payload)),
         payloadHidden: hidden(k),
-        positionsRemoved: !!k.positionsRemovedAt,
+        // as after the retention: also when the caller may not see the sender's positions (§4.2d)
+        positionsRemoved: !!k.positionsRemovedAt || !!cut?.hidden || exifCut,
         files: (files.get(k.id) ?? []).map((f) =>
           // a file that came after the retention: cleared by its next run, not shown until then
-          k.positionsRemovedAt && f.exif ? { ...f, exif: { ...f.exif, lat: null, lng: null } } : f,
+          (k.positionsRemovedAt || limited(k)) && f.exif ? { ...f, exif: { ...f.exif, lat: null, lng: null } } : f,
         ),
         otherFiles: hidden(k) ? [] : (k.otherFiles as OtherFile[]),
         notStored: hidden(k) ? [] : (k.notStored as string[]),

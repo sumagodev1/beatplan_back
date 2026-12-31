@@ -18,6 +18,7 @@ import { dailyFacts, factColumn, lostSql } from '../report-facts.js';
 import { byPart, type KpiPart, kpiTotal } from '../report-kpi.js';
 import { placeOn } from '../report-reader.js';
 import type { ReportDataset, ReportRun, SqlKpi } from '../report-types.js';
+import { orElse } from '../../../prisma/or-else.js';
 
 // ───────────────────────────── RPT-08 ─────────────────────────────
 
@@ -155,6 +156,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         org: run.beatId ? placeOn('f', REPORTING_TREE) : Prisma.sql`f.org_node_id`,
         territory: run.beatId ? placeOn('f', TERRITORY_TREE) : Prisma.sql`f.territory_node_id`,
         day: Prisma.sql`f.date`,
+        ...(run.beatId ? { lookedUp: [REPORTING_TREE, TERRITORY_TREE] } : {}),
       };
       const live = run.inside!(place);
       // a frozen value belongs to the nodes it was closed with, the value of today beside it to those of today (§2.7)
@@ -173,6 +175,7 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
         org: placeOn('p', REPORTING_TREE),
         territory: placeOn('p', TERRITORY_TREE),
         day: Prisma.sql`p.day`,
+        lookedUp: [REPORTING_TREE, TERRITORY_TREE],
       });
       // the value of today beside a frozen one; without a closed week it is the value itself
       const now = (k: string, m: string) =>
@@ -283,7 +286,7 @@ export const dayCopySql = Prisma.sql`LEFT JOIN LATERAL (
   SELECT c.* FROM plan_items c WHERE c.source_item_id = i.id AND c.deleted_at IS NULL
    ORDER BY c.visit_id IS NULL, c.created_at DESC, c.id LIMIT 1) dc ON TRUE`;
 /** The visit of item `i`, only while it belongs to the person of the item (after a hand-over it is somebody else's) */
-export const visitOfItemSql = Prisma.sql`LEFT JOIN visits v ON v.id = COALESCE(i.visit_id, dc.visit_id)
+export const visitOfItemSql = Prisma.sql`LEFT JOIN visits v ON v.id = ${orElse('i.visit_id', 'dc.visit_id')}
   AND v.user_id = i.user_id AND v.deleted_at IS NULL`;
 
 /** Start and end always come from the same item: the daily copy when it has a start, else the weekly item */
@@ -365,11 +368,11 @@ const planItems: ReportDataset = {
         FROM plan_items i CROSS JOIN LATERAL (
           SELECT x.* FROM (
             SELECT f.date, f.user_id, f.created_at FROM plan_items f
-             WHERE f.origin_item_id = COALESCE(i.origin_item_id, i.id) AND f.id <> i.id AND f.deleted_at IS NULL
+             WHERE f.origin_item_id = ${orElse('i.origin_item_id', 'i.id')} AND f.id <> i.id AND f.deleted_at IS NULL
                AND f.source_item_id IS NULL AND f.source <> 'FOLLOW_UP' AND f.created_at >= i.created_at
             UNION ALL
             SELECT r.new_date, r.new_user_id, r.created_at FROM carry_forward_records r
-             WHERE r.origin_item_id = COALESCE(i.origin_item_id, i.id) AND r.to_item_id IS NULL AND r.closed_at IS NULL
+             WHERE r.origin_item_id = ${orElse('i.origin_item_id', 'i.id')} AND r.to_item_id IS NULL AND r.closed_at IS NULL
                AND r.decision <> 'FOLLOW_UP' AND r.created_at >= i.created_at) x
            ORDER BY x.created_at DESC LIMIT 1) m
         LEFT JOIN users u ON u.id = m.user_id

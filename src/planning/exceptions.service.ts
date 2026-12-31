@@ -55,6 +55,7 @@ import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { countedItemSql } from './kpi-engine.js';
 import { masterValues } from './planning-masters.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
+import { orElse } from '../prisma/or-else.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ActionInput = Omit<In<typeof ExceptionActionRequest>, 'version'>;
@@ -431,7 +432,7 @@ export class ExceptionsService implements OnModuleInit {
              CASE WHEN e.plan_item_id IS NULL THEN w.superseded_by_id IS NULL
                   ELSE ${currentWorkSql(Prisma.sql`e.plan_item_id`)} END AS current
         FROM exception_events e ${waitedWorkSql}
-        JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id)
+        JOIN plan_items i ON i.id = ${orElse('e.plan_item_id', 'w.from_item_id')}
        WHERE e.id = ANY(${exceptionIds}::uuid[])`;
     return new Map(rows.map(({ id, ...r }) => [id, r]));
   }
@@ -780,6 +781,9 @@ export class ExceptionsService implements OnModuleInit {
     const remark = 'Week closure';
     const pol = await this.store.policyOf(tx, tenantId, null);
     const limit = escalateAfterOf(pol);
+    // In a step of its own, in the order of their ids: the statement below takes them in the order in which its plan finds
+    // them, and two such transactions could wait for each other. It looks at them again afterwards
+    await tx.$executeRaw`SELECT 1 FROM exception_events WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
     // One statement, driven by the week's open exceptions (rows with planner statistics) — never by rows written
     // earlier in this transaction: record ids and new item ids are generated up front, the new items go into the live
     // weekly plan of the target week (sequence appended per day; none → the record waits for that week's generation).
@@ -800,7 +804,7 @@ export class ExceptionsService implements OnModuleInit {
                    AND pp.start_date <= nd.d AND pp.end_date >= nd.d LIMIT 1) AS new_period_id,
                i.beat_id, i.purpose, i.priority, i.time_from, i.time_to, i.expected_outcome
           FROM exception_events e JOIN nd ON nd.id = e.id ${waitedWorkSql}
-          JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id) JOIN plans p ON p.id = i.plan_id
+          JOIN plan_items i ON i.id = ${orElse('e.plan_item_id', 'w.from_item_id')} JOIN plans p ON p.id = i.plan_id
          WHERE e.status = 'OPEN' AND e.approval_request_id IS NULL
          FOR UPDATE OF e),
       prior AS (
@@ -2006,7 +2010,7 @@ export class ExceptionsService implements OnModuleInit {
              COALESCE(i.sequence, w.sequence, v.sequence) AS stop, COALESCE(i.time_from, w.time_from) AS time
         FROM visits v
         -- the weekly item may be cancelled (its week, after the day was published): the live daily item is still planned
-        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id))
+        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = ${orElse('i.source_item_id', 'i.id')})
                ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
        WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND ${open}
          AND v.planned_date >= ${dayToDate(from)}
@@ -2305,7 +2309,7 @@ export class ExceptionsService implements OnModuleInit {
     // an item, the weekly item it copies and that item's other daily copies are the same work
     const sameWork = (linked: Prisma.Sql) => Prisma.sql`i.id IN (
       SELECT x.id FROM plan_items l JOIN plan_items x
-          ON x.id IN (l.id, l.source_item_id) OR x.source_item_id = COALESCE(l.source_item_id, l.id) WHERE ${linked})`;
+          ON x.id IN (l.id, l.source_item_id) OR x.source_item_id = ${orElse('l.source_item_id', 'l.id')} WHERE ${linked})`;
     const cancelled = await tx.$queryRaw<{ id: string; plan: string }[]>`
       UPDATE plan_items i SET state = 'CANCELLED', visit_id = NULL, version = i.version + 1, updated_at = now()
        WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')

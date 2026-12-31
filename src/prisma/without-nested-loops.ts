@@ -1,0 +1,20 @@
+import type { Tx } from './prisma.service.js';
+
+/**
+ * Runs `ask` with hash joins instead of nested loops, for a statement over many rows whose number PostgreSQL can only
+ * guess: a long list of ids compared with statistics older than it, or several results made on the way. Without
+ * statistics (right after a large import) it guesses one row and joins them row by row, which never ends for thousands of
+ * people. Hash joins are as fast when the statistics are there. The setting holds for `ask` only: it is undone with the
+ * savepoint, also when `ask` fails or runs out of time.
+ */
+export async function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
+  await tx.$executeRaw`SAVEPOINT without_loops`;
+  try {
+    await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
+    return await ask();
+  } finally {
+    // a rollback, not only a release: that would keep the setting. A lost connection has nothing left to undo
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT without_loops`.catch(() => undefined);
+    await tx.$executeRaw`RELEASE SAVEPOINT without_loops`.catch(() => undefined);
+  }
+}

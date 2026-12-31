@@ -1,3 +1,4 @@
+import { PositionAccess } from '../../rbac/position-access.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service.js';
@@ -45,6 +46,8 @@ import {
   ReportReader,
   type Sort,
   type Totals,
+  addedUp,
+  orderedBy,
   worse,
 } from './report-reader.js';
 import type {
@@ -71,6 +74,8 @@ export type PreparedRun = {
   texts: ReportTexts;
   sort: Sort;
   hiddenFields: string[];
+  /** Rows behind a row (`groupKey`): the column of the row and its value, as a file names them */
+  groupLine: { label: string; value: string } | null;
 };
 type ReportPlan = FigurePlan & { report: PreparedRun };
 
@@ -118,6 +123,7 @@ export class ReportsService {
     private readonly gate: ReportGate,
     private readonly audit: AuditService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly positions: PositionAccess,
   ) {}
 
   // ───────────────────────────── the catalogue ─────────────────────────────
@@ -298,7 +304,7 @@ export class ReportsService {
       throw invalid('This report has no rows behind its rows', [{ path: 'groupKey', code: 'NOT_ALLOWED' }]);
     const asked = group === null ? report.def : detailOf(report.def, report.def.detail!);
     const ds = this.datasets.get(asked.dataset)!;
-    const texts = await this.definitions.texts(tx, c.language, [asked]);
+    const texts = await this.definitions.texts(tx, c.language, group === null ? [asked] : [asked, report.def]);
     const pickers = pickersOf(asked, c.viewer);
     const chosen = Object.entries(PICKER_OF).filter(([k]) => rest[k] !== undefined);
     for (const [k, kind] of chosen)
@@ -320,7 +326,8 @@ export class ReportsService {
     if (period && 'from' in period) refuseLong(period);
     const days = await this.figures.days(tx, c, period ?? { preset: report.defaultPeriod }).catch(inFilters);
     refuseLong(days);
-    const closed = await this.figures.closedWeek(tx, days);
+    // the facts have no beat, so with one every value is counted live and nothing comes from the closure (§4.2b)
+    const closed = beatId ? null : await this.figures.closedWeek(tx, days);
     const def = withKpis(asked, ds, c, days, closed, { beatId: beatId ?? null, own: rest });
 
     const wanted = input.columns ?? (group === null ? report.defaultColumns : asked.defaultColumns);
@@ -370,6 +377,7 @@ export class ReportsService {
         open,
         file: purpose === 'EXPORT',
         fileKeys,
+        positions: await this.positions.sql(tx, c.auth),
         columnOpen: new Map(
           gates.map((x) => [
             x.key,
@@ -381,12 +389,24 @@ export class ReportsService {
         ),
         columns: shown,
         lists: new Map(labelled.map((x) => [x.key, texts.values(x)])),
+        // the screen reads them again in the state of its answer (`answer`); the batches of a file prepare anew
+        ...(purpose === 'EXPORT'
+          ? { areas: await this.reader.areas(tx, { filters: ids, days: { from: days.from, to: days.to } }, c.today) }
+          : {}),
+        needs: new Set([
+          ...orderedBy(def, ds, sort),
+          ...addedUp(shown),
+          ...(def.chart ? [def.chart.by, ...def.chart.series] : []),
+          // rows made of other rows need what these are made of
+          ...(ds.groups?.of.columns ?? []),
+        ]),
         ready: await this.reader.structureReady(tx, { filters: ids }),
       },
       ds,
       texts,
       sort,
       hiddenFields: columns.filter((x) => !shown.includes(x)).map((x) => texts.text(x.labels, x.term)),
+      groupLine: group === null ? null : groupLineOf(report.def, texts, group),
     };
   }
 
@@ -441,8 +461,9 @@ export class ReportsService {
 
   private async answer(tx: Tx, p: ReportPlan, input: RunInput): Promise<Answer> {
     await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(this.config.REPORT_TIMEOUT_MS)}, true)`;
-    // the plan may be older than this state of the database: its clock is the one of the answer
-    const report = { ...p.report, run: { ...p.report.run, c: p.c } };
+    // the plan may be older than this state of the database: its clock is the one of the answer, and its places are read now
+    const asked = { ...p.report.run, c: p.c };
+    const report = { ...p.report, run: { ...asked, areas: await this.reader.areas(tx, asked, p.c.today) } };
     const { run, ds, texts, sort } = report;
     const rows = await this.reader.rows(tx, run, ds, input.q);
     const drawn = this.chartOf(run);
@@ -600,18 +621,39 @@ export class ReportsService {
     tx: Tx,
     report: PreparedRun,
     o: { q?: string; part?: Days; after: ReportCursor | null; limit: number },
-  ): Promise<{ rows: Answer['rows']; userIds: string[]; next: ReportCursor | null }> {
-    const run = { ...forFile(report).run, days: o.part ?? report.run.days };
-    await this.whole(tx, run, report.ds);
-    const rows = await this.reader.rows(tx, run, report.ds, o.q);
-    const page = await this.reader.page(tx, run, report.ds, rows, {
+  ): Promise<{
+    rows: Answer['rows'];
+    /** Whose rows these are, as the rows are opened (`subject`): people, or customers */
+    subject: 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD';
+    userIds: string[];
+    customerIds: string[];
+    next: ReportCursor | null;
+  }> {
+    const { run: base } = forFile(report);
+    const { ds } = report;
+    // a batch is only in order: the totals of a file are asked for on their own
+    const needs = new Set([...orderedBy(base.def, ds, report.sort), ...(ds.groups?.of.columns ?? [])]);
+    const run = { ...base, days: o.part ?? base.days, needs };
+    await this.whole(tx, run, ds);
+    const rows = await this.reader.rows(tx, run, ds, o.q);
+    const page = await this.reader.page(tx, run, ds, rows, {
       sort: report.sort,
       limit: o.limit,
       after: o.after,
     });
+    // a row of a group is no person's: the people are those of the rows it is made of (all of this part)
+    const people = ds.groups
+      ? (
+          await tx.$queryRaw<{ id: string }[]>`
+            SELECT DISTINCT r.user_id::text AS id FROM (${await this.reader.rows(tx, run, ds.groups.of, o.q)}) r
+             WHERE r."__row" AND r.user_id IS NOT NULL`
+        ).map((r) => r.id)
+      : page.rows.flatMap((r) => r.userId ?? []);
     return {
       rows: await this.cells(tx, report, page.rows),
-      userIds: [...new Set(page.rows.flatMap((r) => r.userId ?? []))],
+      subject: subjectOf(ds),
+      userIds: [...new Set(people)],
+      customerIds: [...new Set(page.rows.flatMap((r) => r.customer?.id ?? []))],
       next: page.next,
     };
   }
@@ -621,7 +663,17 @@ export class ReportsService {
   private async cells(tx: Tx, report: PreparedRun, rows: RawRow[]): Promise<Answer['rows']> {
     const { run, ds } = report;
     if (!rows.length) return [];
-    if (ds.late && run.columns.some((c) => ds.lateColumns?.includes(c.key))) await ds.late(run, tx, rows);
+    if (ds.late && run.columns.some((c) => ds.lateColumns?.includes(c.key))) {
+      const closed = rows.map((r) => ds.lateColumns!.filter((k) => r.reasons[k] === 'SCOPE'));
+      await ds.late(run, tx, rows);
+      // what is closed to the caller stays closed, whatever was read for the row
+      rows.forEach((r, i) => {
+        for (const k of closed[i]!) {
+          r.values[k] = null;
+          r.reasons[k] = 'SCOPE';
+        }
+      });
+    }
     await this.kpiCells(tx, report, rows);
     const nodes = run.columns.some((c) => c.type === 'PERSON')
       ? await this.reader.nodes(tx, run, rows)
@@ -645,6 +697,15 @@ export class ReportsService {
         ...(r.values.__inactive === true ? { inactive: true as const } : {}),
       };
     if (c.type === 'CUSTOMER') return r.customer;
+    // §4.2d: metres as the caller may see them; `over` from the source (`__<key>_over`)
+    if (c.type === 'METERS') {
+      const m = r.values[c.key] as Num | null | undefined;
+      if (m === null || m === undefined) return null;
+      return {
+        value: decimal(c.type, m),
+        ...(r.values[`__${c.key}_over`] === true ? { over: true as const } : {}),
+      };
+    }
     const v = c.key === 'day' ? r.day : r.values[c.key];
     if (c.type === 'LABELS') return ((v as string[] | null | undefined) ?? []).map(coded);
     if (v === null || v === undefined) return null;
@@ -684,6 +745,8 @@ export class ReportsService {
           const v = values.get(r.userId!)?.find((x) => x.code === c.kpi);
           r.values[c.key] = v?.value ?? null;
           if (v?.reason) r.reasons[c.key] = v.reason;
+          // the source had no value here and said why; the figure has one
+          else if (v) delete r.reasons[c.key];
           r.changed ||= v?.changedSinceClosure === true;
         }
     }
@@ -773,7 +836,16 @@ const forFile = (report: PreparedRun): PreparedRun => {
   if (report.purpose !== 'EXPORT') throw new Error('This run was not prepared for a file');
   return report;
 };
-const subjectOf = (ds: ReportDataset | undefined) => (ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON'));
+/** The row a file behind a row was made from: the first column of the report and the row's value in it. */
+function groupLineOf(def: ReportDef, texts: ReportTexts, key: string): { label: string; value: string } {
+  const col = def.columns.find((x) => x.key === def.defaultColumns[0]) ?? def.columns[0];
+  if (!col) return { label: key, value: key };
+  return { label: texts.text(col.labels, col.term) || col.key, value: texts.values(col).get(key) ?? key };
+}
+
+/** Whose rows a report has: they open its rows (files are checked by them) */
+export const subjectOf = (ds: ReportDataset | undefined): 'PERSON' | 'CUSTOMER' | 'GROUP' | 'RECORD' =>
+  ds?.groups ? 'GROUP' : (ds?.subject ?? 'PERSON');
 
 /** The rows behind a row (§4.2a): no figures and no chart, those of the report itself stand above them. */
 const detailOf = (def: ReportDef, d: DetailDef): ReportDef => ({ ...def, ...d, tiles: [], chart: null });

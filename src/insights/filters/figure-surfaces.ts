@@ -22,6 +22,8 @@ import {
 import { derive, kpiAccess, type KpiFormula, type Viewer } from '../kpi/catalogue.js';
 import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
+import { BUILDER_MODULE, datasetOpen, fieldOpen, loadDatasets } from '../builder/catalogue.js';
+import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { pickersOf, refuseReport, reportSets } from '../reports/report-access.js';
 import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
@@ -182,15 +184,40 @@ function layerSets(layers: readonly { key: string; module: string | null }[]) {
 /** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
 const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
 
-/** B8 adds DATASET: one entry. */
+/** B8 (§8.2b): the dataset of the builder; unknown 404, closed as the builder answers. */
+async function datasetOf(c: SurfaceContext, key: string | undefined) {
+  if (!key) throw invalid('Name the dataset', [{ path: 'key', code: 'REQUIRED' }]);
+  const d = (await loadDatasets(c.tx)).find((x) => x.key === key);
+  if (!d) throw new AppError('NOT_FOUND', 'Not found');
+  const off = [BUILDER_MODULE, d.module].find((m) => m && !c.viewer.modules.has(m));
+  if (off) throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: off });
+  if (!datasetOpen(d, c.viewer, PERM.reportBuilderUse))
+    throw new AppError('FORBIDDEN', 'You do not have access to this function');
+  return d;
+}
+/** The kinds a dataset can be filtered by: its open fields of people, customers and nodes of either tree. */
+async function datasetKinds(c: SurfaceContext, key: string | undefined): Promise<readonly FilterKind[]> {
+  const d = await datasetOf(c, key);
+  const kinds = new Set<FilterKind>();
+  for (const f of d.fields.filter((x) => fieldOpen(x, c.viewer))) {
+    if (f.type === 'user') kinds.add('EMPLOYEE');
+    if (f.type === 'customer') kinds.add('CUSTOMER');
+    if (f.type === 'node' && f.tree === REPORTING_TREE) kinds.add('NODE');
+    if (f.type === 'node' && f.tree === TERRITORY_TREE) kinds.add('TERRITORY_NODE');
+  }
+  return [...kinds];
+}
+
+/** B5 adds DASHBOARD, B8 DATASET: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
   DASHBOARD: { kinds: () => Promise.resolve(DASHBOARD_KINDS), sets: dashboardSets },
   REPORT: { kinds: async (c, key) => pickersOf((await reportOf(c, key)).def, c.viewer), sets: reportSetsOf },
-  CALENDAR: {
-    kinds: () => Promise.resolve(PLACE_KINDS),
-    sets: layerSets(CALENDAR_LAYERS.map(layerAccess)),
+  DATASET: {
+    kinds: datasetKinds,
+    sets: async (c, key) => [[PERM.reportBuilderUse, ...(await datasetOf(c, key)).viewKeys]],
   },
+  CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
   MAP: {
     kinds: () => Promise.resolve(PLACE_KINDS),
     sets: layerSets(MAP_LAYERS.map((l) => MAP_LAYER_ACCESS[l])),

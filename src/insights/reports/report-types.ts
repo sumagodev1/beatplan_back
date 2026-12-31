@@ -2,10 +2,11 @@ import type { IsoDay } from '../../common/dates.js';
 import type { FilterKind, PERIOD_PRESETS, REPORT_COLUMN_TYPES } from '../../contracts/insights.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import type { PositionSql } from '../../rbac/position-access.js';
 import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
-import type { Filters, Paths } from '../kpi/figure-reader.js';
+import type { Areas, Filters, Paths } from '../kpi/figure-reader.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
 /** Code of the rows without a value, where a definition has a text for them ("No outcome") */
@@ -68,6 +69,23 @@ export type ChartDef = {
   /** Columns that are added up per point; `count` = number of rows */
   series: string[];
 };
+/**
+ * §4.2d: a METERS column is the distance as the viewer may see it. With "over" the value sent is the limit, so a sum, an
+ * average or a KPI over it would give back what is left out (or mix limited and exact values): it is never added up,
+ * neither as a total nor as a series of the chart, and it is no KPI. What breaks this, as column keys; a definition with
+ * any is left out (`ReportDatasets.complete`), and the report builder refuses to save one.
+ */
+export function metersMisuse(def: Pick<ReportDef, 'columns' | 'chart' | 'detail'>): string[] {
+  const all = [...def.columns, ...(def.detail?.columns ?? [])];
+  const meters = new Set(all.filter((c) => c.type === 'METERS').map((c) => c.key));
+  return [
+    ...new Set([
+      ...all.filter((c) => c.type === 'METERS' && (c.total !== undefined || c.kpi !== undefined)).map((c) => c.key),
+      ...(def.chart?.series ?? []).filter((k) => meters.has(k)),
+    ]),
+  ];
+}
+
 /** The rows behind a row (`groupKey`): the same report with another dataset and other columns. */
 export type DetailDef = Pick<ReportDef, 'dataset' | 'columns' | 'defaultColumns' | 'defaultSort'>;
 /** A row of `report_definitions`. */
@@ -125,6 +143,11 @@ export type ReportRun = {
   fileKeys: readonly string[];
   /** Extra openings per column that needs keys of its own */
   columnOpen: ReadonlyMap<string, readonly Visible[]>;
+  /**
+   * §4.2d (B6d): the places of other people as this caller may see them, for METERS columns: exact, or limited. null =
+   * the GPS module is not in effect: exact for everybody who may see the row.
+   */
+  positions: PositionSql | null;
   /** Columns of the answer, in its order, only those the caller may see */
   columns: ColumnDef[];
   /** Codes of master lists → texts in the caller's language, in the order of the list */
@@ -134,6 +157,13 @@ export type ReportRun = {
    * fast and decides nothing: who may see a row is checked by the reader all the same.
    */
   only?: readonly string[] | null;
+  /** The nodes below the asked places (`FigureReader.withAreas`) */
+  areas?: Areas;
+  /**
+   * Columns that the statement itself needs of every row, not only of those it shows: they order the rows, are added up,
+   * or draw the chart (`orderedBy`, `addedUp`). A column of `lateColumns` that is not among them may be left out by `source`
+   */
+  needs: ReadonlySet<string>;
   /** Is the structure of the past complete for these filters? If not, no figure of a person and day is certain (§2.8a) */
   ready: boolean;
   /**
@@ -142,8 +172,14 @@ export type ReportRun = {
    */
   inside?: (f: FactPlace) => Prisma.Sql;
 };
-/** `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7) */
-export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & { paths?: Paths };
+/**
+ * `paths`: the structure that a closed week keeps, for its frozen values; NULL on a day of no closed week (§2.7).
+ * `lookedUp`: the trees whose place is `placeOn` for this person and day; what the run knows about people then answers it.
+ */
+export type FactPlace = Record<'user' | 'org' | 'territory' | 'day', Prisma.Sql> & {
+  paths?: Paths;
+  lookedUp?: readonly string[];
+};
 /** The KPI behind a column that `source` calculates; `plain`: only when the definition is one it can calculate */
 export type SqlKpi = { code: string; plain?: (f: KpiFormula) => boolean };
 
@@ -231,7 +267,10 @@ type DatasetBase = {
    * true when its value alone would make the row. Such a value counts only for whoever may see it.
    */
   presence?: { always: string; also: Readonly<Record<string, string>> };
-  /** Columns that are only made for the rows of a page or a batch, by `late` */
+  /**
+   * Columns that are only made for the rows of a page or a batch, by `late`. One that is also in `columns` is delivered
+   * by `source` too, with its reason, whenever the statement needs it (`ReportRun.needs`)
+   */
   lateColumns?: readonly string[];
   /** Further columns of `source` that only `late` and `daysOf` read; they never reach an answer */
   extra?: readonly Extra[] | ((run: ReportRun) => readonly Extra[]);
@@ -239,6 +278,12 @@ type DatasetBase = {
   kpis?: SqlKpis | ((asked: AskedKpis) => SqlKpis);
   /** Own filters that ask for the value of a column: only for whoever may see that column */
   filterColumns?: Readonly<Record<string, string>>;
+  /**
+   * Own filters that read a column with keys of its own and are still open to everybody: for whom the column is closed
+   * they choose by what is open (RPT-10 `state` → `visits`). What they chose still tells about the column, so a file keeps
+   * its opening (§6.6).
+   */
+  filterUses?: Readonly<Record<string, string>>;
   /**
    * Columns of measures that the closure froze: a closed week has them although its live facts are not complete. `source`
    * then also delivers the value of today as `<key>__l` (§2.7)

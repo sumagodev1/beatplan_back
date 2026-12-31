@@ -5,14 +5,21 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
-import { gapReasonsSql, gapsSql, storedGapsSql, storedInterval } from '../../../tracking/gaps.js';
+import {
+  gapReasonsSql,
+  gapStartSql,
+  gapsSql,
+  storedGapsSql,
+  storedInterval,
+  storedRuleSql,
+} from '../../../tracking/gaps.js';
 import { TrackingFacts } from '../../facts/sources/tracking-facts.js';
 import { type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
 import { ReportAccess } from '../report-access.js';
 import { among, ReportDatasets } from '../report-datasets.js';
-import { dailyFacts, factColumn, summaryGap, worstOf } from '../report-facts.js';
+import { dailyFacts, factColumn, locationSummaries, summaryGap, worstOf } from '../report-facts.js';
 import { byPart, kpiParts, kpiTotal } from '../report-kpi.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
@@ -37,6 +44,27 @@ function fixes(run: ReportRun, tx: Tx, rows: readonly RawRow[]): Promise<Fix[]> 
 }
 
 /**
+ * Customers `c` in the square of `near` meters around each position. The sides are finished columns (OFFSET 0): under row
+ * level security only so they go into the index, else every position is compared with every customer (see gapsSql).
+ */
+export const nearSql = (
+  list: readonly { lat: number; lng: number }[],
+  near: number,
+  visible: Prisma.Sql,
+): Prisma.Sql => {
+  const side = Prisma.sql`${near / 110_000}::float8`;
+  return Prisma.sql`
+      SELECT x.i::int, c.name, c.lat, c.lng
+        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
+       CROSS JOIN LATERAL (SELECT x.lat - ${side} AS south, x.lat + ${side} AS north,
+                                  x.lng - ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS west,
+                                  x.lng + ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS east OFFSET 0) o
+        JOIN customers c ON c.deleted_at IS NULL AND c.lat BETWEEN o.south AND o.north AND c.lng BETWEEN o.west AND o.east
+       WHERE ${visible}
+       ORDER BY x.i, c.name, c.id`;
+};
+
+/**
  * Names of the places: the nearest customer within `nearMeters` that the caller may open, else the smallest territory
  * around the position that they may open, else nothing. Coordinates never leave this function (§4.1).
  */
@@ -48,15 +76,9 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   const { permissions, modules } = run.c.viewer;
   if (list.length && near > 0 && modules.has('customers') && permissions.has(PERM.customerView)) {
     const v = access.figures.scope.visible(run.c.auth, [PERM.customerView], 'all');
-    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>`
-      SELECT x.i::int, c.name, c.lat, c.lng
-        FROM unnest(${list.map((f) => f.lat)}::float8[], ${list.map((f) => f.lng)}::float8[]) WITH ORDINALITY AS x(lat, lng, i)
-        JOIN customers c ON c.deleted_at IS NULL
-         AND c.lat BETWEEN x.lat - ${near / 110_000}::float8 AND x.lat + ${near / 110_000}::float8
-         AND c.lng BETWEEN x.lng - ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-                       AND x.lng + ${near / 110_000}::float8 / GREATEST(cos(radians(x.lat)), 0.01)
-       WHERE ${access.figures.scope.customerSql(v, 'c')}
-       ORDER BY x.i, c.name, c.id`;
+    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>(
+      nearSql(list, near, access.figures.scope.customerSql(v, 'c')),
+    );
     const best = new Map<number, number>();
     for (const c of found) {
       const f = list[c.i - 1]!;
@@ -111,6 +133,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
   lateColumns: ['first_place', 'last_place'],
   filters: ['mock'],
   figures: true,
+  once: true,
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
     const why = summaryGap(run);
@@ -122,7 +145,7 @@ const movement = (engine: FigureEngine, access: ReportAccess, facts: TrackingFac
              f."distance_km__r" AS "distance__r", ${Prisma.join(cols, ', ')},
              COALESCE(s.samples > 0 OR f.distance_km > 0, FALSE) AS "__shown"
         FROM ${dailyFacts(run, ['distance_km'])} f
-        LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+        LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
        ${run.own.mock === true ? Prisma.sql`WHERE s.mock_count > 0` : Prisma.empty}`;
   },
   async late(run, tx, rows) {
@@ -180,7 +203,7 @@ async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string
     since = day;
   }
   if (!since) return { since, users: [], days: [] };
-  const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedInterval('t')} AS sec ${due} AND t.date >= ${since}::date`;
+  const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedRuleSql('t')} ${due} AND t.date >= ${since}::date`;
   const hits = await tx.$queryRaw<{ user_id: string; day: string }[]>`
     SELECT DISTINCT g.user_id::text, g.day::text FROM (${gapReasonsSql(run.c, run.days, gapsSql(run.c, pairs))}) g
      WHERE g.reason = ANY(${reasons}::text[])`;
@@ -228,6 +251,8 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
     lateColumns: ['gaps', 'longest_gap', 'gap_reasons', 'gps_off'],
     extra: (run) => [
       '__sec',
+      '__nb',
+      '__fw',
       '__gaps',
       { key: '__why', of: 'compliance' },
       ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
@@ -238,7 +263,7 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
     // asked for a reason, a day whose gaps nobody knows (any more or yet) may be a row or not
     presence: { always: '__shown', also: {} },
     unsure: '__open',
-    once: (run) => reasonsOf(run) !== null,
+    once: true,
     // a file takes only stored gaps, and those of today: the step `gaps` is filling the others
     async waits(run, tx) {
       if (!reasonsOf(run)) return false;
@@ -292,9 +317,11 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                    COALESCE(s.mock_count, 0) AS mock,
                    CASE WHEN s.id IS NULL THEN COALESCE(f."distance_km__r",
                      CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
-                   ${storedInterval('f')} AS "__sec", ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
+                   ${storedInterval('f')} AS "__sec", f.tracking_rule ->> 'notBefore' AS "__nb",
+                   COALESCE((f.tracking_rule ->> 'fieldWorkStep')::boolean, FALSE) AS "__fw",
+                   ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
                    ${totals.length ? Prisma.join(totals, '') : Prisma.empty}
-              FROM ${daily} f LEFT JOIN location_daily_summaries s ON s.user_id = f.user_id AND s.date = f.date
+              FROM ${daily} f LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
               ${hits ?? Prisma.empty}
              WHERE ${base} ${hits ? Prisma.sql`AND (hit.user_id IS NOT NULL OR ${open} IS NOT NULL)` : Prisma.empty}) x`;
     },
@@ -309,8 +336,11 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
       return { compliance: { value: sql?.total ?? Prisma.sql`NULL::numeric`, reason: '__why' } };
     },
     async late(run, tx, rows) {
+      // the rule of the day as the stored gaps had it (`storedRuleSql`): the interval, `notBefore`, the step
       const pairsOf = (list: readonly RawRow[]) => Prisma.sql`SELECT * FROM unnest(${list.map((r) => r.userId)}::uuid[],
-        ${list.map((r) => r.day)}::date[], ${list.map((r) => Number(r.values.__sec))}::int[]) AS p(user_id, day, sec)`;
+        ${list.map((r) => r.day)}::date[], ${list.map((r) => Number(r.values.__sec))}::int[],
+        ${list.map((r) => (typeof r.values.__nb === 'string' ? r.values.__nb : null))}::text[],
+        ${list.map((r) => r.values.__fw === true)}::boolean[]) AS p(user_id, day, sec, nb, fw)`;
       const from = (x: string) => rows.filter((r) => r.values.__gaps === x);
       const pairs = pairsOf(rows);
       const gaps = await tx.$queryRaw<
@@ -326,19 +356,21 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                 JOIN kpi_daily_facts t ON t.user_id = p.user_id AND t.date = p.day AND t.edition = 'LIVE')`)}
               UNION ALL ${gapsSql(run.c, pairsOf(from('LIVE')))}`,
           )}) g GROUP BY 1, 2`;
-      // time with the location switched off between check-in and check-out; alerts that overlap count once
+      // time with the location switched off in the same window as the gaps (from its opening, `gapStartSql`, to
+      // check-out); alerts that overlap count once
       const off = await tx.$queryRaw<{ user_id: string; day: string; m: number }[]>`
         SELECT x.user_id::text, x.day::text, round(sum(extract(epoch FROM upper(x.r) - lower(x.r))) / 60)::int AS m
-          FROM (SELECT p.user_id, p.day, unnest(range_agg(tstzrange(GREATEST(al.started_at, a.check_in_at),
+          FROM (SELECT p.user_id, p.day, unnest(range_agg(tstzrange(GREATEST(al.started_at, w.s),
                          LEAST(COALESCE(al.ended_at, ${run.c.now}::timestamptz), w.e)))) AS r
                   FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
                    AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL
-                 CROSS JOIN LATERAL (SELECT LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
+                 CROSS JOIN LATERAL (SELECT ${gapStartSql(run.c, 'p', 'a')} AS s,
+                         LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
                          ((p.day + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS e) w
                   JOIN tracking_alerts al ON al.user_id = p.user_id AND al.kind = 'GPS_OFF' AND al.started_at < w.e
                    -- an old upload could end an alert before it began: such a range does not exist
-                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, a.check_in_at)
-                 WHERE w.e > a.check_in_at
+                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, w.s)
+                 WHERE w.e > w.s
                  GROUP BY p.user_id, p.day) x GROUP BY 1, 2`;
       const gapOf = new Map(gaps.map((g) => [keyOf(g.user_id, g.day), g]));
       const offOf = new Map(off.map((o) => [keyOf(o.user_id, o.day), o.m]));

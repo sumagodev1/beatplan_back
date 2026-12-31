@@ -7,6 +7,15 @@ export const LanguageLabels = z
   .meta({ id: 'LanguageLabels' });
 export type LanguageLabels = z.infer<typeof LanguageLabels>;
 
+/**
+ * Text a person sends that the database compares or stores: a search, the value of a filter, a name. PostgreSQL text
+ * can't hold a NUL character, so it is refused here with 400 `VALIDATION_FAILED` instead of failing in the database.
+ * One schema for all of them (the report builder, RPT-23's `q`): chain `.trim()`, `.min()`, `.max()` after it.
+ */
+export const PlainText = z.string().refine((s) => !s.includes('\u0000'), {
+  message: 'The text must not contain a NUL character',
+});
+
 export const ResponseMeta = z
   .object({
     requestId: z.string(),

@@ -349,7 +349,6 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       expect([v.status, v.body.data?.items ?? []], who).toEqual([who === 'noScreen' ? 403 : 200, []]);
     }
     const bad: [Record<string, string>, string][] = [
-      [{ kind: 'NODE', for: 'DATASET' }, 'for'],
       [{ kind: 'NODE', key: 'no_such_kpi' }, 'key'],
       [{ kind: 'NODE', key: Array.from({ length: 31 }, (_, i) => `k${i}`).join(',') }, 'key'],
       [{ kind: 'NODE', pageSize: '51' }, 'pageSize'],
@@ -360,6 +359,8 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       const r = await get('admin', q);
       expect([r.status, r.body.error?.details?.[0]?.path], path).toEqual([400, path]);
     }
+    // B8 built the DATASET surface: a key that is no dataset is the address of nothing (phase11-builder tests the rest)
+    expect((await get('admin', { kind: 'NODE', for: 'DATASET' })).status).toBe(404);
     expect(await options('admin', 'NODE', { kind: 'CUSTOMER' })).toMatchObject({ available: false, items: [] });
   });
 });

@@ -3,7 +3,7 @@ import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import { B3B_COLUMNS } from '../facts/facts-sql.js';
 import type { Days } from '../kpi/figure-period.js';
 import { isDynMeasure, measureOf } from '../kpi/catalogue.js';
-import { among } from './report-datasets.js';
+import { among, inDays } from './report-datasets.js';
 import type { ReportRun } from './report-types.js';
 
 const PLAIN = /^[a-z][a-z0-9_]*$/;
@@ -127,6 +127,16 @@ export const summaryGap = (
   run: ReportRun,
 ): Prisma.Sql => Prisma.sql`CASE WHEN s.id IS NULL THEN COALESCE(f."distance_km__r",
   CASE WHEN f.distance_km > 0 THEN CASE WHEN f.date < ${run.c.today}::date THEN 'RETENTION' ELSE 'BUILDING' END END) END`;
+
+/**
+ * The location summaries of the run, for a join by person and day. Read once for the period (OFFSET 0) in a dataset with
+ * `once`: joined row by row, PostgreSQL without statistics may take the index by day and read everybody for each row.
+ */
+export const locationSummaries = (run: ReportRun): Prisma.Sql => Prisma.sql`(
+  SELECT sm.id, sm.user_id, sm.date, sm.first_at, sm.last_at, sm.samples, sm.stops, sm.moving_minutes, sm.idle_minutes,
+         sm.mock_count
+    FROM location_daily_summaries sm WHERE ${inDays(run, Prisma.sql`sm.date`)} ${among(run, Prisma.sql`sm.user_id`)}
+  OFFSET 0)`;
 
 /** The worst of several reasons in SQL: gone wins over still coming, as in the figures. */
 export const worstOf = (reasons: readonly Prisma.Sql[]): Prisma.Sql =>

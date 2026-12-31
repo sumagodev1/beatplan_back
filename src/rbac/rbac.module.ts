@@ -15,6 +15,7 @@ import { NavigationController } from './navigation.controller.js';
 import { NavigationService } from './navigation.service.js';
 import { PolicyController } from '../policy/policy.controller.js';
 import { PolicyService } from '../policy/policy.service.js';
+import { PositionAccess } from './position-access.js';
 
 /** RBAC engine (Phase 4): permission catalogue, roles, authorization, data scope, policies, navigation. */
 @Global()
@@ -33,6 +34,7 @@ import { PolicyService } from '../policy/policy.service.js';
     GatesService,
     RoleChannelsService,
     DisclosureService,
+    PositionAccess,
   ],
   exports: [
     PermissionCatalogueService,
@@ -46,6 +48,7 @@ import { PolicyService } from '../policy/policy.service.js';
     GatesService,
     RoleChannelsService,
     DisclosureService,
+    PositionAccess,
   ],
 })
 export class RbacModule {}

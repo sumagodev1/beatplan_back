@@ -3,7 +3,8 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ReportDatasets } from './report-datasets.js';
 import { ReportDefinitions } from './report-definitions.js';
-import type { Labels, ReportDef } from './report-types.js';
+import { STANDARD_REPORTS } from '../../../prisma/seed-reports.js';
+import { type ColumnDef, type Labels, metersMisuse, type ReportDef } from './report-types.js';
 
 describe('ReportDefinitions', () => {
   it('leaves a report out whose definition does not fit its dataset, and names it once in the log', async () => {
@@ -56,5 +57,19 @@ describe('ReportDefinitions', () => {
       ['c', 'c'],
     ]);
     expect(() => datasets.registerTexts('kinds', () => Promise.resolve(new Map()))).toThrow(/twice/);
+  });
+});
+
+describe('METERS (§4.2d)', () => {
+  const col = (key: string, x: object = {}) => ({ key, labels: { en: key }, type: 'METERS', ...x }) as ColumnDef;
+  it('is never added up: a total, a KPI or a series of the chart over it leaves the definition out', () => {
+    const def = (columns: ColumnDef[], series: string[] = ['count']) =>
+      ({ columns, chart: { kind: 'BAR', by: 'DAY', series }, detail: null }) as unknown as ReportDef;
+    expect(metersMisuse(def([col('d')]))).toEqual([]);
+    expect(metersMisuse(def([col('d', { total: 'SUM' })]))).toEqual(['d']);
+    expect(metersMisuse(def([col('d', { kpi: 'avg_distance' })]))).toEqual(['d']);
+    expect(metersMisuse(def([col('d')], ['count', 'd']))).toEqual(['d']);
+    // the standard reports have none
+    for (const r of STANDARD_REPORTS) expect(metersMisuse(r as unknown as ReportDef), r.code).toEqual([]);
   });
 });

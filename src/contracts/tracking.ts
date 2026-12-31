@@ -31,7 +31,16 @@ export const LOCATION_ACCESS_KINDS = [
   'DAY_DETAIL',
   'EXPORT',
   'VISIT_DETAIL',
+  // §4.2d (review of B6d): the exact places in form answers of somebody else (form routes)
+  'FORM_ANSWER',
 ] as const;
+/** P11-B182: a shift counts as one day */
+const DecidedBy = z
+  .object({ date: IsoDate, trackingDay: z.boolean(), until: z.string().nullable() })
+  .nullable()
+  .describe(
+    'The date that decided at `serverTime`, and whether it is a tracking day. A shift counts as one day: with tracking hours over midnight it is the date on which the hours began, without hours the date of the open attendance day until that day closes by itself, else the calendar date. `inactiveReason` NOT_TRACKING_DAY always speaks of the calendar date of `serverTime`; a shift of a day off that runs into a tracking day is OUTSIDE_HOURS with `trackingDay` false. `until`: when the open attendance day that was looked at closes by itself; nothing after it counts for that shift (null: none is open at `serverTime`, or it is outside the tracking hours). Null with MODE_DISABLED. A server that does not send it judges every position by its own calendar date.',
+  );
 const Page = {
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(50),
@@ -63,6 +72,7 @@ export const TrackingConfig = z
     mockLocationAction: z.enum(['BLOCK', 'FLAG']),
     active: z.boolean(),
     inactiveReason: z.enum(TRACKING_INACTIVE_REASONS).nullable(),
+    decidedBy: DecidedBy,
     consent: TrackingConsentState,
     uploadEveryMinutes: z.number().int(),
     batchMaxSamples: z.number().int(),
@@ -152,6 +162,7 @@ export const TrackingBatchResult = z
     geofenceEvents: z.number().int(),
     active: z.boolean(),
     inactiveReason: z.enum(TRACKING_INACTIVE_REASONS).nullable(),
+    decidedBy: DecidedBy,
     serverTime: z.string(),
   })
   .meta({ id: 'TrackingBatchResult' });

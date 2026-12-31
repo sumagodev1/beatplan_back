@@ -15,6 +15,8 @@ import { EntitlementService } from '../saas/entitlement.service.js';
 import { storedBytes } from '../saas/usage.js';
 import { exifLocalToEpoch, mimeMatches, readJpegExif, sniffMime, type ExifInfo } from './content.js';
 import { FileParents } from './file-parents.js';
+import { stripPositions } from './position-strip.js';
+import { fileMetaFor, PositionAccess, type PositionView } from '../rbac/position-access.js';
 import { FileStorageAdapter, LocalDiskStorageAdapter, MalwareScanAdapter, verifyBlobToken } from './storage.adapter.js';
 import type { Readable } from 'node:stream';
 
@@ -82,6 +84,23 @@ export type FileRefResult = { ids: string[]; pending: boolean };
 /** The purpose of files answered in a dynamic form (forms.service references them with it). */
 const FORM_FILE_PURPOSE = 'FORM_FILE';
 const PURPOSES_TTL_MS = 5 * 60_000;
+/** §4.2d: what a caller gets of a stored image; `strip`: a copy without the position is needed (made outside the transaction) */
+type Delivery = {
+  key: string;
+  positionRemoved: boolean;
+  strip?: { mime: string; tenantId: string; fileId: string };
+};
+/** What the store part gives: the key to deliver, null when the position can't be removed, GONE when the file was deleted meanwhile */
+type Delivered = { key: string; positionRemoved: boolean } | null | 'GONE';
+/** Copies of photos made at once for one list */
+const COPIES_AT_ONCE = 4;
+/** `fn` over `items`, `size` at a time, the results in the order of `items` */
+async function inBatches<T, R>(items: readonly T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
+  return out;
+}
+
 @Injectable()
 export class FilesService {
   private readonly purposes: SharedCache<'purposes', Map<string, FilePurpose>>;
@@ -94,6 +113,7 @@ export class FilesService {
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly positions: PositionAccess,
   ) {
     this.purposes = new SharedCache(prisma, {
       ttlMs: PURPOSES_TTL_MS,
@@ -441,35 +461,106 @@ export class FilesService {
   }
 
   get(auth: AuthContext, id: string): Promise<FileMeta> {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => fileMeta(await this.loadVisible(tx, auth, id)));
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const m = fileMeta(await this.loadVisible(tx, auth, id));
+      // §4.2d: the position in the EXIF of somebody else's photo
+      return fileMetaFor(m, await this.positions.view(tx, auth, [m.ownerUserId])).meta;
+    });
+  }
+
+  /**
+   * §4.2d (B6d): what a caller gets of a stored image. The uploader, and whoever sees the uploader's positions, get the
+   * original. Everybody else gets a copy without the position (made beside the original at the first such request, never
+   * counted as storage), or the original when it holds none; `null` when its metadata can't be read for sure: the
+   * caller never gets the original then. The original is evidence and never changes.
+   *
+   * Two steps (review of B6d): `deliverable` decides inside the transaction (who may see what); `delivered` reads and
+   * writes the store outside it, so a slow store never holds a database connection.
+   */
+  private async deliverable(tx: Tx, auth: AuthContext, f: FileMetadata, view?: PositionView): Promise<Delivery> {
+    const original: Delivery = { key: f.storageKey, positionRemoved: false };
+    if (!f.mime?.startsWith('image/') || (f.ownerUserId && f.ownerUserId === auth.userId)) return original;
+    const pos = view ?? (await this.positions.view(tx, auth, [f.ownerUserId]));
+    if (pos.exact(f.ownerUserId)) return original;
+    if (this.withoutPosition.has(f.storageKey)) return original;
+    return { key: f.storageKey, positionRemoved: false, strip: { mime: f.mime, tenantId: f.tenantId, fileId: f.id } };
+  }
+
+  /** The store's part of `deliverable`: the copy without the position, made when it is not there yet. */
+  private async delivered(d: Delivery): Promise<Delivered> {
+    if (!d.strip) return { key: d.key, positionRemoved: d.positionRemoved };
+    const copy = FilesService.positionFreeKey(d.key);
+    if (await this.storage.head(copy)) return { key: copy, positionRemoved: true };
+    const body = await this.storage.read(d.key);
+    if (!body) return null;
+    const r = stripPositions(body);
+    if (r.kind === 'UNREADABLE') return null;
+    if (r.kind === 'NONE') {
+      this.withoutPosition.add(d.key);
+      // a bounded memory: the oldest go first
+      if (this.withoutPosition.size > 10_000) this.withoutPosition.delete(this.withoutPosition.values().next().value!);
+      return { key: d.key, positionRemoved: false };
+    }
+    await this.storage.put(copy, r.body, d.strip.mime);
+    // deleted (and perhaps purged) while the copy was made: the copy goes too, and nothing is delivered (review of B6d)
+    const { tenantId, fileId } = d.strip;
+    const still = await this.prisma.withTenant(tenantId, (tx) =>
+      tx.fileMetadata.findUnique({ where: { id: fileId }, select: { deletedAt: true, purgedAt: true, status: true } }),
+    );
+    if (!still || still.deletedAt || still.purgedAt || still.status !== 'READY') {
+      await this.storage.delete(copy);
+      return 'GONE';
+    }
+    return { key: copy, positionRemoved: true };
+  }
+
+  /** Stored images that hold no position (no copy needed) */
+  private readonly withoutPosition = new Set<string>();
+  /** The key of the copy of an image without its position: beside the original, deleted with it */
+  static positionFreeKey(key: string): string {
+    return `${key}.noposition`;
   }
 
   async presignDownload(auth: AuthContext, id: string) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const { f, decided } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const f = await this.loadVisible(tx, auth, id);
       if (f.status !== 'READY')
         throw new AppError('CONFLICT', 'The file is not available', { reason: 'NOT_READY', status: f.status });
-      const purpose = await this.purpose(f.purpose);
-      if (purpose?.sensitive)
-        await this.audit.record(tx, {
+      return { f, decided: await this.deliverable(tx, auth, f) };
+    });
+    // the copy is made outside the transaction (store reads and writes)
+    const shown = await this.delivered(decided);
+    if (shown === 'GONE') throw new AppError('NOT_FOUND', 'File not found');
+    if (!shown)
+      throw new AppError('CONFLICT', 'Only people who may see locations can open this photo.', {
+        reason: 'POSITION_NOT_REMOVABLE',
+      });
+    const purpose = await this.purpose(f.purpose);
+    if (purpose?.sensitive)
+      await this.prisma.withTenant(auth.tenantId, (tx) =>
+        this.audit.record(tx, {
           tenantId: auth.tenantId,
           actorUserId: auth.userId,
           action: 'file.download',
           entity: 'file',
           entityId: f.id,
           metadata: { purpose: f.purpose, parent: f.parentType ? { type: f.parentType, id: f.parentId } : null },
-        });
-      const s = await this.storage.presignGet(
-        {
-          tenantId: auth.tenantId,
-          key: f.storageKey,
-          mime: f.mime ?? 'application/octet-stream',
-          fileName: f.fileName,
-        },
-        DOWNLOAD_TTL_S,
+        }),
       );
-      return { url: s.url, expiresAt: s.expiresAt.toISOString() };
-    });
+    const s = await this.storage.presignGet(
+      {
+        tenantId: auth.tenantId,
+        key: shown.key,
+        mime: f.mime ?? 'application/octet-stream',
+        fileName: f.fileName,
+      },
+      DOWNLOAD_TTL_S,
+    );
+    return {
+      url: s.url,
+      expiresAt: s.expiresAt.toISOString(),
+      ...(shown.positionRemoved ? { positionRemoved: true as const } : {}),
+    };
   }
 
   /**
@@ -478,11 +569,11 @@ export class FilesService {
    * POST /files/:id/presign-download).
    */
   async parentImages(auth: AuthContext, parentType: string, parentId: string, notFound: string, limit = 50) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const rows = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const resolver = this.parents.get(parentType);
       if (!resolver || !(await resolver.visible(tx, auth, [parentId])).has(parentId))
         throw new AppError('NOT_FOUND', notFound);
-      const rows = await tx.fileMetadata.findMany({
+      const files = await tx.fileMetadata.findMany({
         where: {
           parentType,
           parentId,
@@ -493,9 +584,24 @@ export class FilesService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,
       });
-      const items = [];
-      for (const f of rows) {
-        if ((await this.purpose(f.purpose))?.sensitive)
+      // one decision about the places of all uploaders (review of B6d)
+      const view = await this.positions.view(
+        tx,
+        auth,
+        files.map((f) => f.ownerUserId),
+      );
+      const out: { f: FileMetadata; decided: Delivery }[] = [];
+      for (const f of files) out.push({ f, decided: await this.deliverable(tx, auth, f, view) });
+      return out;
+    });
+    // copies outside the transaction, a few at a time (review of B6d: 50 photos and a slow store)
+    const shown = await inBatches(rows, COPIES_AT_ONCE, ({ decided }) => this.delivered(decided));
+    const sensitive: FileMetadata[] = [];
+    for (const [i, { f }] of rows.entries())
+      if (shown[i] !== 'GONE' && (await this.purpose(f.purpose))?.sensitive) sensitive.push(f);
+    if (sensitive.length)
+      await this.prisma.withTenant(auth.tenantId, async (tx) => {
+        for (const f of sensitive)
           await this.audit.record(tx, {
             tenantId: auth.tenantId,
             actorUserId: auth.userId,
@@ -504,22 +610,46 @@ export class FilesService {
             entityId: f.id,
             metadata: { purpose: f.purpose, parent: { type: parentType, id: parentId } },
           });
-        const s = await this.storage.presignGet(
-          { tenantId: auth.tenantId, key: f.storageKey, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
-          DOWNLOAD_TTL_S,
-        );
-        items.push({
-          fileId: f.id,
-          purpose: f.purpose,
-          contentType: f.mime ?? 'image/jpeg',
-          sizeBytes: f.sizeBytes == null ? null : Number(f.sizeBytes),
-          createdAt: f.createdAt.toISOString(),
-          downloadUrl: s.url,
-          expiresAt: s.expiresAt.toISOString(),
-        });
+      });
+    const items = [];
+    for (const [i, { f }] of rows.entries()) {
+      const entry = {
+        fileId: f.id,
+        purpose: f.purpose,
+        contentType: f.mime ?? 'image/jpeg',
+        sizeBytes: f.sizeBytes == null ? null : Number(f.sizeBytes),
+        createdAt: f.createdAt.toISOString(),
+      };
+      // §4.2d: one photo whose position can't be removed never fails the list: no link, and why
+      const one = shown[i];
+      if (one === 'GONE') continue; // deleted while the list was made
+      if (!one) {
+        items.push({ ...entry, downloadUrl: null, expiresAt: null, reason: 'POSITION_NOT_REMOVABLE' as const });
+        continue;
       }
-      return { items };
-    });
+      const s = await this.storage.presignGet(
+        { tenantId: auth.tenantId, key: one.key, mime: f.mime ?? 'image/jpeg', fileName: f.fileName },
+        DOWNLOAD_TTL_S,
+      );
+      items.push({
+        ...entry,
+        downloadUrl: s.url,
+        expiresAt: s.expiresAt.toISOString(),
+        ...(one.positionRemoved ? { positionRemoved: true as const } : {}),
+      });
+    }
+    return { items };
+  }
+
+  /** §4.2d: file descriptions as this caller may see them: the EXIF position of somebody else's photo is null */
+  async describedFor(tx: Tx, auth: AuthContext, metas: FileMeta[]): Promise<FileMeta[]> {
+    if (!metas.some((m) => m.exif && (m.exif.lat !== null || m.exif.lng !== null))) return metas;
+    const pos = await this.positions.view(
+      tx,
+      auth,
+      metas.map((m) => m.ownerUserId),
+    );
+    return metas.map((m) => fileMetaFor(m, pos).meta);
   }
 
   /** Files of one parent the caller may see (detail screens: evidence, receipts, attachments). */
@@ -759,7 +889,10 @@ export class FilesService {
     token: string,
   ): Promise<{ stream: Readable; sizeBytes: number; mime: string; fileName: string | null }> {
     const t = verifyBlobToken(this.secret, token, 'GET');
-    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: t.k } }));
+    // §4.2d: the copy without a position belongs to the file of its original (`positionFreeKey`)
+    const copy = FilesService.positionFreeKey('');
+    const key = t.k.endsWith(copy) ? t.k.slice(0, -copy.length) : t.k;
+    const f = await this.prisma.withTenant(t.t, (tx) => tx.fileMetadata.findFirst({ where: { storageKey: key } }));
     if (!f || f.status !== 'READY' || f.deletedAt || !(this.storage instanceof LocalDiskStorageAdapter))
       throw notFound();
     const o = await this.storage.open(t.k);
@@ -842,7 +975,13 @@ export class FilesService {
     });
     // and what an upload left under its own key (interrupted, or never completed)
     for (const r of rows)
-      for (const key of new Set([r.storageKey, this.storage.uploadKey(r.storageKey)])) await this.storage.delete(key);
+      for (const key of new Set([
+        r.storageKey,
+        this.storage.uploadKey(r.storageKey),
+        // the copy of an image without its position (§4.2d)
+        FilesService.positionFreeKey(r.storageKey),
+      ]))
+        await this.storage.delete(key);
     if (rows.length)
       await tx.fileMetadata.updateMany({
         where: { id: { in: rows.map((r) => r.id) } },

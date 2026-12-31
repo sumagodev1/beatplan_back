@@ -7,7 +7,7 @@ import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { leaveHalves } from '../leave/leave-rules.js';
-import { computeStatus, isStatusKind, shiftWindow, type StatusKind } from './attendance-rules.js';
+import { computeStatus, isStatusKind, localInstant, shiftWindow, type StatusKind } from './attendance-rules.js';
 import { defaultCalendarSql } from '../org-setup/default-calendar-sql.js';
 
 type Labels = Record<string, string>;
@@ -103,6 +103,28 @@ export function attPolicy(effective: unknown): AttPolicy {
     trackingEnd: t(g.trackingEnd, '19:00'),
     noCheckInCutoff: a.noCheckInCutoff === '' || a.noCheckInCutoff === null ? null : t(a.noCheckInCutoff, '11:00'),
   };
+}
+
+/**
+ * Instant of the automatic check-out of an open day (review L11): the policy clock time on the day; a shift that ends
+ * after it closes at its end + grace; a check-in after the clock time closes after a full day (policy hours).
+ * `capped` = not the plain policy time (flag AUTO_CHECKOUT_CAPPED). Tracking uses it too: a shift takes positions after
+ * midnight at most until then.
+ */
+export function autoCheckoutAt(
+  row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>,
+  policy: Pick<AttPolicy, 'autoCheckoutTime' | 'lateGraceMin' | 'fullDayMinHours'>,
+  tz: string,
+): { at: Date; capped: boolean } {
+  const at = localInstant(dateToDay(row.date), policy.autoCheckoutTime, tz);
+  if (row.expectedEnd && row.expectedEnd > at && row.expectedEnd > row.checkInAt!)
+    return { at: new Date(row.expectedEnd.getTime() + policy.lateGraceMin * 60_000), capped: true };
+  if (at <= row.checkInAt!)
+    return {
+      at: new Date(row.checkInAt!.getTime() + Math.max(1, policy.fullDayMinHours) * 3_600_000),
+      capped: true,
+    };
+  return { at, capped: false };
 }
 
 export type AttMasters = {

@@ -31,6 +31,12 @@ export type TableMeta = {
   startedAt: Date;
 };
 
+export type EndSummary = {
+  finishedAt: Date;
+  rows: number;
+  lines?: readonly { label: string; value: string }[];
+};
+
 const DECIMAL = /^-?\d{1,30}(?:\.\d{1,20})?$/;
 
 /** A cell of a number column as a plain decimal; null when it is empty or no number (then it is written as text). */

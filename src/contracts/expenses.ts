@@ -172,6 +172,8 @@ export const ExpenseClaim = ExpenseClaimRow.extend({
     }),
   ),
   customData: z.record(z.string(), z.unknown()),
+  /** §4.2d (P11-B179): a place somebody else filled in was left out (sent only when true) */
+  positionsHidden: z.literal(true).optional(),
 }).meta({ id: 'ExpenseClaim' });
 
 export const ExpenseClaimDetail = ExpenseClaim.extend({

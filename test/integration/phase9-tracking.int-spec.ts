@@ -1,7 +1,8 @@
+import { vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { io } from 'socket.io-client';
-import { addDays, dateToDay } from '../../src/common/dates.js';
+import { addDays, dateToDay, localTimeIn } from '../../src/common/dates.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { FieldMaintenanceJob, TrackingMaintenanceJob } from '../../src/jobs/field-jobs.js';
 import { localParts } from '../../src/tracking/tracking-policy.js';
@@ -110,6 +111,10 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     });
 
   beforeAll(async () => {
+    // the positions of this file are "minutes ago": it is noon, so all of them lie in one day of the organization
+    // whenever the file runs (shortly after midnight the older ones belonged to yesterday)
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    vi.setSystemTime(localTimeIn(localParts(new Date(), TZ).day, '12:00', TZ));
     h = await createHarness();
     A = await seedTestTenant(h, 'P9T');
     B = await seedTestTenant(h, 'P9U');
@@ -128,7 +133,10 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
         periodicMinutes: 5,
       });
   });
-  afterAll(async () => h?.close());
+  afterAll(async () => {
+    vi.useRealTimers();
+    await h?.close();
+  });
 
   it('consent: config says why tracking is off; batch refused until the current version + policy hash are accepted', async () => {
     const c = await config();
@@ -440,9 +448,8 @@ describeDb('Phase 9 module 5 — GPS tracking (§5 / §11.5)', () => {
     expect(await h.owner.trackingAlert.findUniqueOrThrow({ where: { id: alert.id } })).toMatchObject({
       endedAt: new Date(after.recordedAt),
     });
-    // summaries of "yesterday" = today when run for tomorrow. The samples of this file are "minutes ago": from 00:00
-    // IST the older ones belong to yesterday's organization day, were uploaded late and marked (user, day) dirty
-    // (review M9) — the same run summarizes those too, one summary each, and clears the marks
+    // summaries of "yesterday" = today when run for tomorrow. A day marked (user, day) dirty by a late upload (review M9)
+    // is summarized by the same run, one summary each, and its mark cleared; with the clock at noon there is none here
     const lateDays = await h.owner.locationSummaryDirty.findMany({ where: { tenantId: A.tenantId } });
     expect(lateDays.every((d) => d.userId === A.userId && dateToDay(d.date) < A.today)).toBe(true);
     const maint = h.app.get(TrackingMaintenanceJob);

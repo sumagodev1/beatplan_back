@@ -23,13 +23,14 @@ const positionsOf = (c: Pick<FactContext, 'timezone'>) => Prisma.sql`
         LEFT JOIN location_daily_summaries l ON l.tenant_id = f.tenant_id AND l.user_id = f.user_id AND l.date = f.date
         -- the positions of the day's window in the organization's zone now, as the summary reads them (tracksOf;
         -- recorded_on is the day in the zone of the upload: after a change of the zone it differs, B3c security L1)
+        -- bounds as finished columns (OFFSET 0): only so they go into the index of the positions, see gapsSql
+        CROSS JOIN LATERAL (SELECT f.date - 1 AS d0, f.date + 1 AS d1, (f.date::timestamp AT TIME ZONE ${c.timezone}) AS t0,
+                                   ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone}) AS t1 OFFSET 0) b
         CROSS JOIN LATERAL (SELECT count(*)::int AS n,
                                    count(*) FILTER (WHERE s.received_at <= l.computed_at)::int AS known
                              FROM location_samples s
                              WHERE s.tenant_id = f.tenant_id AND s.user_id = f.user_id
-                               AND s.recorded_on BETWEEN f.date - 1 AND f.date + 1
-                               AND s.recorded_at >= (f.date::timestamp AT TIME ZONE ${c.timezone})
-                               AND s.recorded_at < ((f.date + 1)::timestamp AT TIME ZONE ${c.timezone})) raw`;
+                               AND s.recorded_on BETWEEN b.d0 AND b.d1 AND s.recorded_at >= b.t0 AND s.recorded_at < b.t1) raw`;
 /** … and whether some of them were deleted: the day can't be calculated again (see `write`). */
 const LOST = Prisma.sql`(l.raw_deleted_at IS NOT NULL OR raw.known < COALESCE(l.samples, 0)
   OR (raw.n = 0 AND f.tracked_minutes > 0))`;
@@ -112,10 +113,18 @@ export class TrackingFacts {
     const policies: Map<string, TrackPolicy> = need.length
       ? await this.tracking.policiesOf(tx, c.tenantId, need)
       : new Map<string, TrackPolicy>();
+    const fresh = rows.filter((r) => !r.rule || r.date === c.today);
+    const closed = await this.tracking.closedMornings(
+      tx,
+      fresh.map((r) => ({ userId: r.user_id, day: r.date, p: policies.get(r.user_id)! })),
+    );
     const inputs = rows.map((r) => ({
       userId: r.user_id,
       day: r.date,
-      rule: r.rule && r.date < c.today ? r.rule : complianceRuleOf(policies.get(r.user_id)!),
+      rule:
+        r.rule && r.date < c.today
+          ? r.rule
+          : complianceRuleOf(policies.get(r.user_id)!, closed.get(`${r.user_id}|${r.date}`)),
     }));
     const m = await complianceMany(tx, c.timezone, c.today, c.now, inputs);
     const todayIds = rows.filter((r) => r.date === c.today).map((r) => r.user_id);

@@ -3,6 +3,12 @@ import { AttendanceModule } from '../attendance/attendance.module.js';
 import { BeatsModule } from '../beats/beats.module.js';
 import { LeaveModule } from '../leave/leave.module.js';
 import { TrackingModule } from '../tracking/tracking.module.js';
+import { BuilderController } from './builder/builder.controller.js';
+import { BuilderExportSource } from './builder/builder-export-source.js';
+import { BuilderService } from './builder/builder.service.js';
+import { ViewsController } from './builder/views.controller.js';
+import { ViewsLifecycle } from './builder/views-lifecycle.js';
+import { ViewsService } from './builder/views.service.js';
 import { CalendarController, MobileCalendarController } from './calendar/calendar.controller.js';
 import { CalendarItems } from './calendar/calendar-items.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
@@ -15,6 +21,7 @@ import {
 } from './dashboards/dashboards.controller.js';
 import { DashboardsService } from './dashboards/dashboards.service.js';
 import { ExportsModule } from './exports/exports.module.js';
+import { ReportExportSource } from './exports/report-source.js';
 import { TrackingFacts } from './facts/sources/tracking-facts.js';
 import { AttendanceFacts } from './facts/sources/attendance-facts.js';
 import { FactsReader } from './facts/facts-reader.js';
@@ -55,6 +62,7 @@ import { ReportReader } from './reports/report-reader.js';
 import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
 import { ReportSettingsService } from './reports/report-settings.service.js';
 import { ReportsService } from './reports/reports.service.js';
+import { TargetShortfall } from './shortfall.js';
 
 /** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
@@ -68,6 +76,9 @@ import { ReportsService } from './reports/reports.service.js';
     DashboardsController,
     MobileDashboardController,
     DashboardAdminController,
+    // before ReportsController: its GET /reports/:code would take /reports/datasets
+    BuilderController,
+    ViewsController,
     ReportsController,
     ReportSettingsController,
     CalendarController,
@@ -76,6 +87,7 @@ import { ReportsService } from './reports/reports.service.js';
     MobileMapController,
   ],
   providers: [
+    TargetShortfall,
     KpiDefinitionsService,
     FactsService,
     PeriodFactsService,
@@ -103,7 +115,12 @@ import { ReportsService } from './reports/reports.service.js';
     ReportReader,
     ReportGate,
     ReportsService,
+    ReportExportSource,
+    BuilderExportSource,
     ReportSettingsService,
+    BuilderService,
+    ViewsService,
+    ViewsLifecycle,
     AttendanceReports,
     LeaveReports,
     ActivityReports,

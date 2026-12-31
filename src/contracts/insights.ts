@@ -480,9 +480,21 @@ export const REPORT_COLUMN_TYPES = [
   'LABELS',
   'PERSON',
   'CUSTOMER',
+  /**
+   * §4.2d (B6d): a distance in metres that follows the viewer's right to exact places: exact, or rounded up to 100 m and
+   * at most the organization's limit (then `over`). Cell `ReportMetersCell` or null.
+   */
+  'METERS',
 ] as const;
 const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
 const CodedValue = z.object({ code: z.string(), label: z.string() });
+/**
+ * §4.2d (B6d): a cell of a METERS column. `value`: metres as text, as every number of a report. `over`: the real distance
+ * is more than `value` (the organization's limit); sent only when true, for viewers without the right to exact places.
+ */
+export const ReportMetersCell = z
+  .object({ value: z.string(), over: z.literal(true).optional() })
+  .meta({ id: 'ReportMetersCell' });
 export const ReportCell = z
   .union([
     z.string(),
@@ -500,6 +512,8 @@ export const ReportCell = z
     }),
     /** CUSTOMER */
     z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
+    /** METERS */
+    ReportMetersCell,
   ])
   .meta({ id: 'ReportCell' });
 const ReportColumn = z.object({
@@ -724,10 +738,20 @@ export const ReportSettingsList = z.array(ReportSettings).meta({ id: 'ReportSett
 
 const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);
 export const EXPORT_LISTS = ['CUSTOMERS'] as const;
-/** What is exported. Reports, views and builder queries are added here when they are sources (§6.1). */
+/** A list of the screens as a source (§6.9). */
+const ExportListRef = z.object({ list: z.enum(EXPORT_LISTS) }).strict();
+/** A standard report as a source (§6.1, B7b): its code, as in GET /reports/:code. */
+const ExportReportRef = z.object({ report: z.string().min(1).max(64) }).strict();
+/** A saved view as a source (§6.1, B8): its id, as in GET /reports/views/:id. */
+const ExportViewRef = z.object({ view: z.uuid() }).strict();
+/**
+ * A query of the builder as a source (§6.1, B8): the query of POST /reports/query (`ReportQuery`, checked by the route
+ * as there; here only as it is answered).
+ */
+const ExportQueryRef = z.object({ query: z.looseObject({ dataset: z.string() }) }).strict();
+/** What is exported: a list, a report, a saved view or a query of the builder. */
 export const ExportSourceRef = z
-  .object({ list: z.enum(EXPORT_LISTS) })
-  .strict()
+  .union([ExportListRef, ExportReportRef, ExportViewRef, ExportQueryRef])
   .meta({ id: 'ExportSourceRef' });
 
 /** The filters of GET /admin/customers, without page and sort: the file is in the order of the customer code. */
@@ -735,17 +759,48 @@ export const CustomerExportFilters = CustomersQuery.omit({ page: true, pageSize:
   .strict()
   .meta({ id: 'CustomerExportFilters' });
 
+export const ExportFile = {
+  /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
+  format: ExportFormat,
+  /** Language of the headings; left out: the language of the person */
+  locale: z.enum(['en', 'hi', 'mr']).optional(),
+};
+/** A list as a file (the customer list). */
 export const ExportCreateRequest = z
   .object({
-    source: ExportSourceRef,
+    source: ExportListRef,
     filters: CustomerExportFilters.default({}),
-    /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
-    format: ExportFormat,
-    /** Language of the headings; left out: the language of the person */
-    locale: z.enum(['en', 'hi', 'mr']).optional(),
+    ...ExportFile,
   })
   .strict()
   .meta({ id: 'ExportCreateRequest' });
+
+/**
+ * A report as a file (§6.1): the request of POST /reports/:code/run without page and page size. The period is fixed to
+ * days when the job is made, so a preset such as "this month" does not move while the file waits or an attempt is
+ * repeated; "Create it again" asks anew and takes the preset from that day.
+ */
+export const ExportReportRequest = z
+  .object({
+    source: ExportReportRef,
+    ...ReportRunRequest.omit({ page: true, pageSize: true }).shape,
+    ...ExportFile,
+  })
+  .strict()
+  .meta({ id: 'ExportReportRequest' });
+
+/**
+ * A saved view as a file (§5.4, §6.1): the question of the view as it is now, with the rights, scope and language of the
+ * person who asks (never those of its owner). A view of a standard report is a file of that report with the view's
+ * columns, filters and order.
+ */
+export const ExportViewRequest = z
+  .object({ source: ExportViewRef, ...ExportFile })
+  .strict()
+  .meta({ id: 'ExportViewRequest' });
+
+/** Body of POST /reports/exports: a list or a report, told apart by `source`. */
+export const ExportRequestBody = z.union([ExportCreateRequest, ExportReportRequest]).meta({ id: 'ExportRequestBody' });
 
 export const ExportListQuery = PageQuery;
 
@@ -762,8 +817,13 @@ export const ExportJob = z
     status: z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED', 'EXPIRED']),
     /** Why a job is FAILED, CANCELLED or EXPIRED (§13.B7b) */
     reason: z.string().nullable(),
-    /** QUEUED or RUNNING, but paused or repeating a step because the database is slow; it goes on by itself */
-    waiting: z.enum(['DATABASE_BUSY']).nullable(),
+    /**
+     * QUEUED or RUNNING and going on by itself. DATABASE_BUSY: paused or repeating a step because the database is slow.
+     * REPORT_BUILDING: the data of the report is still being prepared; the whole file is made again every few minutes,
+     * and after EXPORT_REPORT_WAIT_HOURS (12) the job ends FAILED with reason REPORT_BUILDING (§13.B7b). A waiting job
+     * holds no place of the person's or the organization's running exports, and can be cancelled.
+     */
+    waiting: z.enum(['DATABASE_BUSY', 'REPORT_BUILDING']).nullable(),
     /** Written so far; READY and EXPIRED: rows of the file */
     rows: z.number().int(),
     totalRows: z.number().int(),
@@ -790,6 +850,11 @@ export const ExportOptions = z
     available: z.boolean(),
     /** Lists the caller may export now */
     lists: z.array(z.enum(EXPORT_LISTS)),
+    /**
+     * Lists whose file can hold fewer records than the screen shows, because the scope of the export keys is narrower
+     * than that of the view key (P11-C84); left out when there is none. Decided by scopes, not by counting.
+     */
+    narrower: z.array(z.enum(EXPORT_LISTS)).optional(),
     formats: z.array(z.object({ format: ExportFormat, maxRows: z.number().int() })),
     /** Up to this many rows a screen uses its direct export */
     syncMaxRows: z.number().int(),

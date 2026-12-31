@@ -159,8 +159,16 @@ export const BootstrapVisitRules = z
  * UNSENT_COUNTS: `unsent` in the device heartbeat and the sync push (P11-C51).
  * FOR_USER_ID: `forUserId` on everything a phone keeps and sends later (P11-C82): position batches, the sync push, the
  *  start of an upload, both consents, the answer about route sharing, the profile confirmation and task comments.
+ * LATE_SHIFT_CHECK_IN: a check-in after midnight may be dated the day on which its overnight shift began, also when the
+ * day close has already written that day ABSENT (P11-B183).
  */
-export const SERVER_CAPABILITIES = ['CLIENT_IDS', 'DEVICE_CONSENT_TIME', 'UNSENT_COUNTS', 'FOR_USER_ID'] as const;
+export const SERVER_CAPABILITIES = [
+  'CLIENT_IDS',
+  'DEVICE_CONSENT_TIME',
+  'UNSENT_COUNTS',
+  'FOR_USER_ID',
+  'LATE_SHIFT_CHECK_IN',
+] as const;
 
 export const BootstrapForm = z
   .object({

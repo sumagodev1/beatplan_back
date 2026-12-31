@@ -93,6 +93,8 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     extra: ['__to', '__at'],
     filters: [],
     figures: true,
+    // a few thousand rows made of all the days of everybody: once, not again for the totals, the chart and the page
+    once: true,
     within: 'SOURCE',
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     source(run) {
@@ -154,6 +156,7 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
              org: Prisma.sql`p.node_id`,
              territory: placeOn('p', TERRITORY_TREE),
              day: Prisma.sql`p.day`,
+             lookedUp: [TERRITORY_TREE],
            })}`;
     },
     daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),

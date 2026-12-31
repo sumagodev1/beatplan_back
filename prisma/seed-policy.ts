@@ -733,6 +733,19 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     integer: true,
     orgOnly: true,
   },
+  // ── Phase 11 B6d (§4.2d, P11-C72): the distance to the customer shown to people who may not see the person's
+  //    positions; never below the organization's visit.radiusM (checked when either is saved) ──
+  {
+    path: 'gps.checkInDistanceLimitM',
+    kind: 'number',
+    default: 1000,
+    label: 'Distance to the customer shown to people without location access, at most',
+    min: 100,
+    max: 10000,
+    unit: 'm',
+    integer: true,
+    orgOnly: true,
+  },
 ];
 
 export function policyFieldRow(f: PolicyFieldSeed, i: number) {

@@ -57,6 +57,8 @@ export function numbersSource(hooks: Hooks = {}): ExportSource<NumbersDef, { per
         info: [{ label: 'Rows asked for', value: String(i.rows) }],
       });
     },
+    // its keys are those of its screen
+    narrower: () => false,
     countQuery: (_g, d) =>
       hooks.countSleep
         ? Prisma.sql`SELECT n FROM generate_series(1, ${d.rows}::int) n WHERE pg_sleep(${hooks.countSleep}::float8) IS NOT NULL`
@@ -113,6 +115,8 @@ export function customersSource(
           { key: 'name', label: 'Name', type: 'TEXT' as const },
         ],
       }),
+    // its keys are those of its screen
+    narrower: () => false,
     countQuery: (g) =>
       Prisma.sql`SELECT c.id FROM customers c WHERE c.deleted_at IS NULL AND ${scope.customerSql(g, 'c')}`,
     batch: async (tx, { grant, after, limit }) => {

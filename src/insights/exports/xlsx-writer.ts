@@ -8,6 +8,7 @@ import {
   instantOf,
   isNumeric,
   localParts,
+  type EndSummary,
   type TableMeta,
 } from './table.js';
 import type { TableWriter } from './writers.js';
@@ -238,7 +239,7 @@ export class XlsxWriter implements TableWriter {
     return `<c r="${ref}" s="${this.styleOf[i]}"><v>${n}</v></c>`;
   }
 
-  async end(o: { finishedAt: Date; rows: number }): Promise<void> {
+  async end(o: EndSummary): Promise<void> {
     await this.closeSheet();
     this.info(o);
     const sheets = this.names.map((name, i) => ({ name, id: i + 1 }));
@@ -277,7 +278,7 @@ export class XlsxWriter implements TableWriter {
   }
 
   /** Last sheet: name of the report, what it was asked for, start and end time, rows. */
-  private info(o: { finishedAt: Date; rows: number }): void {
+  private info(o: EndSummary): void {
     const t = L[this.meta.locale as keyof typeof L] ?? L.en;
     const name = sheetName(t.sheet, this.taken);
     this.names.push(name);
@@ -287,7 +288,7 @@ export class XlsxWriter implements TableWriter {
     };
     const lines: [string, string | { v: number; s: number }][] = [
       [t.title, this.meta.title],
-      ...this.meta.info.map((x): [string, string] => [x.label, x.value]),
+      ...[...this.meta.info, ...(o.lines ?? [])].map((x): [string, string] => [x.label, x.value]),
       [t.started, at(this.meta.startedAt)],
       [t.finished, at(o.finishedAt)],
       [t.rows, { v: o.rows, s: 0 }],

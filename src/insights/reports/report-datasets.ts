@@ -2,7 +2,14 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
-import type { ColumnDef, Labels, ReportDataset, ReportDef, ReportRun } from './report-types.js';
+import {
+  type ColumnDef,
+  type Labels,
+  metersMisuse,
+  type ReportDataset,
+  type ReportDef,
+  type ReportRun,
+} from './report-types.js';
 
 /** `AND user in the few people of this run`; nothing when it is about many (`ReportRun.only`). */
 export const among = (run: ReportRun, user: Prisma.Sql): Prisma.Sql =>
@@ -50,7 +57,12 @@ export class ReportDatasets {
 
   /** Does the dataset deliver what the definition promises? A definition is data, so this is checked when it is used. */
   complete(def: ReportDef): boolean {
-    return this.delivers(def, def.columns, def.dataset) && this.delivers(def, def.detail?.columns, def.detail?.dataset);
+    return (
+      this.delivers(def, def.columns, def.dataset) &&
+      this.delivers(def, def.detail?.columns, def.detail?.dataset) &&
+      // §4.2d: distances as the viewer may see them are never added up
+      metersMisuse(def).length === 0
+    );
   }
 
   private delivers(def: ReportDef, columns: readonly ColumnDef[] = [], dataset: string | undefined): boolean {

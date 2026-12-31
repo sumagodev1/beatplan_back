@@ -109,6 +109,11 @@ export const ConfigSchema = z
      */
     EXPORT_JOB_MAX_SUBJECTS: z.coerce.number().int().min(1).max(100_000).default(100_000),
     EXPORT_JOB_MAX_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+    /**
+     * A file of a report whose data is still being prepared (REPORT_BUILDING) waits in the queue at most this long, then
+     * ends FAILED. The first fill after an update takes about 5 hours for a very large organization (§13.B7b).
+     */
+    EXPORT_REPORT_WAIT_HOURS: z.coerce.number().int().min(1).max(72).default(12),
     /** Export jobs this instance runs at once; 0 = none (another instance runs them). Needs JOBS_ENABLED. */
     EXPORT_WORKERS: z.coerce.number().int().min(0).max(16).default(2),
     /**
@@ -148,6 +153,16 @@ export const ConfigSchema = z
     /** Rows newer than now - lag are held back one pull so slow concurrent commits are never skipped. */
     SYNC_PULL_SAFETY_LAG_MS: z.coerce.number().int().min(0).max(60_000).default(2000),
     SYNC_OFFLINE_THRESHOLD_SECONDS: z.coerce.number().int().min(30).default(300),
+    /**
+     * §4.2d (B6d): a reload of a dataset whose record shape changed is spread over this many hours, each person at a time
+     * of its own after the moment the migration wrote; 0 = at once.
+     */
+    SYNC_RESHAPE_SPREAD_HOURS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(24 * 14)
+      .default(24),
     CORS_ORIGINS: z
       .string()
       .default('')

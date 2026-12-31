@@ -95,7 +95,15 @@ export const FileMeta = z
 export type FileMeta = z.infer<typeof FileMeta>;
 
 export const FileDownloadTicket = z
-  .object({ url: z.string(), expiresAt: z.string() })
+  .object({
+    url: z.string(),
+    expiresAt: z.string(),
+    /**
+     * §4.2d (B6d): the photo of another person without its position, so the delivered bytes differ from `sha256` (only
+     * when true; the stored original never changes)
+     */
+    positionRemoved: z.literal(true).optional(),
+  })
   .meta({ id: 'FileDownloadTicket' });
 
 export const FilePurposeView = z

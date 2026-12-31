@@ -8,6 +8,7 @@ import type { PullChange, PullDataset, SyncPullResponse } from '../contracts/syn
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { type CursorCheck, type CursorPosition, decodeCursor, encodeCursor } from './cursor.js';
+import { limitRecord, PositionAccess, reloadDue } from '../rbac/position-access.js';
 import { attendanceRow, customerRow, visitRow } from './prisma-sync.store.js';
 import { toClientRecord } from './sync-push.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
@@ -45,6 +46,16 @@ const SCOPED_DATASETS: ReadonlySet<PullDataset> = new Set(['customers', 'visits'
  * visits 3: phones that still hold a visit handed over before its tombstone existed (or before HANDED_OVER events).
  */
 export const RECORD_SHAPE: Partial<Record<PullDataset, string>> = { visits: '3' };
+/**
+ * §4.2d (B6d): visits and attendance days no longer carry the positions of other people for callers without
+ * `gps.timeline.view`; phones reload both once, each person at its own time within a day (`reloadDue`).
+ */
+export const POSITIONS_SHAPE: Partial<Record<PullDataset, string>> = { visits: '4', attendance: '1' };
+/**
+ * Shapes of the release before (phase 10: visits 2) that are taken until the person's slot like the shape just before,
+ * so that the phones of phase 10 reload once, spread over the day, and not all at the update (review of B6d).
+ */
+export const RELEASED_SHAPES: Partial<Record<PullDataset, readonly string[]>> = { visits: ['2'] };
 
 @Injectable()
 export class SyncPullService {
@@ -53,6 +64,7 @@ export class SyncPullService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly scope: ScopeService,
     private readonly providers: PullProviders,
+    private readonly positions: PositionAccess,
     @Optional() private readonly visitHub?: VisitEventsHub,
   ) {}
 
@@ -74,27 +86,58 @@ export class SyncPullService {
     // and pulls the dataset again, so newly visible history is never skipped.
     // Review H4: a provider dataset may bind its cursor too (entity_records: the set of entities it delivers)
     const own = this.providers.binding(dataset);
-    const binding =
-      visible || own
-        ? await this.prisma.withTenant(auth.tenantId, async (tx) =>
-            [visible ? await this.scope.cursorBinding(tx, visible) : null, own ? await own(tx, auth) : null]
-              .filter((b) => b !== null)
-              .join('|'),
-          )
-        : null;
+    const reshaped = POSITIONS_SHAPE[dataset];
+    const [binding, posBinding, reload] =
+      visible || own || reshaped
+        ? await this.prisma.withTenant(auth.tenantId, async (tx) => [
+            visible || own
+              ? [visible ? await this.scope.cursorBinding(tx, visible) : null, own ? await own(tx, auth) : null]
+                  .filter((b) => b !== null)
+                  .join('|')
+              : null,
+            reshaped ? await this.positions.binding(tx, auth) : null,
+            reshaped
+              ? reloadDue(
+                  auth.tenantId,
+                  auth.userId,
+                  await this.positions.reloadSince(tx),
+                  now,
+                  this.config.SYNC_RESHAPE_SPREAD_HOURS,
+                )
+              : false,
+          ])
+        : [null, null, false];
     // P10-BF64: a dataset whose record gained a field the phone needs for rows it already holds names a shape revision;
     // older cursors then get resetRequired once and the phone re-pulls the dataset (no record version is raised)
-    const shape = RECORD_SHAPE[dataset];
-    const bound = [binding, shape ? `shape:${shape}` : null].filter((b) => !!b).join('|');
-    const boundDataset: CursorCheck['dataset'] = bound ? `${dataset}|${bound}` : dataset;
-    const bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: boundDataset };
+    const boundTo = (shape: string | undefined, extra: string | null = null): CursorCheck['dataset'] => {
+      const bound = [binding, extra, shape ? `shape:${shape}` : null].filter((b) => !!b).join('|');
+      return bound ? `${dataset}|${bound}` : dataset;
+    };
+    // §4.2d (B6d): the shape with limited positions is bound to whether the caller gets positions (a change resets at
+    // once). A cursor of the shape before stays valid until this person's slot; every new load gets the new shape at once,
+    // so a phone that reloads anyway (e.g. for the hand-over shape) never reloads twice.
+    const current = reshaped ? boundTo(reshaped, posBinding) : boundTo(RECORD_SHAPE[dataset]);
+    const accepted =
+      reshaped && !reload
+        ? [current, boundTo(RECORD_SHAPE[dataset]), ...(RELEASED_SHAPES[dataset] ?? []).map((x) => boundTo(x))]
+        : [current];
+    let bind = { tenantId: auth.tenantId, userId: auth.userId, dataset: current };
     let position: CursorPosition = null;
     if (cursor) {
-      const decoded = decodeCursor(cursor, this.config.SYNC_CURSOR_SECRET, {
-        ...bind,
-        now,
-        ttlMs: this.config.SYNC_CURSOR_TTL_DAYS * 86_400_000,
-      });
+      let decoded: ReturnType<typeof decodeCursor> = null;
+      for (const d of accepted) {
+        decoded = decodeCursor(cursor, this.config.SYNC_CURSOR_SECRET, {
+          tenantId: auth.tenantId,
+          userId: auth.userId,
+          dataset: d,
+          now,
+          ttlMs: this.config.SYNC_CURSOR_TTL_DAYS * 86_400_000,
+        });
+        if (decoded) {
+          bind = { ...bind, dataset: d };
+          break;
+        }
+      }
       if (!decoded) return { changes: [], nextCursor: '', hasMore: false, resetRequired: true };
       position = decoded.position;
     }
@@ -262,6 +305,12 @@ export class SyncPullService {
         // a visit out of the caller's sight (a joint visit they left, one handed over) goes out as a tombstone, like a deleted one
         const isGone = (r: { id: string; deletedAt: Date | null }) => !!r.deletedAt || gone.has(r.id);
         const live = rows.filter((r) => !isGone(r)).map(visitRow);
+        // §4.2d: the positions of other people, by person
+        const shown = await this.positions.view(
+          tx,
+          auth,
+          rows.map((r) => r.userId),
+        );
         const rich = new Map(
           (this.visitHub?.rules ? await this.visitHub.rules.enrich(tx, live, auth.userId) : live).map(
             (v) => [v.id, v] as const,
@@ -275,7 +324,14 @@ export class SyncPullService {
             deleted: isGone(r),
             _x: xs.get(r.id)!,
             // userId: whose visit (a manager pulls the team's records)
-            ...(isGone(r) ? {} : { record: { ...toClientRecord(rich.get(r.id) ?? visitRow(r)), userId: r.userId } }),
+            ...(isGone(r)
+              ? {}
+              : {
+                  record: {
+                    ...limitRecord(toClientRecord(rich.get(r.id) ?? visitRow(r)), r.userId, shown, 'visit'),
+                    userId: r.userId,
+                  },
+                }),
           })),
         };
       }
@@ -284,6 +340,11 @@ export class SyncPullService {
         const rows = this.inOrder(
           ids,
           ids.length ? await tx.attendanceDay.findMany({ where: { id: { in: ids } } }) : [],
+        );
+        const shown = await this.positions.view(
+          tx,
+          auth,
+          rows.map((r) => r.userId),
         );
         // simulator report C2a / contract test: the same fields as the push answer (status labels, shift code)
         const shiftIds = [...new Set(rows.map((r) => r.shiftId).filter((x): x is string => !!x))];
@@ -314,7 +375,7 @@ export class SyncPullService {
               ? {}
               : {
                   record: {
-                    ...toClientRecord(attendanceRow(r)),
+                    ...limitRecord(toClientRecord(attendanceRow(r)), r.userId, shown, 'attendance'),
                     statusLabels: r.statusCode ? (labels.get(r.statusCode) ?? null) : null,
                     shiftCode: r.shiftId ? (shifts.get(r.shiftId) ?? null) : null,
                     userId: r.userId,
