@@ -37330,7 +37330,7 @@
             "bearer": []
           }
         ],
-        "summary": "States of the published visit workflow (code, category, labels, colour) for filters",
+        "summary": "States of the published visit workflow (code, category, labels, colour) for filters, then those of older versions that visits still have",
         "tags": [
           "visits"
         ]

@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
+import { vi } from 'vitest';
+import { ExceptionsService } from '../../src/planning/exceptions.service.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { handoverFixture, type HandoverFixture } from '../support/handover.js';
@@ -267,6 +270,55 @@ describeDb('Phase 11 — visits under an older workflow version', () => {
     expect((await visit(open.visitId)).userId).toBe(F.taker);
     expect(await versions(taker)).toEqual([V.openRenamed]);
     expect(await versions(first)).toEqual([V.actionRenamed]);
+  });
+
+  it('the web gets the states that only an older version knows, while a visit has them', async () => {
+    type State = { code: string; category: string; labels: object; initial: boolean };
+    const states = async () => (await F.get('/visits/states').expect(200)).body.data as State[];
+    const newest = await h.owner.workflowDefinition.findFirstOrThrow({
+      where: { tenantId: F.tenantId, key: 'visit', version: NEWEST },
+    });
+    const codes = (newest.definition as Definition).states.map((x) => x.code);
+    await h.owner.visit.updateMany({ where: { tenantId: F.tenantId }, data: { deletedAt: new Date() } });
+    expect((await states()).map((x) => x.code)).toEqual(codes);
+    // two versions with the same old code: once; FINISHED has no visit
+    await work(V.openRenamed, 'WAITING');
+    await work(V.bothRenamed, 'WAITING');
+    const all = await states();
+    expect(all.map((x) => x.code)).toEqual([...codes, 'WAITING']);
+    const planned = all.find((x) => x.code === 'PLANNED')!;
+    expect(all.at(-1)).toEqual({ ...planned, code: 'WAITING', initial: false });
+  });
+
+  it('waiting work whose visit has a state no version knows is held back, and the log names the visit', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const w = await work(V.openRenamed, 'WAITING');
+      await F.handOver(F.first, F.third).expect(200);
+      const record = await h.owner.carryForwardRecord.findFirstOrThrow({
+        where: { fromVisitId: w.visitId, toItemId: null, closedAt: null },
+      });
+      const service = h.app.get<unknown>(ExceptionsService) as {
+        notBegun(tx: unknown, recs: object[]): Promise<object[]>;
+        lockWaiting(tx: unknown, id: string): Promise<{ begun: boolean }>;
+      };
+      const ask = () =>
+        h.app.get(PrismaService).withTenant(F.tenantId, async (tx) => {
+          const planned = await service.notBegun(tx, [record]);
+          return [planned.length, (await service.lockWaiting(tx, record.id)).begun];
+        });
+      const said = () =>
+        warn.mock.calls.map((c) => String(c[0])).filter((x) => x.includes('waiting work is held back'));
+      expect(await ask()).toEqual([1, false]);
+      expect(said()).toEqual([]);
+      await h.owner.visit.update({ where: { id: w.visitId }, data: { status: 'NOBODY_KNOWS' } });
+      expect(await ask()).toEqual([0, true]);
+      expect(said()).toHaveLength(2);
+      for (const x of said()) expect(x).toContain(w.visitId);
+      await h.owner.visit.update({ where: { id: w.visitId }, data: { status: 'WAITING' } });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('afterwards the state of every visit is one of its version', async () => {

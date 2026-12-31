@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { movedVisitIds, sumOf, visitsOfDay } from '../insights/facts/day-visits.js';
-import { visitInCategory, visitStates } from './visit-states.js';
+import { visitInCategory, visitStates, visitWorkflows } from './visit-states.js';
 import type { z } from 'zod';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, todayIn } from '../common/dates.js';
@@ -64,10 +64,15 @@ export class VisitsAdminService {
     return wf?.definition.states ?? [];
   }
 
-  /** GET /admin/visits/states (web ask, §11.12): the published visit workflow's states. */
+  /**
+   * GET /admin/visits/states (web ask, §11.12): the published visit workflow's states; after them those that only an
+   * older version knows and a visit still has (P11-C78), so that such a visit has a name and a filter too. Each code
+   * once, and only the published workflow says where a visit begins.
+   */
   async stateViews(auth: AuthContext) {
-    return this.prisma.withTenant(auth.tenantId, async (tx) =>
-      (await this.states(tx)).map((st) => {
+    return this.prisma.withTenant(auth.tenantId, async (tx) => {
+      const states = await this.states(tx);
+      return [...states, ...(await this.olderStates(tx, states))].map((st) => {
         const s = st as typeof st & { color?: string | null; initial?: boolean; terminal?: boolean };
         return {
           code: s.code,
@@ -77,8 +82,26 @@ export class VisitsAdminService {
           initial: !!s.initial,
           terminal: !!s.terminal,
         };
-      }),
+      });
+    });
+  }
+
+  /** States of older versions with a code the published one does not have, of visits that are there; newest version first. */
+  private async olderStates(tx: Tx, published: States): Promise<States> {
+    const known = new Set(published.map((s) => s.code));
+    const all = [...(await visitWorkflows(tx)).all.values()].flatMap((w) =>
+      w.definition.states.filter((s) => !known.has(s.code)).map((state) => ({ version: w.version, state })),
     );
+    if (!all.length) return [];
+    const used = await tx.$queryRaw<{ version: number; code: string }[]>`
+      SELECT x.version, x.code FROM unnest(${all.map((x) => x.version)}::int[], ${all.map((x) => x.state.code)}::text[]) x(version, code)
+       WHERE EXISTS (SELECT 1 FROM visits v WHERE v.workflow_version = x.version AND v.status = x.code AND v.deleted_at IS NULL)`;
+    const has = new Set(used.map((x) => `${x.version}:${x.code}`));
+    return all.flatMap(({ version, state }) => {
+      if (known.has(state.code) || !has.has(`${version}:${state.code}`)) return [];
+      known.add(state.code);
+      return [{ ...state, initial: false }];
+    });
   }
 
   private async tz(tx: Tx, tenantId: string): Promise<string> {
