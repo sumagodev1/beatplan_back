@@ -948,7 +948,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
       col('on_time', 'BOOLEAN', L('On time', 'समय पर', 'वेळेत')),
       col('days_late', 'COUNT', L('Days late', 'कितने दिन देर', 'किती दिवस उशीर')),
       col('ageing', 'LABEL', L('Ageing', 'कितनी पुरानी', 'किती जुने'), { list: 'ageing_bucket', values: AGEING }),
-      col('is_due', 'COUNT', L('Due', 'देय', 'देय'), { ...SUM, ...HIDDEN }),
+      col('is_due', 'COUNT', L('Due tasks', 'देय कार्य', 'देय कामे'), { ...SUM, ...HIDDEN }),
       col('is_closed', 'COUNT', L('Closed', 'बंद', 'बंद'), { ...SUM, ...HIDDEN }),
       col('completion', 'PERCENT', L('Completion %', 'पूर्णता %', 'पूर्णता %'), { total: 'OWN', ...HIDDEN }),
     ],
