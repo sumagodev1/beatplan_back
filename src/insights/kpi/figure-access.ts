@@ -159,6 +159,45 @@ export class FigureAccess {
     return best;
   }
 
+  /**
+   * `open` for many people, or many nodes of one tree, at once: the same opening for each id as one by one (without
+   * filters). An id that does not exist, or a removed node, is open to nobody. The caller's own figures (`own`) follow
+   * another rule and are not asked for here.
+   */
+  async openMany(
+    tx: Tx,
+    auth: AuthContext,
+    surfaces: readonly string[],
+    requires: readonly string[],
+    of: { kind: 'USER' } | { kind: 'NODE'; treeKey: string },
+    ids: readonly string[],
+    today: IsoDay,
+  ): Promise<Map<string, Opening | null>> {
+    const out = new Map<string, Opening | null>(ids.map((id) => [id, null]));
+    const table = Prisma.raw(of.kind === 'NODE' ? 'hierarchy_nodes' : 'users');
+    const there =
+      of.kind === 'NODE' ? Prisma.sql`x.tree_key = ${of.treeKey} AND x.deleted_at IS NULL` : Prisma.sql`TRUE`;
+    for (const surface of surfaces) {
+      const visible = this.scope.visible(auth, [surface, ...requires], 'all');
+      const id = Prisma.sql`x.id`;
+      const open =
+        of.kind === 'NODE'
+          ? this.scope.figureNodeSql(visible, of.treeKey, id, today)
+          : this.scope.figureUserSql(visible, id, today);
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT x.id::text AS id FROM ${table} x
+         WHERE x.id = ANY(${[...out.keys()]}::uuid[]) AND ${there} AND (${open}) IS TRUE`;
+      const limit = this.limitOf(visible, of.kind === 'NODE' ? { ...of, id: '' } : { kind: 'USER', id: '' });
+      for (const r of rows) {
+        const best = out.get(r.id);
+        // as in `open`: the first way in without a depth, else the deepest
+        if (!best || (best.limit && (!limit || limit.maxDepth > best.limit.maxDepth)))
+          out.set(r.id, { visible, limit });
+      }
+    }
+    return out;
+  }
+
   private limitOf(v: Visible, s: Subject): DepthLimit | null {
     if (s.kind !== 'NODE') return null;
     const depths = v.grants.flatMap((g) => (isSubtree(g.scope) && g.maxDepth != null ? [g.maxDepth] : []));

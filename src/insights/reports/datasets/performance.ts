@@ -2,7 +2,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
-import { ScopeService, seesAll } from '../../../rbac/scope.service.js';
+import { ScopeService } from '../../../rbac/scope.service.js';
 import { ReportDatasets } from '../report-datasets.js';
 import type { RawRow, ReportDataset, ReportRun } from '../report-types.js';
 
@@ -36,7 +36,7 @@ async function managers(tx: Tx, run: ReportRun, tree: Tree, ids: string[]): Prom
 
 /** People with their primary place of the tree in the node's subtree today, as far as the caller may see them. */
 async function people(scope: ScopeService, tx: Tx, run: ReportRun, tree: Tree, ids: string[]) {
-  const open = run.open.map((v) => (seesAll(v) ? Prisma.sql`TRUE` : scope.sql(v, Prisma.sql`a.user_id`)));
+  const open = run.open.map((v) => scope.figureUserSql(v, Prisma.sql`a.user_id`, run.c.today));
   const rows = await tx.$queryRaw<{ id: string; n: number }[]>`
     SELECT c.ancestor_id::text AS id, count(DISTINCT a.user_id)::int AS n
       FROM hierarchy_closure c

@@ -36,7 +36,7 @@ import {
   reportSets,
 } from './report-access.js';
 import { ReportDatasets } from './report-datasets.js';
-import { ReportFigureRows } from './report-figure-rows.js';
+import { type FigureAsk, ReportFigureRows } from './report-figure-rows.js';
 import { ReportGate, RunLostError } from './report-gate.js';
 import { withKpis } from './report-kpi.js';
 import { type LoadedReport, ReportDefinitions, type ReportTexts } from './report-definitions.js';
@@ -514,13 +514,7 @@ export class ReportsService {
           rowCount: totals.count,
         },
       });
-    // the figures of the whole period know nothing of the filters that only this report has; one with a single choice
-    // says how the rows are cut and leaves nobody out
-    const ignored = [
-      ...Object.keys(run.own).filter((k) => !run.def.filters.find((f) => f.key === k)?.single),
-      ...(run.customerId ? ['customerId'] : []),
-      ...(run.beatId ? ['beatId'] : []),
-    ];
+    const ignored = this.ignoredByTiles(run);
     const why = await this.reader.hiddenPeople(tx, run, ds);
     const hidden = why.length > 0 || totals.hidden || kpis.hidden || tiles.some((t) => t.hiddenPeople);
     return {
@@ -569,6 +563,7 @@ export class ReportsService {
         metadata: { code: run.def.code, filters: { ...input.filters, period: run.days }, rowCount: f.total },
       });
     const hidden = f.hidden || tiles.some((t) => t.hiddenPeople);
+    const ignored = this.ignoredByTiles(run);
     return {
       code: run.def.code,
       title: texts.text(run.def.labels, run.def.term),
@@ -579,6 +574,7 @@ export class ReportsService {
       rows: f.rows,
       totals: f.totals,
       tiles,
+      ...(tiles.length && ignored.length ? { tilesIgnore: ignored } : {}),
       chart: null,
       pagination: { page: input.page, pageSize: input.pageSize, total: f.total },
       generatedAt: head.generatedAt,
@@ -589,9 +585,31 @@ export class ReportsService {
     };
   }
 
+  /**
+   * The figures of the whole period know nothing of the filters that only this report has; one with a single choice says
+   * how the rows are cut and leaves nobody out.
+   */
+  private ignoredByTiles(run: ReportRun): string[] {
+    return [
+      ...Object.keys(run.own).filter((k) => !run.def.filters.find((f) => f.key === k)?.single),
+      ...(run.customerId ? ['customerId'] : []),
+      ...(run.beatId ? ['beatId'] : []),
+    ];
+  }
+
   /** A page of a report whose rows are another answer: the breakdown of the figures, or the dataset's own (`pages`). */
-  private pageOf(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }) {
+  private pageOf(tx: Tx, report: PreparedRun, o: FigureAsk) {
     return report.ds.pages ? report.ds.pages(tx, report, o) : this.figureRows.page(tx, report, o);
+  }
+
+  /**
+   * The number of rows of a file whose rows are figures: they are no statement that could be counted. null = the rows of
+   * this report are one (`ReportReader.rows`).
+   */
+  async figureCount(tx: Tx, report: PreparedRun, o: { q?: string }): Promise<number | null> {
+    const { ds } = forFile(report);
+    if (ds.pages) return (await ds.pages(tx, report, { q: o.q, pageSize: 0, file: { after: null } })).total;
+    return ds.breakdown ? this.figureRows.count(tx, report, o.q) : null;
   }
 
   /**
@@ -622,7 +640,8 @@ export class ReportsService {
     const { run, ds } = forFile(report);
     await this.whole(tx, run, ds);
     if (ds.breakdown || ds.pages) {
-      const f = await this.pageOf(tx, report, { q: o.q, page: 1, pageSize: 1 });
+      const f = await this.pageOf(tx, report, { q: o.q, pageSize: 0, file: { after: null } });
+      const open = (user: Prisma.Sql) => this.access.person(run.open, user, run.c.today);
       const reasons = Object.values(f.totals.reasons ?? {});
       return {
         ...f.totals,
@@ -634,10 +653,9 @@ export class ReportsService {
         hiddenWhy: f.hidden ? null : ([] as HiddenWhy[]),
         // each cell carries its own reason; the totals line says the worse of its figures
         incomplete: worse([...reasons.filter((r) => r === 'BUILDING' || r === 'RETENTION'), f.incomplete]),
-        // the people of the rows come with the batches (`userIds`); node rows have none
-        people: null,
-        // the figures write the location log of what they read themselves
-        behind: [] as string[],
+        // a node figure names nobody: the people whose work is in it are noted beside the nodes (§6.6)
+        people: ds.pages ? ((await ds.behind?.(tx, report, o)) ?? []) : await this.figureRows.people(tx, report, open),
+        behind: f.located ?? [],
       };
     }
     const sums = run.def.defaultSort.key === 'day' && !run.columns.some((c) => c.total === 'OWN');
@@ -698,6 +716,10 @@ export class ReportsService {
     subject: RowSubject;
     userIds: string[];
     customerIds: string[];
+    /** Rows that are nodes */
+    nodeIds?: string[];
+    /** Rows of figures: whose location data they show. Without it: that of the people of the rows */
+    located?: string[];
     next: ReportCursor | null;
   }> {
     const { run: base } = forFile(report);
@@ -707,15 +729,16 @@ export class ReportsService {
     const run = { ...base, days: o.part ?? base.days, needs };
     await this.whole(tx, run, ds);
     if (ds.breakdown || ds.pages) {
-      // rows of figures have no keyset: the cursor is the number of rows already read
-      const offset = Number(o.after?.[0] ?? 0);
-      const f = await this.pageOf(tx, report, {
-        q: o.q,
-        page: Math.floor(offset / o.limit) + 1,
-        pageSize: o.limit,
-      });
-      const next = offset + f.rows.length < f.total && f.rows.length ? [String(offset + f.rows.length)] : null;
-      return { rows: f.rows, subject: subjectOf(ds), userIds: f.userIds, customerIds: [], next };
+      const f = await this.pageOf(tx, report, { q: o.q, pageSize: o.limit, file: { after: o.after } });
+      return {
+        rows: f.rows,
+        subject: subjectOf(ds),
+        userIds: f.userIds,
+        customerIds: [],
+        nodeIds: f.nodeIds,
+        located: f.located ?? [],
+        next: f.next ?? null,
+      };
     }
     const rows = await this.reader.rows(tx, run, ds, o.q);
     const page = await this.reader.page(tx, run, ds, rows, {

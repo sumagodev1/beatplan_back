@@ -75544,6 +75544,81 @@
                 "type": "string"
               },
               "code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "level": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "inactive": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name",
+              "level"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "NODE",
+                  "USER"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "inactive": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "code",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
                 "nullable": true,
                 "type": "string"
               },
@@ -75698,7 +75773,8 @@
               "PERSON",
               "CUSTOMER",
               "GROUP",
-              "RECORD"
+              "RECORD",
+              "NODE"
             ]
           },
           "columns": {
@@ -75729,7 +75805,9 @@
                     "LABELS",
                     "PERSON",
                     "CUSTOMER",
-                    "METERS"
+                    "METERS",
+                    "NODE",
+                    "SUBJECT"
                   ]
                 },
                 "sortable": {
@@ -75928,7 +76006,9 @@
                         "LABELS",
                         "PERSON",
                         "CUSTOMER",
-                        "METERS"
+                        "METERS",
+                        "NODE",
+                        "SUBJECT"
                       ]
                     },
                     "sortable": {
@@ -76180,7 +76260,8 @@
               "PERSON",
               "CUSTOMER",
               "GROUP",
-              "RECORD"
+              "RECORD",
+              "NODE"
             ]
           },
           "period": {
@@ -76229,7 +76310,9 @@
                     "LABELS",
                     "PERSON",
                     "CUSTOMER",
-                    "METERS"
+                    "METERS",
+                    "NODE",
+                    "SUBJECT"
                   ]
                 },
                 "sortable": {
@@ -76275,7 +76358,10 @@
                       "SCOPE",
                       "BUILDING",
                       "RETENTION",
-                      "NO_BASE"
+                      "NO_BASE",
+                      "PARTIAL",
+                      "NOT_OPEN",
+                      "WHOLE_MONTHS"
                     ]
                   }
                 },
@@ -76309,7 +76395,10 @@
                     "SCOPE",
                     "BUILDING",
                     "RETENTION",
-                    "NO_BASE"
+                    "NO_BASE",
+                    "PARTIAL",
+                    "NOT_OPEN",
+                    "WHOLE_MONTHS"
                   ]
                 }
               },
@@ -76377,7 +76466,9 @@
                         "LABELS",
                         "PERSON",
                         "CUSTOMER",
-                        "METERS"
+                        "METERS",
+                        "NODE",
+                        "SUBJECT"
                       ]
                     }
                   },

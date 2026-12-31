@@ -133,8 +133,9 @@ export type PlanOptions = {
   /**
    * The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject.
    * No key is looked at again here, so whoever hands it in must have opened it with ALL keys of the figure and the answer.
+   * As a function: the opening of all rows for these keys of a figure (`FigureAccess.openMany`), null = closed to them.
    */
-  opening?: Opening;
+  opening?: Opening | ((requires: readonly string[]) => Opening | null);
 };
 
 const spotKey = (d: Days) => `${d.from}|${d.to}`;
@@ -465,7 +466,10 @@ export class FiguresService {
       const key = requires.join(' ');
       let opening = openings.get(key);
       if (opening === undefined) {
-        opening = o.opening ?? (await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today));
+        opening =
+          typeof o.opening === 'function'
+            ? o.opening(requires)
+            : (o.opening ?? (await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today)));
         openings.set(key, opening);
       }
       if (!opening) {
@@ -485,17 +489,12 @@ export class FiguresService {
       });
     }
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
+    const least = [...(o.also ?? []), ...c.alsoKeys];
     const seen = asked
       ? items.length > 0
-      : (await this.access.open(
-          tx,
-          c.auth,
-          c.surfaces,
-          [...(o.also ?? []), ...c.alsoKeys],
-          subject,
-          filters,
-          c.today,
-        )) !== null;
+      : (typeof o.opening === 'function'
+          ? o.opening(least)
+          : await this.access.open(tx, c.auth, c.surfaces, least, subject, filters, c.today)) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }

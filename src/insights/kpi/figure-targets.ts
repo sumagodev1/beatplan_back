@@ -7,7 +7,7 @@ import type { MasterEntry } from '../../planning/planning-masters.js';
 import { targetValuesSql } from '../../planning/target-workflow.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { KpiFormula } from './catalogue.js';
-import { type Cell, FigureEngine } from './figure-engine.js';
+import { type Cell, FigureEngine, type FirstDay } from './figure-engine.js';
 import { calculate, type Leaf } from './figure-math.js';
 import type { Days } from './figure-period.js';
 import { type RowsOf, type Scoped, together, TOTAL } from './figure-reader.js';
@@ -16,7 +16,13 @@ import type { FigurePlan, Planned } from './figures.service.js';
 /** Whose target: a person or a node of the reporting tree. */
 export type TargetOwner = { kind: 'NODE' | 'USER'; id: string };
 /** Rows of a breakdown that can have a target: every row that matches, the page and the total are parts of it. */
-export type TargetRows = { kind: 'NODE' | 'USER'; treeKey: string | null; ids: string[] };
+export type TargetRows = {
+  kind: 'NODE' | 'USER';
+  treeKey: string | null;
+  ids: string[];
+  /** First day of each owner, where the days before it are no gap of theirs; without it the days of the range count */
+  first?: FirstDay;
+};
 /** A value of the master list `target_type`: the KPI it is measured with, and its unit. */
 export type TargetType = {
   code: string;
@@ -186,7 +192,7 @@ export class FigureTargets {
       filters: {},
       limit: rows.kind === 'NODE' ? item.opening.limit : null,
     };
-    const loaded = await this.engine.load(tx, p.c, p.c.since, scoped, [ask], of);
+    const loaded = await this.engine.load(tx, p.c, p.c.since, scoped, [ask], of, rows.first);
     return (await this.engine.cells(tx, loaded, [ask], ids)).get(askId) ?? new Map<string, Cell>();
   }
 

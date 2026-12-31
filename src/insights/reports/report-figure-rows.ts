@@ -3,8 +3,9 @@ import type { z } from 'zod';
 import type { KpiBreakdown, KpiBreakdownRequest, ReportResult } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
-import { type BreakdownMore, KpiBreakdownService } from '../kpi/breakdown.js';
+import { type BreakdownMore, KpiBreakdownService, type RowMark } from '../kpi/breakdown.js';
 import { textIn } from '../kpi/definitions.js';
+import type { ReportCursor } from './report-reader.js';
 import type { ColumnDef, RawRow, ReportRun } from './report-types.js';
 import type { PreparedRun } from './reports.service.js';
 
@@ -21,11 +22,23 @@ export type FigurePage = {
   total: number;
   hidden: boolean;
   asOf: string;
-  /** People of the rows of this page (PEOPLE) */
+  /** People of the rows of this page */
   userIds: string[];
+  /** Nodes of the rows of this page */
+  nodeIds: string[];
   /** Rows may be missing: a limit on a figure left out rows whose value is empty for this reason (RPT-14) */
   incomplete?: 'BUILDING' | 'RETENTION';
+  /** A file: where the next rows begin (null = these were the last), and whose location data these rows and totals show */
+  next?: ReportCursor | null;
+  located?: string[];
 };
+/**
+ * What is asked for: a page of the screen, or the next `pageSize` rows of a file (0 = the totals only). For a file
+ * nothing is written: whose location data it holds is in the answer (`located`), the file logs it before it is written.
+ */
+export type FigureAsk = { q?: string; pageSize: number } & (
+  { page: number; file?: undefined } | { file: { after: ReportCursor | null } }
+);
 
 /**
  * RPT-14, 16 and 17 (§4.2c): their rows ARE `/kpis/breakdown` in the state, context and transaction of the run. The KPI
@@ -36,7 +49,8 @@ export type FigurePage = {
 export class ReportFigureRows {
   constructor(private readonly breakdown: KpiBreakdownService) {}
 
-  async page(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }): Promise<FigurePage> {
+  /** The question to the breakdown that this run is. */
+  private async asked(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }) {
     const { run, ds, sort } = report;
     const b = ds.breakdown!;
     const kpiColumns = run.columns.filter((c) => c.kpi);
@@ -68,8 +82,34 @@ export class ReportFigureRows {
       page: o.page,
       pageSize: o.pageSize,
     };
+    return { input, kpiColumns, node };
+  }
+
+  /** The number of rows, for the size of a file. */
+  async count(tx: Tx, report: PreparedRun, q: string | undefined): Promise<number> {
+    const { input } = await this.asked(tx, report, { q, page: 1, pageSize: 1 });
+    return this.breakdown.count(tx, report.run.c, input, this.more(report.run, report.ds.breakdown!));
+  }
+
+  /** The people whose work is in these figures and who are open to the caller (`open`), whatever the rows are (§6.6). */
+  async people(tx: Tx, report: PreparedRun, open: (user: Prisma.Sql) => Prisma.Sql): Promise<string[]> {
+    const { input } = await this.asked(tx, report, { page: 1, pageSize: 1 });
+    return this.breakdown.peopleBehind(tx, report.run.c, input, open);
+  }
+
+  async page(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage> {
+    const { run, ds } = report;
+    const b = ds.breakdown!;
+    const { input, kpiColumns, node } = await this.asked(tx, report, {
+      q: o.q,
+      page: o.file ? 1 : o.page,
+      pageSize: o.pageSize,
+    });
     // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
-    const a = await this.breakdown.inside(tx, run.c, input, this.more(run, b));
+    const a = await this.breakdown.inside(tx, run.c, input, {
+      ...this.more(run, b),
+      ...(o.file ? { silent: true as const, read: { after: markOf(o.file.after), limit: o.pageSize } } : {}),
+    });
 
     const nodeIds = [
       ...(b.by === 'CHILD_NODES' ? a.rows.flatMap((r) => (r.key.kind === 'NODE' ? [r.key.id] : [])) : []),
@@ -127,6 +167,9 @@ export class ReportFigureRows {
       hidden: a.hiddenPeople === true,
       asOf: a.asOf,
       userIds: raw.flatMap((r) => r.userId ?? []),
+      nodeIds: a.rows.flatMap((r) => (r.key.kind === 'NODE' ? [r.key.id] : [])),
+      ...(a.located ? { located: a.located } : {}),
+      ...(o.file ? { next: a.next ? [a.next.id, a.next.value, String(a.next.read)] : null } : {}),
       ...(a.unsure ? { incomplete: a.unsure } : {}),
     };
   }
@@ -200,6 +243,9 @@ export class ReportFigureRows {
     );
   }
 }
+
+const markOf = (c: ReportCursor | null): RowMark | null =>
+  c && { id: c[0]!, value: c[1] ?? null, read: Number(c[2] ?? 0) };
 
 /** A further column of a row (manager, people, customers): text or a whole number. */
 const plain = (col: ColumnDef, v: unknown): Cells[string] => {

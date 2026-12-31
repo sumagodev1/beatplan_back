@@ -20,6 +20,7 @@ type Run = {
   rows: ({ key: string } & Line)[];
   totals: Line;
   pagination: { total: number };
+  tilesIgnore?: string[];
   hiddenPeople?: true;
   incomplete?: string;
 };
@@ -336,6 +337,8 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
         expect(names(r), `min ${min}`).toEqual(kept(all, min));
         expect(r.pagination.total, `min ${min}`).toBe(kept(all, min).length);
         expect(lineOf(r.totals), `min ${min}`).toBe(lineOf(whole.totals));
+        // the tiles are the figures of everybody, and the answer says so
+        expect([whole.tilesIgnore, r.tilesIgnore], `min ${min}`).toEqual([undefined, ['min_planned']]);
         // people left out by the limit are not hidden people, and no row is missing for want of a value
         expect([r.hiddenPeople ?? false, r.incomplete], `min ${min}`).toEqual([whole.hiddenPeople ?? false, undefined]);
       }
@@ -612,11 +615,13 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
 
   it('a search finds nobody outside the scope: the rows come from the breakdown of the caller (review of c47bf95)', async () => {
     const c = await h.owner.user.findUniqueOrThrow({ where: { id: org.f.users.C } });
+    // North may not see the planned visits, and the default order is by a figure that needs them
+    const byName = { columns: ['person'], sort: { key: 'person', dir: 'ASC' } };
     const named = (r: { rows: { cells: Record<string, Cell> }[] }) =>
       r.rows.map((x) => (x.cells.person as { name: string }).name);
-    expect(named(await run('RPT-14', { columns: ['person'], q: c.name }))).toContain(c.name);
+    expect(named(await run('RPT-14', { ...byName, q: c.name }))).toContain(c.name);
     // C belongs to South: north sees neither the row nor, in a file, anything of it
-    expect(named(await run('RPT-14', { columns: ['person'], q: c.name }, 'north'))).toEqual([]);
+    expect(named(await run('RPT-14', { ...byName, q: c.name }, 'north'))).toEqual([]);
     expect(named(await run('RPT-16', { columns: ['node'], q: 'South' }, 'north'))).toEqual([]);
     const file = await reportFile(
       h,
@@ -624,7 +629,7 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
       'RPT-14',
       {
         filters: { period: WEEK },
-        columns: ['person'],
+        ...byName,
         q: c.name,
       } as object,
       25,
@@ -695,7 +700,10 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
       const { body: _c, ...territory } = await ways('RPT-17', 'twofold');
       expect(territory).toEqual(open);
       const r = await run('RPT-17', { columns: ['node', 'completed_visits'] }, 'twofold');
-      const p = await parts({ by: 'CHILD_NODES', tree: 'TERRITORY', codes: ['completed_visits'] }, 'twofold');
+      const p = await parts(
+        { by: 'CHILD_NODES', subject: node(org.f.nodes.area), codes: ['completed_visits'] },
+        'twofold',
+      );
       expect(r.rows.map((x) => [(x.cells.node as { name: string }).name, x.cells.completed_visits])).toEqual(
         p.rows.map((x) => [x.key.name, x.values[0]!.value]),
       );

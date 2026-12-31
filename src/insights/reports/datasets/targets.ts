@@ -9,10 +9,12 @@ import { periodBounds } from '../../../planning/period-math.js';
 import { targetValuesSql } from '../../../planning/target-workflow.js';
 import { TargetsService } from '../../../planning/targets.service.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
-import { ScopeService, seesAll } from '../../../rbac/scope.service.js';
+import { PERM } from '../../../rbac/permission-keys.js';
 import { textIn } from '../../kpi/definitions.js';
+import { FigureReader } from '../../kpi/figure-reader.js';
+import { ReportAccess } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
-import type { FigurePage } from '../report-figure-rows.js';
+import type { FigureAsk, FigurePage } from '../report-figure-rows.js';
 import type { ReportRun } from '../report-types.js';
 import type { PreparedRun } from '../reports.service.js';
 
@@ -20,7 +22,7 @@ type Answer = z.output<typeof ReportResult>;
 type Cells = Answer['rows'][number]['cells'];
 type Reasons = Record<string, string>;
 type Subject = { kind: 'NODE' | 'USER'; id: string };
-type Values = Awaited<ReturnType<TargetsService['reportItems']>>;
+type Values = Awaited<ReturnType<TargetsService['reportItems']>>['values'];
 type Item = Values extends Map<string, infer V> ? (V extends { items: (infer I)[] } ? I : never) : never;
 
 /** Columns of RPT-23 whose values come from the achievement route */
@@ -41,7 +43,8 @@ const two = (v: number | null): string | null => (v === null ? null : new Prisma
 export class TargetReports implements OnModuleInit {
   constructor(
     private readonly datasets: ReportDatasets,
-    private readonly scope: ScopeService,
+    private readonly access: ReportAccess,
+    private readonly reader: FigureReader,
     private readonly refs: ModuleRef,
   ) {}
 
@@ -56,6 +59,7 @@ export class TargetReports implements OnModuleInit {
       columns: ['subject', 'target_type', 'unit', 'frozen', ...VALUES],
       filters: ['target_type', 'level'],
       pages: (tx, report, o) => this.page(tx, report, o),
+      behind: (tx, report, o) => this.behind(tx, report, o),
     });
     // the levels of the reporting tree, for the filter `level`
     this.datasets.registerTexts('hierarchy_levels', async (tx) => {
@@ -68,7 +72,19 @@ export class TargetReports implements OnModuleInit {
     });
   }
 
-  async page(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }): Promise<FigurePage> {
+  /** People open to the caller with work in the period below a node of these rows (§6.6); those of the rows come with them */
+  private async behind(tx: Tx, { run, sort }: PreparedRun, o: { q?: string }): Promise<string[]> {
+    const period = await this.period(tx, run);
+    if (!period) return [];
+    const pairs = await this.pairs(tx, run, period.id, codes(run.own.target_type), o.q, sort.dir);
+    const nodes = unique(pairs).flatMap((p) => (p.kind === 'NODE' ? [p.id] : []));
+    if (run.filters.nodeId) nodes.push(run.filters.nodeId);
+    const open = this.access.person(run.open, Prisma.sql`u.id`, run.c.today);
+    const who = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE ${open})`;
+    return this.reader.peopleBelow(tx, REPORTING_TREE, [...new Set(nodes)], run.days, who);
+  }
+
+  async page(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage> {
     const { run } = report;
     const period = await this.period(tx, run);
     const empty: FigurePage = {
@@ -78,11 +94,18 @@ export class TargetReports implements OnModuleInit {
       hidden: false,
       asOf: run.c.now.toISOString(),
       userIds: [],
+      nodeIds: [],
     };
     if (!period) return empty;
     const types = codes(run.own.target_type);
     const pairs = await this.pairs(tx, run, period.id, types, o.q, report.sort.dir);
-    const shown = pairs.slice((o.page - 1) * o.pageSize, o.page * o.pageSize);
+    const keyOf = (p: (typeof pairs)[number]) => `${p.kind}:${p.id}:${p.type}`;
+    // a file reads on behind the last row it has: found again by its key, or by the number read when it is gone
+    const [last, read] = (o.file?.after ?? []) as [string?, string?];
+    const at = last ? pairs.findIndex((p) => keyOf(p) === last) : -1;
+    const start = !o.file ? (o.page - 1) * o.pageSize : at >= 0 ? at + 1 : Math.min(Number(read ?? 0), pairs.length);
+    const shown = pairs.slice(start, start + o.pageSize);
+    const end = start + shown.length;
     const subjects = unique(shown.map((p) => ({ kind: p.kind, id: p.id })));
     const node = run.filters.nodeId;
     // with a chosen node the totals are that node's own figures (§4.2c), never the sum of the rows; one unit only
@@ -92,9 +115,10 @@ export class TargetReports implements OnModuleInit {
       whose && !subjects.some((s) => s.kind === 'NODE' && s.id === whose.id) ? [...subjects, whose] : subjects;
     const t = this.targets();
     // a file: prepare() gave the context every figure's further keys, the caller's own and the export keys (§6.1)
-    const values: Values = asked.length
-      ? await t.reportItems(tx, run.c, period, asked, types)
-      : new Map<string, never>();
+    const { values, located } = await t.reportItems(tx, run.c, period, asked, types, {
+      surfaces: this.surfaces(run),
+      silent: !!o.file,
+    });
     const names = await this.names(tx, run, asked);
     const lists = run.lists.get('target_type');
     const unitText = run.lists.get('unit');
@@ -113,7 +137,7 @@ export class TargetReports implements OnModuleInit {
         frozen: v?.frozen ?? false,
       };
       rows.push({
-        key: `${p.kind}:${p.id}:${p.type}`,
+        key: keyOf(p),
         cells: pick(cells, run),
         ...(Object.keys(line.reasons).length ? { reasons: pickReasons(line.reasons, run) } : {}),
       });
@@ -137,7 +161,22 @@ export class TargetReports implements OnModuleInit {
       hidden,
       asOf: run.c.now.toISOString(),
       userIds: subjects.filter((s) => s.kind === 'USER').map((s) => s.id),
+      nodeIds: subjects.filter((s) => s.kind === 'NODE').map((s) => s.id),
+      ...(o.file
+        ? { located, next: shown.length && end < pairs.length ? [keyOf(shown.at(-1)!), String(end)] : null }
+        : {}),
     };
+  }
+
+  /**
+   * The keys that show a target here: the one of the targets screens, and `report.data.view`, which stands in its place in
+   * a report (§4.1). Each figure still needs its own keys, in their scope.
+   */
+  private surfaces(run: ReportRun): string[] {
+    const { permissions } = run.c.viewer;
+    return [...run.def.viewKeys, ...(run.def.openWithDataView ? [PERM.reportDataView] : [])].filter((k) =>
+      permissions.has(k),
+    );
   }
 
   /** The values of one item of the route, with the reason of an empty or partial one. */
@@ -195,17 +234,12 @@ export class TargetReports implements OnModuleInit {
     const typed = types ? Prisma.sql`AND x.type_code = ANY(${types}::text[])` : Prisma.empty;
     const levels = codes(run.own.level);
     const node = run.filters.nodeId ?? null;
-    const opens = (col: Prisma.Sql, kind: 'NODE' | 'USER') => {
-      const one = run.open.map((v) =>
-        seesAll(v)
-          ? Prisma.sql`TRUE`
-          : kind === 'NODE'
-            ? this.scope.nodeSql(v, REPORTING_TREE, col)
-            : this.scope.sql(v, col),
-      );
-      return one.length ? Prisma.sql`(${Prisma.join(one, ' OR ')})` : Prisma.sql`FALSE`;
-    };
     const today = run.c.today;
+    // the scope of the figures, on the day of the run: rows and values, and the check of a file later, say the same
+    const opens = (col: Prisma.Sql, kind: 'NODE' | 'USER') =>
+      kind === 'NODE'
+        ? this.access.node(run.open, REPORTING_TREE, col, today)
+        : this.access.person(run.open, col, today);
     const path = (id: Prisma.Sql) => Prisma.sql`(
       SELECT string_agg(lower(an.name) || chr(1) || an.id::text, chr(2) ORDER BY hc.depth DESC)
         FROM hierarchy_closure hc JOIN hierarchy_nodes an ON an.id = hc.ancestor_id

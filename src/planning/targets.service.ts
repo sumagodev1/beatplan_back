@@ -1241,7 +1241,8 @@ export class TargetsService implements OnModuleInit {
   /**
    * RPT-23 (§4.2c): the items of the achievement route for these subjects in one period, inside the transaction and
    * context of the report (its keys, and for a file the export keys as `alsoKeys`). A subject without a target in force
-   * of these types has no entry. One subject after the other: a page holds few of them.
+   * of these types has no entry. All people together and all nodes together (`TargetFigures.many`), the caller as on
+   * the route. `located`: whose location data the items show; with `silent` it is written to no log here.
    */
   async reportItems(
     tx: Tx,
@@ -1249,10 +1250,14 @@ export class TargetsService implements OnModuleInit {
     period: PlanningPeriod,
     subjects: readonly Subject[],
     typeCodes: readonly string[] | null,
+    o: { surfaces: readonly string[]; silent: boolean },
   ) {
     const types = await this.types(tx);
-    const nodes = subjects.filter((x) => x.kind === 'NODE').map((x) => x.id);
-    const commits = await this.commitsMany(tx, nodes, period);
+    const commits = await this.commitsMany(
+      tx,
+      subjects.filter((x) => x.kind === 'NODE').map((x) => x.id),
+      period,
+    );
     const frozen = new Set(
       (
         await tx.kpiSnapshot.findMany({
@@ -1262,25 +1267,58 @@ export class TargetsService implements OnModuleInit {
         })
       ).map((x) => `${x.subjectKind}:${x.subjectId}`),
     );
-    const out = new Map<string, { frozen: boolean; items: ReturnType<TargetsService['itemsFrom']> }>();
-    for (const s of subjects) {
-      const targets = (await this.targetsOf(tx, s, period.id)).filter(
-        (t) => !typeCodes || typeCodes.includes(t.typeCode),
-      );
-      if (!targets.length) continue;
-      const r = await this.figures.inside(tx, c, {
-        subject: s,
-        periodId: period.id,
-        types: targets.map((t) => ({ code: t.typeCode, kpiKey: this.typeOf(types, t.typeCode).kpiKey })),
-        kpis: false,
-      });
-      const own: Commits = (s.kind === 'NODE' && commits.get(s.id)) || new Map<string, number | 'NO_BASE'>();
-      out.set(`${s.kind}:${s.id}`, {
-        frozen: frozen.has(`${s.kind}:${s.id}`),
-        items: this.itemsFrom(r, targets, types, own),
-      });
+    const values = new Map<string, { frozen: boolean; items: ReturnType<TargetsService['itemsFrom']> }>();
+    const located = new Set<string>();
+    for (const kind of ['NODE', 'USER'] as const) {
+      const ids = subjects.filter((x) => x.kind === kind).map((x) => x.id);
+      if (!ids.length) continue;
+      const which = Prisma.sql`t.period_id = ${period.id}::uuid`;
+      const rows = await tx.$queryRaw<{ type_code: string; id: string; v: Prisma.Decimal }[]>`
+        SELECT type_code, id::text AS id, v FROM (${targetValuesSql(kind, ids, which)}) x ORDER BY type_code, id`;
+      const targets = new Map<string, { typeCode: string; value: number | null }[]>();
+      for (const r of rows)
+        if (!typeCodes || typeCodes.includes(r.type_code))
+          targets.set(r.id, [...(targets.get(r.id) ?? []), { typeCode: r.type_code, value: num(r.v) }]);
+      const put = (id: string, r: TargetAnswer) =>
+        values.set(`${kind}:${id}`, {
+          frozen: frozen.has(`${kind}:${id}`),
+          items: this.itemsFrom(r, targets.get(id)!, types, commits.get(id) ?? new Map<string, number | 'NO_BASE'>()),
+        });
+      const me = kind === 'USER' && targets.has(c.auth.userId) ? c.auth.userId : null;
+      const others = [...targets.keys()].filter((id) => id !== me);
+      const kpiKey = (code: string) => this.typeOf(types, code).kpiKey;
+      if (others.length) {
+        const byType = new Map<string, string[]>();
+        for (const id of others)
+          for (const t of targets.get(id)!) byType.set(t.typeCode, [...(byType.get(t.typeCode) ?? []), id]);
+        const r = await this.figures.many(tx, c, {
+          kind,
+          periodId: period.id,
+          types: [...byType].map(([code, of]) => ({ code, kpiKey: kpiKey(code), ids: of })),
+          ...o,
+        });
+        for (const id of r.seen) located.add(id);
+        const days = { from: dateToDay(period.startDate), to: dateToDay(period.endDate) };
+        for (const id of others) {
+          const items = r.items.get(id);
+          put(id, items ? { items, kpis: [], located: { subject: null, days, byType: new Map() } } : null);
+        }
+      }
+      if (me)
+        put(
+          me,
+          await this.figures.inside(tx, c, {
+            subject: { kind, id: me },
+            periodId: period.id,
+            types: targets.get(me)!.map((t) => ({ code: t.typeCode, kpiKey: kpiKey(t.typeCode) })),
+            kpis: false,
+            surfaces: o.surfaces,
+            // one's own location data is in no log
+            logAccess: false,
+          }),
+        );
     }
-    return out;
+    return { values, located: [...located].sort() };
   }
 
   /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */

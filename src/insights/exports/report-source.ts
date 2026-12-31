@@ -59,6 +59,11 @@ type Definition = {
    * before: the rows only.
    */
   openings?: string[][];
+  /**
+   * Rows at the request, of a report whose rows are figures (RPT-14, 16, 17, 23): no statement could count them. Only
+   * for the size of the file (§6.2).
+   */
+  figureRows?: number;
 };
 /** A run prepared for a file, as `ReportsService.file` cuts it, with what the frame needs of it. */
 type Grant = {
@@ -69,7 +74,8 @@ type Grant = {
   q: string | undefined;
   /** A column with location data is read (shown, sorted or filtered by): the people of a batch are logged */
   located: boolean;
-  count: Prisma.Sql;
+  /** null = its rows are figures (`Definition.figureRows`) */
+  count: Prisma.Sql | null;
 };
 /** Where the next batch starts: a part of the period, and the last row read in it */
 type Cursor = { part: number; after: ReportCursor | null };
@@ -200,6 +206,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     const report = await this.prepared(tx, viewer, source.report, run, locale);
     const { def } = report.run;
     const file = this.reports.file(report);
+    const figureRows = await this.reports.figureCount(tx, report, { q: run.q });
     const definition: Definition = {
       code: def.code,
       input: {
@@ -213,6 +220,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       columns: report.run.columns.map((c) => c.key),
       subject: subjectOf(report.ds),
       openings: openingsOfColumns(report),
+      ...(figureRows === null ? {} : { figureRows }),
     };
     return {
       definition,
@@ -241,8 +249,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return this.reportAccess.narrower(viewer.auth, report, v) === true;
   }
 
-  countQuery(g: Grant): Prisma.Sql {
-    return g.count;
+  countQuery(g: Grant, d: Definition): Prisma.Sql {
+    return g.count ?? Prisma.sql`SELECT 1 FROM generate_series(1, ${d.figureRows ?? 0}::int)`;
   }
 
   async batch(
@@ -268,7 +276,8 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       rows: (b.rows as Row[]).map((r) => this.row(g.report, r)),
       next,
       subjects,
-      ...(g.located ? { located: b.userIds.filter((u) => u !== me) } : {}),
+      // figures say themselves whose location data they show; other rows show that of their people
+      ...(b.located || g.located ? { located: (b.located ?? b.userIds).filter((u) => u !== me) } : {}),
     };
   }
 
@@ -355,43 +364,53 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     }
     const file = this.reports.file(report);
     const { run, ds, sort } = file.report;
-    const rows = await this.reader.rows(tx, run, ds, d.input.q);
+    const figures = !!ds.breakdown || !!ds.pages;
+    const rows = figures ? null : await this.reader.rows(tx, run, ds, d.input.q);
     return {
       ...file,
       q: d.input.q,
-      located: this.reader.usedColumns(run, ds, sort).some((c) => this.reader.isLocation(run, c)),
-      count: Prisma.sql`SELECT 1 FROM (${rows}) r WHERE r."__row"`,
+      located: !figures && this.reader.usedColumns(run, ds, sort).some((c) => this.reader.isLocation(run, c)),
+      count: rows && Prisma.sql`SELECT 1 FROM (${rows}) r WHERE r."__row"`,
     };
   }
 
   /**
    * Whose records went into the file: the people of the rows, the customer and the nodes that were asked for, each with
    * the openings it was open to in this batch (§6.6). The rows' opening opens all of them (bit 0); a column of its own
-   * only the people (customers) of the rows it was open for. People who were outside the scope when the file was made
-   * are in no row and are not collected.
+   * only the people (customers, nodes) of the rows it was open for. People who were outside the scope when the file was
+   * made are in no row and are not collected. A node that was only asked for has no values: bit 0.
    */
   private async subjects(
     tx: Tx,
     g: Grant,
     d: Definition,
-    b: { subject: Definition['subject']; userIds: readonly string[]; customerIds: readonly string[] },
+    b: {
+      subject: Definition['subject'];
+      userIds: readonly string[];
+      customerIds: readonly string[];
+      nodeIds?: readonly string[];
+    },
   ): Promise<ExportSubjects> {
     const { filters, customerId } = g.report.run;
     // the rows of a customer report are open by their customer (RPT-10), not by the person of their last day
     const byCustomer = b.subject === 'CUSTOMER';
+    const nodes = [...new Set(b.nodeIds ?? [])];
     const rows = byCustomer ? [...new Set(b.customerIds)] : [...new Set(b.userIds)];
     const bits: OpeningBits = {};
     const openings = this.openingsOf(g, d);
     for (let i = 1; i < openings.length; i++) {
-      if (!rows.length) break;
+      if (!rows.length && !nodes.length) break;
       if (!openings[i]!.length) continue;
-      for (const x of await this.openFor(tx, g, openings[i]!, rows, byCustomer))
-        if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
+      const open = [
+        ...(rows.length ? await this.openFor(tx, g, openings[i]!, rows, byCustomer ? 'CUSTOMER' : 'PERSON') : []),
+        ...(nodes.length ? await this.openFor(tx, g, openings[i]!, nodes, 'NODE') : []),
+      ];
+      for (const x of open) if (x.open) bits[x.id] = (bits[x.id] ?? 1) | (1 << i);
     }
     return {
       userIds: byCustomer ? [] : rows,
       customerIds: [...new Set([...(byCustomer ? rows : []), ...(customerId ? [customerId] : [])])],
-      nodeIds: [filters.nodeId, filters.territoryNodeId].filter((x): x is string => !!x),
+      nodeIds: [...new Set([...nodes, ...[filters.nodeId, filters.territoryNodeId].filter((x): x is string => !!x)])],
       bits,
     };
   }
@@ -441,7 +460,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       if (!open.length) {
         if (file.hashed) return false;
         const s = file.subjects;
-        if ([...s.userIds, ...s.customerIds].some((id) => (bitsOf(s, id) & (1 << i)) !== 0)) return false;
+        if ([...s.userIds, ...s.customerIds, ...s.nodeIds].some((id) => (bitsOf(s, id) & (1 << i)) !== 0)) return false;
         continue;
       }
       // the rows of a file of the whole organization: more than its subjects can say (people who left, records of nobody)
@@ -457,7 +476,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
       const s = file.subjects;
       const bit = 1 << i;
       const of = (ids: readonly string[]) => ids.filter((id) => (bitsOf(s, id) & bit) !== 0);
-      const [users, customers, nodes] = [of(s.userIds), of(s.customerIds), i === 0 ? s.nodeIds : []];
+      const [users, customers, nodes] = [of(s.userIds), of(s.customerIds), of(s.nodeIds)];
       if (!users.length && !customers.length && !nodes.length) continue;
       const [r] = await withoutNestedLoops(
         tx,
@@ -481,11 +500,27 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     return true;
   }
 
-  /** Is each of these people (customers) open by one of these ways in today? */
-  private async openFor(tx: Tx, g: Grant, open: readonly Visible[], ids: readonly string[], byCustomer: boolean) {
+  /** Is each of these people (customers, nodes) open by one of these ways in today? */
+  private async openFor(
+    tx: Tx,
+    g: Grant,
+    open: readonly Visible[],
+    ids: readonly string[],
+    kind: 'PERSON' | 'CUSTOMER' | 'NODE',
+  ) {
     const today = g.report.run.c.today;
+    if (kind === 'NODE') {
+      const of = (tree: string) =>
+        Prisma.sql`(n.tree_key = ${tree} AND (${this.reportAccess.node(open, tree, Prisma.sql`n.id`, today)}) IS TRUE)`;
+      return withoutNestedLoops(
+        tx,
+        () => tx.$queryRaw<{ id: string; open: boolean }[]>`
+          SELECT n.id::text AS id, (${of(REPORTING_TREE)} OR ${of(TERRITORY_TREE)}) AS open
+            FROM hierarchy_nodes n WHERE n.id = ANY(${[...ids]}::uuid[])`,
+      );
+    }
     return withoutNestedLoops(tx, () =>
-      byCustomer
+      kind === 'CUSTOMER'
         ? tx.$queryRaw<{ id: string; open: boolean }[]>`
           SELECT f.id::text AS id, (c.id IS NOT NULL AND (${this.reportAccess.customer(open, 'c')}) IS TRUE) AS open
             FROM unnest(${[...ids]}::uuid[]) f(id) LEFT JOIN customers c ON c.id = f.id`

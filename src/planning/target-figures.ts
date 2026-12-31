@@ -5,6 +5,8 @@ import type { IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { derive, kpiAccess, type KpiFormula, PLANNED_SOURCES } from '../insights/kpi/catalogue.js';
 import { type LoadedKpi, readMeta, versionOn } from '../insights/kpi/definitions.js';
+import type { Opening } from '../insights/kpi/figure-access.js';
+import type { FirstDay } from '../insights/kpi/figure-engine.js';
 import { TOTAL } from '../insights/kpi/figure-reader.js';
 import {
   type FigureContext,
@@ -12,6 +14,7 @@ import {
   FiguresService,
   type KpiValueView,
 } from '../insights/kpi/figures.service.js';
+import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -66,7 +69,19 @@ export type TargetLocated = {
   byType: ReadonlyMap<string, readonly string[]>;
 };
 /** A {@link TargetAsk} inside a context that is there already (its keys, modules and `alsoKeys`) */
-export type InsideAsk = Omit<TargetAsk, keyof FigureCaller | 'alsoKeys'>;
+export type InsideAsk = Omit<TargetAsk, keyof FigureCaller | 'alsoKeys'> & {
+  /** Keys that show the target to the caller; without them that of the targets screens. RPT-23: also `report.data.view` */
+  surfaces?: readonly string[];
+};
+/** Many subjects of one kind: each type with the ids that have a target of it. Never the caller's own id. */
+export type ManyAsk = {
+  kind: 'NODE' | 'USER';
+  periodId: string;
+  types: readonly { code: string; kpiKey: string | null; ids: readonly string[] }[];
+  surfaces: readonly string[];
+  /** Nothing is written to the location log: `seen` names the people */
+  silent: boolean;
+};
 /** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
 export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[]; located: TargetLocated } | null;
 
@@ -155,9 +170,104 @@ export class TargetFigures {
     return this.work(tx, p0, a);
   }
 
+  /**
+   * `inside` for the targets of many people, or of many nodes of the reporting tree, at once (RPT-23: a file has thousands
+   * of them): the same figures by the same engine, as rows of one question for each target type and way in, instead of one
+   * question for each subject. Without the caller, whose own figures follow another rule (`inside`). An id that is missing
+   * in the answer is not open by the rule of the figures: every value is NOT_OPEN.
+   */
+  async many(
+    tx: Tx,
+    c0: FigureContext,
+    a: ManyAsk,
+  ): Promise<{ items: Map<string, Map<string, TargetFigure>>; seen: string[] }> {
+    const f = this.figures();
+    const c = { ...c0 };
+    c.surfaces = a.surfaces.filter((k) => c.viewer.permissions.has(k));
+    c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
+    const codes = new Set(c.kpis.map((k) => k.code));
+    const items = new Map<string, Map<string, TargetFigure>>();
+    const seen = new Set<string>();
+    const of = a.kind === 'NODE' ? { kind: a.kind, treeKey: REPORTING_TREE } : { kind: a.kind };
+    const opened = new Map<string, Map<string, Opening | null>>();
+    const all = [...new Set(a.types.flatMap((t) => t.ids))];
+    const openTo = async (requires: readonly string[]) => {
+      const key = [...requires].sort().join(' ');
+      let m = opened.get(key);
+      if (!m) opened.set(key, (m = await f.access.openMany(tx, c.auth, c.surfaces, requires, of, all, c.today)));
+      return m;
+    };
+    // the subject itself: with none of its figures open, the target is still known by the other rule (NOT_OPEN)
+    for (const [id, o] of await openTo(c.alsoKeys)) if (o) items.set(id, new Map());
+    const starts = await f.engine.reader.startsOf(tx, of, all);
+    const first: FirstDay = (key, r) => {
+      const start = starts.get(key);
+      return start && start > r.from ? (start > r.to ? null : start) : r.from;
+    };
+    for (const type of a.types) {
+      const plan = codes.has(plannedCode(type.code)) ? [plannedCode(type.code)] : [];
+      const ask = {
+        codes: [PCT, GAP, ...plan],
+        subject: { kind: 'ORG' as const },
+        filters: {},
+        period: { periodId: a.periodId },
+        targetType: type.code,
+      };
+      // which keys the figures of this type need: the plan names them, whoever asks
+      const sets = new Map<string, readonly string[]>();
+      const probe = (requires: readonly string[]) => {
+        sets.set(requires.join(' '), requires);
+        return null;
+      };
+      await f.plan(tx, c, ask, { opening: probe }).catch((err) => {
+        if (!(err instanceof AppError) || err.code !== 'NOT_FOUND') throw err;
+      });
+      const ways = new Map<string, Map<string, Opening | null>>();
+      for (const [key, requires] of sets) ways.set(key, await openTo(requires));
+      // subjects with the same ways in are one question
+      const groups = new Map<string, string[]>();
+      for (const id of new Set(type.ids)) {
+        const key = JSON.stringify([...ways.values()].map((m) => m.get(id) ?? null));
+        groups.set(key, [...(groups.get(key) ?? []), id]);
+      }
+      for (const ids of groups.values()) {
+        const put = (id: string, v: TargetFigure) => items.get(id)?.set(type.code, v);
+        let p: FigurePlan;
+        try {
+          const opening = (requires: readonly string[]) => ways.get(requires.join(' '))?.get(ids[0]!) ?? null;
+          p = await f.plan(tx, c, ask, { opening });
+        } catch (err) {
+          if (err instanceof AppError && err.code === 'NOT_FOUND') for (const id of ids) put(id, shut());
+          if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
+          throw err;
+        }
+        const e = await f.evaluate(
+          tx,
+          p,
+          a.kind === 'NODE' ? { by: 'NODE', treeKey: REPORTING_TREE, ids } : { by: 'USER', ids },
+          first,
+        );
+        const values = await f.values(tx, p, e, ids, {
+          list: true,
+          targets: { kind: a.kind, treeKey: a.kind === 'NODE' ? REPORTING_TREE : null, ids, first },
+          ...(a.kind === 'USER' ? { person: (key: string) => key || null } : {}),
+        });
+        for (const id of e.seen) seen.add(id);
+        if (!a.silent) await f.logLocation(tx, p, e);
+        const own = plan.length ? { ownPlanned: true as const } : {};
+        for (const id of ids) {
+          const vals = new Map(values.get(id)!.map((v) => [v.code, v]));
+          const figure = this.figure(p.omitted, vals.get(PCT), vals.get(GAP), vals.get(plannedCode(type.code)));
+          put(id, { ...figure, ...own });
+        }
+      }
+    }
+    return { items, seen: [...seen].sort() };
+  }
+
   private make(tx: Tx, c: FigureContext, a: InsideAsk): Promise<FigurePlan> {
     // the figures of a target are seen with the key that shows targets, in its scope (§2.8)
-    c.surfaces = c.viewer.permissions.has(PERM.targetView) ? [PERM.targetView] : [];
+    c.surfaces = (a.surfaces ?? [PERM.targetView]).filter((k) => c.viewer.permissions.has(k));
     c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
     const period = { periodId: a.periodId };
     return this.figures().plan(tx, c, { codes: a.kpis ? listed(c) : [], subject: a.subject, filters: {}, period }, {});
@@ -214,7 +324,7 @@ export class TargetFigures {
   }
 
   /** Achievement and gap of each type, and the planned side of the KPI of each type that has one. */
-  private added(c: FigureContext, types: TargetAsk['types']): LoadedKpi[] {
+  private added(c: FigureContext, types: readonly { code: string; kpiKey: string | null }[]): LoadedKpi[] {
     const out = [
       own(PCT, 'PERCENT', { kind: 'TARGET', numerator: { actual: 1 }, denominator: { target: 1 }, scale: 100 }),
       own(GAP, 'COUNT', { kind: 'TARGET', numerator: { target: 1, actual: -1 }, scale: 1 }),

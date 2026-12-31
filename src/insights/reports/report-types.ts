@@ -7,7 +7,7 @@ import type { Visible } from '../../rbac/scope.service.js';
 import type { ClosedWeek, FigureContext } from '../kpi/figures.service.js';
 import type { KpiFormula } from '../kpi/catalogue.js';
 import type { Areas, Filters, Paths } from '../kpi/figure-reader.js';
-import type { FigurePage } from './report-figure-rows.js';
+import type { FigureAsk, FigurePage } from './report-figure-rows.js';
 import type { PreparedRun } from './reports.service.js';
 
 /** Shapes of the report frame (PHASE11_CONTRACT §4, B6a). What a report IS comes from `report_definitions`. */
@@ -274,9 +274,12 @@ type DatasetBase = {
   /**
    * The rows ARE another answer of the platform, a page at a time (RPT-23: the achievement route of each target, §4.2c).
    * No `source`: as for `breakdown`, the frame takes rows, totals and `hiddenPeople` from it, and the dataset applies who
-   * may see a row (`run.open`, which for a file also holds the export keys) and writes the location log itself.
+   * may see a row (`run.open`, which for a file also holds the export keys) and writes the location log itself
+   * (`FigureAsk`: not for a file).
    */
-  pages?(tx: Tx, report: PreparedRun, o: { q?: string; page: number; pageSize: number }): Promise<FigurePage>;
+  pages?(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage>;
+  /** With `pages`: the people open to the caller whose work is in the figures of the rows, for a file (§6.6) */
+  behind?(tx: Tx, report: PreparedRun, o: { q?: string }): Promise<string[]>;
   /**
    * The rows of the report are groups of the rows of this dataset: those are checked one by one, by their own person and
    * day, before they are counted. `sql` gives `key`, `day` and the columns from them (`FROM ${rows} w`).

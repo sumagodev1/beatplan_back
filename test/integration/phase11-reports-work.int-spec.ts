@@ -25,6 +25,15 @@ type Run = {
   hiddenFields?: string[];
 };
 const STANDARD = ['portal.org.access', 'report.standard.view'];
+const EXPORTS = ['report.export.run', 'exp.claim.export'];
+const RECORDS = [
+  ...STANDARD,
+  'task.record.view',
+  'approval.inbox.view',
+  'exp.claim.view',
+  'gps.timeline.view',
+  ...EXPORTS,
+];
 /** The week of the records of this spec, before the week of KPI-FIX */
 const OWN = { from: '2026-12-14', to: '2026-12-20' };
 /** The week of the clock of KPI-FIX (Mon 11 Jan 2027): today and days after it, after the records of KPI-FIX */
@@ -303,6 +312,29 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
           { scope: 'REPORTING_SUBTREE', keys: ['audit.log.export'] },
         ],
       },
+      // tasks, requests and claims of the people of Work, and of South
+      lead: {
+        name: 'Viewer lead',
+        mobile: '9000007839',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: RECORDS }],
+      },
+      southLead: {
+        name: 'Viewer south lead',
+        mobile: '9000007840',
+        places: [['ORG_REPORTING', org.f.nodes.south]],
+        grants: [{ scope: 'REPORTING_SUBTREE', keys: RECORDS }],
+      },
+      // the screen of the whole organization, files only of Work; without the key for GPS data
+      records: {
+        name: 'Viewer records',
+        mobile: '9000007849',
+        places: [['ORG_REPORTING', org.n.Work!]],
+        grants: [
+          { scope: 'ORG', keys: RECORDS.filter((k) => !EXPORTS.includes(k) && k !== 'gps.timeline.view') },
+          { scope: 'REPORTING_SUBTREE', keys: EXPORTS },
+        ],
+      },
       // report.data.view never opens the audit trail
       data: {
         name: 'Viewer data',
@@ -529,7 +561,8 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
         checkInLat: '[hidden]',
         checkInLng: '[hidden]',
         checkInAccuracyM: '[hidden]',
-        checkInGeofence: '[hidden]',
+        // inside or outside is no position (§4.2d)
+        checkInGeofence: 'INSIDE',
         mobile: '[hidden]',
       });
       const stored = await h.owner.auditLog.findUniqueOrThrow({ where: { id: r.rows[0]!.key } });
@@ -610,6 +643,120 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       const r = await run('RPT-24', { columns: ['claim', 'person', 'pending'], filters: { period: JAN } });
       expect(table(r, ['claim', 'person', 'pending'])).toEqual(['C3 | Tia | 0']);
       expect(total(r, ['pending'])).toBe('0');
+    });
+  });
+
+  describe('scope, filters and files of RPT-15, RPT-18 and RPT-24', () => {
+    /** The report, a column that names a row, and its rows of Tia, Tom and all in the week */
+    const REPORTS = [
+      { code: 'RPT-15', key: 'task', tia: ['t1', 't2'], tom: ['t3', 't4'], sort: 'person' },
+      { code: 'RPT-18', key: 'title', tia: ['request of Tia'], tom: ['request of Tom'], sort: 'steps' },
+      { code: 'RPT-24', key: 'claim', tia: ['C1'], tom: ['C2'], sort: 'receipt' },
+    ] as const;
+    const named = async (code: string, key: string, who: string, filters: object = {}) =>
+      (await run(code, { columns: [key], filters }, who)).rows.map((x) => x.cells[key] as string).sort();
+    const file = (who: string, code: string, body: object, limit: number) =>
+      reportFile(
+        h,
+        { tenantId: org.tenantId, userId: ids[`viewer.${who}`]! },
+        code,
+        { filters: { period: OWN }, ...body } as object,
+        limit,
+      );
+    const place = (userId: string) => ({ tenantId: org.tenantId, treeKey: 'ORG_REPORTING', userId });
+
+    it('a record belongs to its person: seen where they are placed today, never by another line', async () => {
+      for (const r of REPORTS) {
+        const all = [...r.tia, ...r.tom].sort();
+        expect(await named(r.code, r.key, 'admin'), r.code).toEqual(all);
+        expect(await named(r.code, r.key, 'lead'), r.code).toEqual(all);
+        expect(await named(r.code, r.key, 'southLead'), r.code).toEqual([]);
+        // a person of the other line is unknown as a filter
+        expect((await post(r.code, { filters: { userId: org.p.Tia } }, 'southLead')).status, r.code).toBe(404);
+      }
+      // Tom goes to South today: his records of the week go with him
+      const today = D(FIX.today);
+      const old = await h.owner.nodeUserAssignment.findFirstOrThrow({ where: place(org.p.Tom!) });
+      await h.owner.nodeUserAssignment.update({ where: { id: old.id }, data: { effectiveTo: D('2027-01-10') } });
+      const { id: _, ...copy } = old;
+      const moved = await h.owner.nodeUserAssignment.create({
+        data: { ...copy, nodeId: org.f.nodes.south, effectiveFrom: today, effectiveTo: null },
+      });
+      const bump = () =>
+        h.owner.tenant.update({ where: { id: org.tenantId }, data: { authzVersion: { increment: 1 } } });
+      await bump();
+      try {
+        for (const r of REPORTS) {
+          expect(await named(r.code, r.key, 'lead'), r.code).toEqual([...r.tia].sort());
+          expect(await named(r.code, r.key, 'southLead'), r.code).toEqual([...r.tom].sort());
+          // the filter goes by the place of the day: Tom's records of December are records of Work
+          expect(await named(r.code, r.key, 'admin', { nodeId: org.n.Work }), r.code).toEqual(
+            [...r.tia, ...r.tom].sort(),
+          );
+          expect(await named(r.code, r.key, 'admin', { nodeId: org.f.nodes.south }), r.code).toEqual([]);
+        }
+      } finally {
+        await h.owner.nodeUserAssignment.delete({ where: { id: moved.id } });
+        await h.owner.nodeUserAssignment.update({ where: { id: old.id }, data: { effectiveTo: null } });
+        await bump();
+      }
+    });
+
+    it('somebody who left the company: only the whole organization sees the records, when it asks for them', async () => {
+      await h.owner.user.update({ where: { id: org.p.Tom! }, data: { status: 'INACTIVE' } });
+      try {
+        for (const r of REPORTS) {
+          expect(await named(r.code, r.key, 'admin'), r.code).toEqual([...r.tia].sort());
+          expect(await named(r.code, r.key, 'admin', { includeInactive: true }), r.code).toEqual(
+            [...r.tia, ...r.tom].sort(),
+          );
+          expect(await named(r.code, r.key, 'lead'), r.code).toEqual([...r.tia].sort());
+        }
+      } finally {
+        await h.owner.user.update({ where: { id: org.p.Tom! }, data: { status: 'ACTIVE' } });
+      }
+    });
+
+    it('a file is the page, whatever the size of its batches, also when all rows have the same value', async () => {
+      for (const r of REPORTS)
+        for (const dir of ['ASC', 'DESC'] as const) {
+          const body = { columns: [...new Set([r.key, 'person', r.sort])], sort: { key: r.sort, dir } };
+          const page = (await run(r.code, body, 'lead')).rows.map((x) => x.key);
+          for (const limit of [1, 2, 100])
+            expect(
+              (await file('lead', r.code, body, limit)).rows.map((x) => x.key),
+              `${r.code} ${dir} ${limit}`,
+            ).toEqual(page);
+        }
+    });
+
+    it('a file holds only what the keys for files open; GPS distances need their own key', async () => {
+      // Tom belongs to South for a moment: on the screen of the whole organization, not in a file of Work
+      const was = await h.owner.nodeUserAssignment.findFirstOrThrow({ where: place(org.p.Tom!) });
+      await h.owner.nodeUserAssignment.update({ where: { id: was.id }, data: { nodeId: org.f.nodes.south } });
+      try {
+        for (const r of REPORTS) {
+          expect(await named(r.code, r.key, 'records'), r.code).toEqual([...r.tia, ...r.tom].sort());
+          const f = await file('records', r.code, { columns: [r.key] }, 1);
+          expect(f.rows.map((x) => x.cells[r.key] as string).sort(), r.code).toEqual([...r.tia].sort());
+          expect(f.narrower, r.code).toBe(true);
+        }
+      } finally {
+        await h.owner.nodeUserAssignment.update({ where: { id: was.id }, data: { nodeId: org.n.Work! } });
+      }
+      const closed = await run('RPT-24', { columns: ['claim', 'gps_km'] }, 'records');
+      expect([closed.columns.map((c) => c.key), closed.hiddenFields]).toEqual([['claim'], ['GPS distance (km)']]);
+      const open = await run('RPT-24', { columns: ['claim', 'gps_km'], sort: { key: 'claim', dir: 'ASC' } }, 'lead');
+      expect(open.rows.map((x) => x.cells.gps_km)).toEqual(['12.00', null]);
+    });
+
+    it('another organization sees none of it', async () => {
+      const T = await seedTestTenant(h, 'RPWG');
+      s.stranger = await webLogin(h, T.code, T.adminEmail, DEMO_PASSWORD);
+      for (const r of REPORTS) {
+        expect(await named(r.code, r.key, 'stranger'), r.code).toEqual([]);
+        expect((await post(r.code, { filters: { nodeId: org.n.Work } }, 'stranger')).status, r.code).toBe(404);
+      }
     });
   });
 });
