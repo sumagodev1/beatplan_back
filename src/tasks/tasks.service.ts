@@ -138,7 +138,8 @@ export class TasksService implements OnModuleInit {
         : Prisma.empty;
       // mine: open states + closed / cancelled in the last 30 days; reassigned away → tombstone
       // review M18: two index-friendly branches (assignee via (tenant, assignee, sync_xid, id); tasks reassigned away
-      // via the partial expression index on task_history.data->>'fromUserId') instead of one OR over the table
+      // via the partial index on task_history.reassigned_from) instead of one OR over the table
+      // (as an ARRAY: found first and once, never task by task through the history)
       const filt = Prisma.sql`(t.closed_at IS NULL OR t.closed_at >= now() - interval '30 days')
            AND t.sync_xid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint ${after}`;
       const rows = await tx.$queryRaw<{ id: string; x: string; mine: boolean }[]>`
@@ -150,9 +151,8 @@ export class TasksService implements OnModuleInit {
           UNION
           (SELECT t.id, t.sync_xid AS x, false AS mine
              FROM tasks t
-            WHERE t.id IN (SELECT h.task_id FROM task_history h
-                            WHERE h.tenant_id = ${auth.tenantId}::uuid AND h.kind = 'REASSIGNED'
-                              AND h.data ->> 'fromUserId' = ${auth.userId})
+            WHERE t.id = ANY(ARRAY(SELECT h.task_id FROM task_history h
+                                    WHERE h.tenant_id = ${auth.tenantId}::uuid AND h.reassigned_from = ${auth.userId}))
               AND t.assignee_user_id <> ${auth.userId}::uuid AND ${filt}
             ORDER BY t.sync_xid, t.id LIMIT ${take})
         ) u ORDER BY x, id LIMIT ${take}`;

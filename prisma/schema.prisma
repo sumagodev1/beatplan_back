@@ -1161,6 +1161,8 @@ model Customer {
   id                 String    @id @db.Uuid
   tenantId           String    @map("tenant_id") @db.Uuid
   code               String?
+  /// upper(btrim(code)), written by the database (generated column): for searches in SQL only
+  codeNorm           String?   @default(dbgenerated()) @map("code_norm") @ignore
   name               String
   phone              String?
   /// master code from list customer_category
@@ -4467,22 +4469,24 @@ model Task {
 
 /// Append-only task trail.
 model TaskHistory {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  taskId      String   @map("task_id") @db.Uuid
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  taskId         String   @map("task_id") @db.Uuid
   /// CREATED | TRANSITION | COMMENT | REASSIGNED | UPDATED | PROGRESS | OVERDUE
-  kind        String
-  action      String?
-  fromState   String?  @map("from_state")
-  toState     String?  @map("to_state")
-  comment     String?
-  evidence    Json     @default("{}")
-  data        Json     @default("{}")
-  actorUserId String?  @map("actor_user_id") @db.Uuid
+  kind           String
+  action         String?
+  fromState      String?  @map("from_state")
+  toState        String?  @map("to_state")
+  comment        String?
+  evidence       Json     @default("{}")
+  data           Json     @default("{}")
+  actorUserId    String?  @map("actor_user_id") @db.Uuid
   /// WEB | SYNC | JOB | SYSTEM
-  source      String   @default("WEB")
-  operationId String?  @map("operation_id") @db.Uuid
-  at          DateTime @default(now()) @db.Timestamptz(3)
+  source         String   @default("WEB")
+  operationId    String?  @map("operation_id") @db.Uuid
+  at             DateTime @default(now()) @db.Timestamptz(3)
+  /// data.fromUserId of a REASSIGNED row, written by the database (generated column): for searches in SQL only
+  reassignedFrom String?  @default(dbgenerated()) @map("reassigned_from") @ignore
 
   @@index([tenantId, taskId, at])
   @@map("task_history")
