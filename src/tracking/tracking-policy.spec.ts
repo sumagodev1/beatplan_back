@@ -232,6 +232,29 @@ describe('a shift counts as one day (P11-B182)', () => {
       trackingDay: date !== '2026-12-27',
     });
   });
+  it('two days off in a row: a check-in of the first one, dated the working day, opens neither', async () => {
+    // Friday 25 is the working day; Saturday and Sunday are off, Monday works
+    const off = new Set(['2026-12-26', '2026-12-27']);
+    const at = (p: typeof NIGHT, when: string, s: OpenShift) =>
+      trackVerdict(p, { t: ist(when), ...localParts(new Date(ist(when)), TZ) }, [s], (d) =>
+        Promise.resolve(!off.has(d)),
+      );
+    const row = (from: string, closesAt: string) => ({
+      ...shift('2026-12-25', from, null, closesAt),
+      expectedEnd: ist('2026-12-26T06:00'),
+    });
+    const evening = row('2026-12-26T20:00', '2026-12-27T04:00');
+    for (const p of [NONE, NIGHT])
+      for (const t of ['2026-12-26T21:00', '2026-12-26T23:30', '2026-12-27T00:30', '2026-12-27T03:30'])
+        expect((await at(p, t, evening)).reason).toBe('NOT_TRACKING_DAY');
+    // the late check-in of the shift itself goes on to count, and one of Friday evening too
+    for (const from of ['2026-12-26T00:20', '2026-12-25T21:50'])
+      for (const p of [NONE, NIGHT])
+        expect(await at(p, '2026-12-26T03:30', row(from, '2026-12-26T06:15'))).toMatchObject({
+          reason: null,
+          date: '2026-12-25',
+        });
+  });
   it('says when the attendance day it looked at closes, for the phone', async () => {
     const closes = async (at: string, shifts: OpenShift[]) => (await verdict(NONE, at, shifts)).closesAt;
     expect(await closes('2026-12-27T02:00', [SAT_OPEN])).toBe(SAT.closesAt);

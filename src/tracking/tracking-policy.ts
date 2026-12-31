@@ -124,7 +124,8 @@ export type TrackVerdict = {
  *  - hours inside one day: the calendar date.
  * A calendar date that is itself no tracking day takes positions only of a shift that began before it and is still open
  * (never past its automatic closing): a check-in on the day off itself opens nothing, unless it is the late check-in of
- * a shift that has not ended yet. The date of the row alone proves nothing (a check-in may be dated the day before).
+ * a shift that has not ended yet. The date of the row alone proves nothing (a check-in may be dated the day before), so
+ * the check-in is compared with that date, not with the date of the position: two days off can follow each other.
  *
  * NOT_TRACKING_DAY always speaks of the calendar date: phones up to build 10 hold it for the whole of that date. A
  * shift of a day off that runs into a tracking day is therefore OUTSIDE_HOURS with `trackingDay` false.
@@ -146,7 +147,7 @@ export async function trackVerdict(
     closesAt,
   });
   const judge = async (s: OpenShift): Promise<TrackVerdict> => {
-    const before = s.checkInDay < day || (s.expectedEnd !== null && s.checkIn <= s.expectedEnd);
+    const before = s.checkInDay === s.day || (s.expectedEnd !== null && s.checkIn <= s.expectedEnd);
     const open = s.day < day && before && t <= s.closesAt;
     const date = second ? addDays(day, -1) : !p.workWindowOnly && open ? s.day : day;
     if (!(await isDay(date))) return off(date, s.closesAt);
