@@ -496,6 +496,8 @@ export class TrackingAdminService implements OnModuleInit {
             intervalSec: typeof stored.intervalSec === 'number' ? stored.intervalSec : 0,
             fieldWorkStep: stored.fieldWorkStep === true,
             notBefore: typeof stored.notBefore === 'string' ? stored.notBefore : undefined,
+            // a day stored without tracking has no expected minutes (RPT-07): no gaps either
+            off: stored.mode === 'DISABLED',
           }
         : null;
       const gapMs = gapLimitSec(rule ? rule.intervalSec : expectedIntervalSec(p)) * 1000;
@@ -513,7 +515,7 @@ export class TrackingAdminService implements OnModuleInit {
           : undefined;
       const first = notBefore ? localInstant(q.date, notBefore, tz) : null;
       const begin = opened && first && first > opened ? first : opened;
-      if (day && begin) {
+      if (day && begin && !rule?.off) {
         const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
         const marks = [
           begin.getTime(),
