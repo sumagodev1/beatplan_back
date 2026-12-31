@@ -163,11 +163,11 @@ export class KpiBreakdownService {
     this.combination(input);
     if (more.levels && input.by !== 'CHILD_NODES') refuse('levels');
     if (more.atLeast && !input.codes.includes(more.atLeast.code)) refuse('atLeast', 'NOT_IN_LIST', { list: 'codes' });
-    return this.work(tx, await this.make(tx, c, input, {}, true), input, more);
+    return this.work(tx, await this.make(tx, c, input, {}, more), input, more);
   }
 
   /**
-   * `ownTree`: a report names the tree of its rows whatever the subject turns out to be. Without a chosen node the
+   * `report`: a report names the tree of its rows whatever the subject turns out to be. Without a chosen node the
    * subject of a caller who can't see the organization is their own node, and that is fine in the same tree.
    */
   private async make(
@@ -175,11 +175,13 @@ export class KpiBreakdownService {
     c: FigureContext,
     input: Input,
     o: BreakdownOptions,
-    ownTree = false,
+    report?: BreakdownMore,
   ): Promise<FigurePlan> {
+    const ownTree = !!report;
     const p = await this.figures.plan(tx, c, input, {
       ...(input.by === 'DAY' ? { noPeriods: 'by', byDay: 'by' } : {}),
       ...(o.card ? { card: 'PARTS' as const, also: o.also } : {}),
+      ...(report?.open ? { rows: { open: report.open, tree: input.tree ?? null } } : {}),
     });
     const s = p.subject.subject;
     // a report of people for somebody who sees only themself: one row, their own (§2.8); one of nodes has none
@@ -260,7 +262,7 @@ export class KpiBreakdownService {
   /** How many rows `inside` would have: for the size of a file, without calculating what they show. */
   async count(tx: Tx, c: FigureContext, input: Input, more: BreakdownMore = {}): Promise<number> {
     this.combination(input);
-    const plan = await this.make(tx, c, input, {}, true);
+    const plan = await this.make(tx, c, input, {}, more);
     const tree = plan.subject.subject.kind === 'ORG' ? input.tree : undefined;
     const rows = await this.rows(tx, plan, { ...input, tree }, more);
     if (!more.atLeast) return rows.list.length;
@@ -277,9 +279,10 @@ export class KpiBreakdownService {
     c: FigureContext,
     input: Input,
     open: (user: Prisma.Sql) => Prisma.Sql,
+    more: BreakdownMore = {},
   ): Promise<string[]> {
     this.combination(input);
-    const p = await this.make(tx, c, input, {}, true);
+    const p = await this.make(tx, c, input, {}, more);
     for (const i of p.items) i.asks ??= this.figures.asksOf(p, i);
     const mine = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE ${open(Prisma.sql`u.id`)})`;
     const groups = new Map<string, FigurePlan['items']>();

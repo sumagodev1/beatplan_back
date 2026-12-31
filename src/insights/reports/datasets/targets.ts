@@ -12,7 +12,7 @@ import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { textIn } from '../../kpi/definitions.js';
 import { FigureReader } from '../../kpi/figure-reader.js';
-import { ReportAccess, reportFigures } from '../report-access.js';
+import { onlyOwn, ReportAccess, reportFigures } from '../report-access.js';
 import { ReportDatasets } from '../report-datasets.js';
 import type { FigureAsk, FigurePage } from '../report-figure-rows.js';
 import type { ReportRun } from '../report-types.js';
@@ -124,11 +124,12 @@ export class TargetReports implements OnModuleInit {
     const lists = run.lists.get('target_type');
     const unitText = run.lists.get('unit');
     let hidden = false;
+    const own = run.open.every(onlyOwn);
     const rows: Answer['rows'] = [];
     for (const p of shown) {
       const v = values.get(`${p.kind}:${p.id}`);
       const item = v?.items.find((i) => i.typeCode === p.type);
-      const line = this.line(item);
+      const line = this.line(item, own);
       hidden ||= item?.hiddenPeople === true;
       const cells: Cells = {
         ...line.cells,
@@ -147,7 +148,7 @@ export class TargetReports implements OnModuleInit {
     if (whose) {
       const item = values.get(`NODE:${whose.id}`)?.items.find((i) => i.typeCode === one);
       if (item) {
-        const line = this.line(item);
+        const line = this.line(item, own);
         hidden ||= item.hiddenPeople === true;
         totals = {
           cells: pick({ ...line.cells, subject: names.get(`NODE:${whose.id}`) ?? null }, run, ['subject', ...VALUES]),
@@ -182,7 +183,7 @@ export class TargetReports implements OnModuleInit {
   }
 
   /** The values of one item of the route, with the reason of an empty or partial one. */
-  private line(item: Item | undefined) {
+  private line(item: Item | undefined, own: boolean) {
     const cells: Cells = {};
     const reasons: Reasons = {};
     if (!item) {
@@ -203,6 +204,9 @@ export class TargetReports implements OnModuleInit {
       // the actual is the caller's part and keeps its value
       for (const k of ['gap', 'achievement_pct'] as const) reasons[k] = 'PARTIAL';
     } else if (why) for (const k of ON_ACTUAL) if (cells[k] === null) reasons[k] = why;
+    // whoever sees only their own work: the empty planned value says it like the cells beside it (P11-B206). With any
+    // wider scope the plan is open, and empty means that nothing is planned
+    if (own && why === 'NOT_OPEN' && cells.planned === null) reasons.planned ??= why;
     return { cells, reasons };
   }
 

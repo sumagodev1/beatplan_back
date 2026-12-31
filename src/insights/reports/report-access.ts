@@ -36,13 +36,15 @@ export const exportKeys = (def: Pick<ReportDef, 'exportKeys'>): string[] => [PER
  * of the reporting tree and a part of the territory tree: in both).
  */
 export function reportSets(
-  def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
+  def: Pick<ReportDef, 'module' | 'viewModules' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
   v: Viewer,
   purpose: Purpose,
   /** Rows that are nodes of this tree (RPT-16, RPT-17, `LoadedReport.nodeTree`) */
   tree: string | null = null,
 ) {
-  if (!v.modules.has(def.module)) return { sets: [], refusal: { module: def.module } satisfies Refusal };
+  // also the modules of its view keys: they take those keys away, and `report.data.view` must not get around that
+  const off = [def.module, ...def.viewModules].find((m) => !v.modules.has(m));
+  if (off) return { sets: [], refusal: { module: off } satisfies Refusal };
   const standard = PERM.reportStandardView;
   const file = purpose === 'EXPORT' ? exportKeys(def) : [];
   const lacks = (keys: string[]) => keys.filter((k) => !v.permissions.has(k));
@@ -65,6 +67,9 @@ export function refuseReport(r: Refusal): AppError {
     missing: r.missing,
   });
 }
+
+/** An opening that shows the caller's own work and nothing else */
+export const onlyOwn = (v: Visible): boolean => v.grants.every((g) => g.scope === 'OWN');
 
 /** May the caller see this column at all? A key of its own is needed whatever opened the report (but `byDataView`). */
 export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
@@ -183,7 +188,7 @@ export class ReportAccess {
    * their own work the node they are placed at, as on the screen of the targets. No figure of it is open to them.
    */
   target(open: readonly Visible[], node: Prisma.Sql, today: IsoDay): Prisma.Sql {
-    const own = open.filter((v) => v.grants.every((g) => g.scope === 'OWN'));
+    const own = open.filter(onlyOwn);
     const placed = own.map(
       (v) => Prisma.sql`${node} IN (SELECT a.node_id FROM node_user_assignments a
          WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${REPORTING_TREE} AND ${validOn('a', today)})`,

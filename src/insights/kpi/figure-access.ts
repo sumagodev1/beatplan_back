@@ -221,7 +221,8 @@ export class FigureAccess {
     return depths.length ? { treeKey: s.treeKey, actorId: v.actorId, maxDepth: Math.min(...depths) } : null;
   }
 
-  private async covers(tx: Tx, v: Visible, s: Subject | null, f: Filters, today: IsoDay): Promise<boolean> {
+  /** Are the subject and every filter in this scope? */
+  async covers(tx: Tx, v: Visible, s: Subject | null, f: Filters, today: IsoDay): Promise<boolean> {
     const parts = this.filterParts(v, f, today);
     if (s?.kind === 'ORG') {
       if (!seesAll(v)) return false;

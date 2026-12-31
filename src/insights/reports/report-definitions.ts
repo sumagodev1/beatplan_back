@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { ReportDefinition as Row } from '../../generated/prisma/client.js';
 import { logger } from '../../common/logging/logger.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
 import { ReportDatasets, type TextSource } from './report-datasets.js';
 import type { ChartDef, ColumnDef, DetailDef, FilterDef, Labels, Preset, ReportDef } from './report-types.js';
 
@@ -24,7 +25,10 @@ export class ReportDefinitions {
   /** Reports already named in the log of this server */
   private readonly named = new Set<string>();
 
-  constructor(private readonly datasets: ReportDatasets) {}
+  constructor(
+    private readonly datasets: ReportDatasets,
+    private readonly permissions: PermissionCatalogueService,
+  ) {}
 
   /** Reports of the platform that can be shown at all; an unavailable one does not exist for anybody (§4.3). */
   async load(tx: Tx, code?: string): Promise<LoadedReport[]> {
@@ -35,8 +39,9 @@ export class ReportDefinitions {
     const settings = new Map(
       (await tx.reportSetting.findMany({ where: code === undefined ? {} : { code } })).map((s) => [s.code, s]),
     );
+    const { byKey } = await this.permissions.load();
     return rows.flatMap((r) => {
-      const def = this.read(r);
+      const def = this.read(r, (key) => byKey.get(key)?.moduleKey ?? null);
       if (!def || !this.datasets.complete(def)) {
         if (!this.named.has(r.code)) {
           this.named.add(r.code);
@@ -71,7 +76,7 @@ export class ReportDefinitions {
     return ReportTexts.load(tx, language, defs, this.datasets.texts);
   }
 
-  private read(r: Row): ReportDef | null {
+  private read(r: Row, moduleOf: (key: string) => string | null): ReportDef | null {
     if (!r.dataset || !r.defaultSort) return null;
     return {
       code: r.code,
@@ -80,6 +85,7 @@ export class ReportDefinitions {
       term: r.term,
       group: { key: r.groupKey, labels: r.groupLabels as Labels },
       module: r.module,
+      viewModules: [...new Set(r.viewKeys.flatMap((k) => moduleOf(k) ?? []))],
       viewKeys: r.viewKeys,
       exportKeys: r.exportKeys,
       dataset: r.dataset,

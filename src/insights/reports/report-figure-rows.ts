@@ -97,7 +97,13 @@ export class ReportFigureRows {
   /** The people whose work is in these figures and who are open to the caller (`open`), whatever the rows are (§6.6). */
   async people(tx: Tx, report: PreparedRun, open: (user: Prisma.Sql) => Prisma.Sql): Promise<string[]> {
     const { input } = await this.asked(tx, report, { page: 1, pageSize: 1 });
-    return this.breakdown.peopleBehind(tx, reportFigures(report.run), input, open);
+    return this.breakdown.peopleBehind(
+      tx,
+      reportFigures(report.run),
+      input,
+      open,
+      this.more(report.run, report.ds.breakdown!),
+    );
   }
 
   async page(tx: Tx, report: PreparedRun, o: FigureAsk): Promise<FigurePage> {

@@ -20,7 +20,7 @@ const L = (en: string, hi: string, mr: string): Labels => ({ en, hi, mr });
 type SeedColumn = ColumnDef & { hidden?: true };
 /** The migration that delivers a report: what was delivered once stays as it was written then */
 export type ReportModule = 'B6a' | 'B6b' | 'B6c';
-export type SeedReport = Omit<ReportDef, 'defaultColumns' | 'columns' | 'group' | 'detail'> & {
+export type SeedReport = Omit<ReportDef, 'viewModules' | 'defaultColumns' | 'columns' | 'group' | 'detail'> & {
   since: ReportModule;
   group: keyof typeof REPORT_GROUPS;
   detail: (Pick<ReportDef, 'dataset' | 'defaultSort'> & { columns: SeedColumn[] }) | null;
