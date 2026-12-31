@@ -318,11 +318,11 @@ type DatasetBase = {
   /** The rows are expensive (for this run) and have few columns that only some answers need: they are made once per answer */
   once?: true | ((run: ReportRun) => boolean);
   /**
-   * The statements of a dataset without `once` use hash joins only for everybody (more people than are named one by one),
-   * and with this also for an area; never for one person. A hash join by the id of a big table (visits, plan items) reads
-   * the whole table, of all organizations: such a table is looked up per row (LATERAL … OFFSET 0).
+   * Statements over many people use hash joins only (`isHashed`), unless this says no for the run. A hash join by the id
+   * of a big table (visits, plan items) reads the whole table, of all organizations: such a table is looked up per row
+   * (LATERAL … OFFSET 0), or not joined at all.
    */
-  hashed?: true | ((run: ReportRun) => boolean);
+  hashed?(run: ReportRun): boolean;
   /**
    * Text column of `source` for a row of which nobody can say whether it belongs to the report: BUILDING or RETENTION
    * (NULL = it does). `presence` must keep such a row out. The totals are then empty with this reason, and the answer is

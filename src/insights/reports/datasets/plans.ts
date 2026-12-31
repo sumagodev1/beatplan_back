@@ -6,14 +6,22 @@ import { REPORTING_TREE, TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql
 import { livePlanKeys } from '../../../planning/kpi-engine.js';
 import { periodBounds } from '../../../planning/period-math.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
-import { countedItemsCte, countedVisitsCte, countEach, itemMeasures } from '../../facts/counted-sql.js';
+import {
+  countedItemsCte,
+  countedVisitsCte,
+  countedVisitSql,
+  countEach,
+  doneCte,
+  itemMeasures,
+  statesSql,
+} from '../../facts/counted-sql.js';
 import { type KpiFormula, measureOf, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import type { Days } from '../../kpi/figure-period.js';
 import { FiguresService, SETTLED_BY_CLOSURE } from '../../kpi/figures.service.js';
 import { WHOLE_PERIOD } from '../../kpi/figure-reader.js';
 import { formulaSql } from '../../kpi/formula-sql.js';
-import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
+import { among, codesOf, inDays, isFew, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, factColumn, lostSql } from '../report-facts.js';
 import { byPart, type KpiPart, kpiTotal } from '../report-kpi.js';
 import { placeOn } from '../report-reader.js';
@@ -282,17 +290,17 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
 
 /** Plan `pl` was not taken back: any state but one of the category CANCELLED of its own version */
 const livePlan = Prisma.sql`pl.deleted_at IS NULL AND NOT EXISTS (
-  SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
-   WHERE wd.key = 'plan' AND wd.version = pl.workflow_version AND st ->> 'code' = pl.status AND st ->> 'category' = 'CANCELLED')`;
+  SELECT 1 FROM (${statesSql('plan', 'CANCELLED')}) c WHERE c.version = pl.workflow_version AND c.code = pl.status)`;
 const bucketSql = (list: readonly Bucket[]) => Prisma.sql`(SELECT * FROM unnest(${list.map((b) => b.from)}::date[],
   ${list.map((b) => b.to)}::date[], ${list.map((b) => b.why)}::text[]) AS x(d0, d1, why))`;
 
 // ───────────────────────────── RPT-09 ─────────────────────────────
 
 /** The live daily copy of the weekly item `i`, which carries the time, the place in the day and the visit */
-export const dayCopySql = Prisma.sql`LEFT JOIN LATERAL (
-  SELECT c.* FROM plan_items c WHERE c.source_item_id = i.id AND c.deleted_at IS NULL
-   ORDER BY c.visit_id IS NULL, c.created_at DESC, c.id LIMIT 1) dc ON TRUE`;
+const dayCopyOf = (columns: string) => Prisma.sql`(
+  SELECT ${raw(columns)} FROM plan_items c WHERE c.source_item_id = i.id AND c.deleted_at IS NULL
+   ORDER BY c.visit_id IS NULL, c.created_at DESC, c.id LIMIT 1)`;
+export const dayCopySql = Prisma.sql`LEFT JOIN LATERAL ${dayCopyOf('c.*')} dc ON TRUE`;
 /** The visit of item `i`, only while it belongs to the person of the item (after a hand-over it is somebody else's) */
 export const visitOfItemSql = Prisma.sql`LEFT JOIN LATERAL (
   SELECT vi.* FROM visits vi WHERE vi.id = ${orElse('i.visit_id', 'dc.visit_id')} AND vi.user_id = i.user_id
@@ -301,6 +309,11 @@ export const visitOfItemSql = Prisma.sql`LEFT JOIN LATERAL (
 /** Start and end always come from the same item: the daily copy when it has a start, else the weekly item */
 const plannedTime = Prisma.sql`NULLIF(CASE WHEN dc.time_from IS NOT NULL THEN concat_ws('–', dc.time_from, dc.time_to)
   ELSE concat_ws('–', i.time_from, i.time_to) END, '')`;
+
+/** Read for the rows of a page only: looked up for each of 300,000 rows they cost seconds (`ReportRun.needs`). */
+const OF_VISIT = ['planned_time', 'visit_state', 'check_in', 'check_out', 'minutes', 'outcome'] as const;
+const ofVisit = Prisma.sql`v.status AS visit_state, v.check_in_at AS check_in, v.check_out_at AS check_out,
+  v.duration_min AS minutes, v.outcome, v.id::text AS "__visit"`;
 
 /** RPT-09: planned visits one by one, and beside them the visits that nobody planned. */
 const planItems: ReportDataset = {
@@ -320,7 +333,7 @@ const planItems: ReportDataset = {
     'planned_no',
     'outcome',
   ],
-  lateColumns: ['actual_no', 'moved_to', 'moved_person'],
+  lateColumns: [...OF_VISIT, 'actual_no', 'moved_to', 'moved_person'],
   extra: ['__item', '__visit'],
   then: ['planned_no'],
   filters: ['plan_state', 'item_state', 'counted'],
@@ -331,30 +344,32 @@ const planItems: ReportDataset = {
     const { today } = run.c;
     // without a plan there is no state of one, no item and no beat to ask for
     const onlyPlanned = plan !== null || item !== null || run.beatId !== null;
-    // read here once: 300,000 rows of a month are not looked up by their visit again
-    const ofVisit = Prisma.sql`v.status AS visit_state, v.check_in_at AS check_in, v.check_out_at AS check_out,
-      v.duration_min AS minutes, v.outcome, v.id::text AS "__visit"`;
+    const all = OF_VISIT.some((k) => run.needs.has(k));
+    const later = Prisma.sql`NULL::text AS visit_state, NULL::timestamptz AS check_in, NULL::timestamptz AS check_out,
+      NULL::int AS minutes, NULL::text AS outcome`;
     const planned = Prisma.sql`
       SELECT 'i|' || i.id AS key, i.user_id, i.date AS day, 'PLANNED' AS kind, i.customer_id AS customer, i.beat_id,
-             i.counted, ${plannedTime} AS planned_time, i.state AS item_state,
-             COALESCE(dc.sequence, i.sequence) AS planned_no, i.id AS "__item", ${ofVisit}
+             i.counted, ${all ? plannedTime : Prisma.sql`NULL::text`} AS planned_time, i.state AS item_state,
+             COALESCE(${all ? Prisma.sql`dc.sequence` : dayCopyOf('c.sequence')}, i.sequence) AS planned_no,
+             i.id AS "__item", ${all ? ofVisit : Prisma.sql`${later}, NULL::text AS "__visit"`}
         FROM (SELECT ii.*, ${itemMeasures(today).planned_visits} AS counted FROM ii) i
         ${plan ? Prisma.sql`JOIN plans pl ON pl.id = i.plan_id AND pl.status = ANY(${plan}::text[])` : Prisma.empty}
-        ${dayCopySql} ${visitOfItemSql}
+        ${all ? Prisma.sql`${dayCopySql} ${visitOfItemSql}` : Prisma.empty}
        WHERE TRUE ${item ? Prisma.sql`AND i.state = ANY(${item}::text[])` : Prisma.empty}
          ${run.beatId ? Prisma.sql`AND i.beat_id = ${run.beatId}::uuid` : Prisma.empty}`;
     const unplanned = Prisma.sql`
-      SELECT 'v|' || v.id, v.user_id, v.planned_date, 'UNPLANNED', v.customer_id, NULL::uuid, vv.id IS NOT NULL, NULL,
-             NULL, NULL::int, NULL::uuid, ${ofVisit}
-        FROM visits v LEFT JOIN vv ON vv.id = v.id
+      SELECT 'v|' || v.id, v.user_id, v.planned_date, 'UNPLANNED', v.customer_id, NULL::uuid, COALESCE(${countedVisitSql}, FALSE), NULL,
+             NULL, NULL::int, NULL::uuid, ${all ? ofVisit : Prisma.sql`${later}, v.id::text`}
+        FROM visits v
        WHERE ${unplannedSql(run)}`;
     return Prisma.sql`
       WITH ${countedItemsCte(
         await livePlanKeys(tx),
         Prisma.sql`plan_items i`,
         Prisma.sql`AND i.item_type = 'VISIT' AND ${inDays(run, Prisma.sql`i.date`)} ${among(run, Prisma.sql`i.user_id`)}`,
+        isFew(run),
       )},
-      ${countedVisitsCte(Prisma.sql`visits v`, Prisma.sql`AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}`)}
+      ${doneCte}
       SELECT x.key, x.user_id, x.day, x.kind, x.customer, (SELECT b.name FROM beats b WHERE b.id = x.beat_id) AS beat,
              x.counted, x.planned_time, x.item_state, x.planned_no, x.visit_state, x.check_in, x.check_out, x.minutes,
              x.outcome, x."__item"::text AS "__item", x."__visit"
@@ -362,7 +377,16 @@ const planItems: ReportDataset = {
        WHERE TRUE ${counted === undefined ? Prisma.empty : Prisma.sql`AND x.counted = ${counted}`}`;
   },
   async late(run, tx, rows) {
-    const visits = rows.flatMap((r) => (r.values.check_in ? [r.values.__visit as string] : []));
+    const items = rows.flatMap((r) => (r.values.__item as string | null) ?? []);
+    const alone = rows.flatMap((r) => (r.values.__item ? [] : (r.values.__visit as string)));
+    type OfVisit = Record<(typeof OF_VISIT)[number] | '__visit', unknown> & { key: string };
+    const found = await tx.$queryRaw<OfVisit[]>`
+      SELECT i.id::text AS key, ${plannedTime} AS planned_time, ${ofVisit}
+        FROM plan_items i ${dayCopySql} ${visitOfItemSql} WHERE i.id = ANY(${items}::uuid[])
+      UNION ALL SELECT v.id::text, NULL, ${ofVisit} FROM visits v WHERE v.id = ANY(${alone}::uuid[])`;
+    const visitOf = new Map(found.map(({ key, ...x }) => [key, x]));
+    for (const r of rows) Object.assign(r.values, visitOf.get((r.values.__item ?? r.values.__visit) as string));
+    const visits = found.flatMap((x) => (x.check_in ? [x.__visit as string] : []));
     const tz = run.c.timezone;
     const day = (at: string) => Prisma.sql`(${raw(at)} AT TIME ZONE ${tz})::date`;
     // the place of the visit among all visits that the person began on that day, planned or not
@@ -371,7 +395,6 @@ const planItems: ReportDataset = {
                AND w.check_in_at >= (${day('v.check_in_at')}::timestamp AT TIME ZONE ${tz})
                AND (w.check_in_at, w.id) <= (v.check_in_at, v.id))::int AS n
         FROM visits v WHERE v.id = ANY(${visits}::uuid[])`;
-    const items = rows.flatMap((r) => (r.values.__item as string | null) ?? []);
     // where the work is now: its latest later item, or the record that still waits for a plan
     const moves = await tx.$queryRaw<{ id: string; to: string; name: string | null }[]>`
       SELECT i.id::text, m.date::text AS "to", u.full_name AS name
@@ -402,7 +425,12 @@ const planItems: ReportDataset = {
 
 /** Visit `v` of the period that no plan item points at, in any state (RPT-09, RPT-12) */
 export const unplannedSql = (run: ReportRun): Prisma.Sql => Prisma.sql`v.deleted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM plan_items vpi WHERE vpi.visit_id = v.id AND vpi.deleted_at IS NULL)
+  AND ${
+    // of few visits each is looked up: joined, PostgreSQL reads all plan items ever made. Of everybody's that is quicker
+    isFew(run)
+      ? Prisma.sql`(SELECT TRUE FROM plan_items vpi WHERE vpi.visit_id = v.id AND vpi.deleted_at IS NULL LIMIT 1) IS NULL`
+      : Prisma.sql`NOT EXISTS (SELECT 1 FROM plan_items vpi WHERE vpi.visit_id = v.id AND vpi.deleted_at IS NULL)`
+  }
   AND ${inDays(run, Prisma.sql`v.planned_date`)} ${among(run, Prisma.sql`v.user_id`)}`;
 
 // ───────────────────────────── RPT-22 ─────────────────────────────

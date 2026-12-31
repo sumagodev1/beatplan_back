@@ -1,5 +1,6 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '../../../generated/prisma/client.js';
+import { statesSql } from '../../facts/counted-sql.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { among, inDays, ReportDatasets } from '../report-datasets.js';
 import { dailyFacts, summaryGap } from '../report-facts.js';
@@ -159,9 +160,8 @@ const activityDays = (engine: FigureEngine): ReportDataset => ({
                      FROM expense_claims cl JOIN expense_items i ON i.claim_id = cl.id
                     WHERE cl.deleted_at IS NULL AND cl.submitted_at IS NOT NULL AND i.date BETWEEN ${from}::date AND ${to}::date
                       ${among(run, Prisma.sql`cl.user_id`)}
-                      AND NOT EXISTS (SELECT 1 FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') st
-                                       WHERE wd.key = 'expense_claim' AND wd.version = cl.workflow_version
-                                         AND st ->> 'code' = cl.status AND st ->> 'category' = 'CANCELLED')
+                      AND NOT EXISTS (SELECT 1 FROM (${statesSql('expense_claim', 'CANCELLED')}) c
+                                       WHERE c.version = cl.workflow_version AND c.code = cl.status)
                     GROUP BY 1, 2) ex ON ex.user_id = f.user_id AND ex.date = f.date`;
     return Prisma.sql`SELECT x.* FROM (${row}) x ${run.own.no_visits === true ? Prisma.sql`WHERE x.no_visits` : Prisma.empty}`;
   },

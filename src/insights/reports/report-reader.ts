@@ -78,9 +78,14 @@ const pattern = (q: string | undefined): string | null => (q ? `%${q.replace(/[\
 /** Are the rows of this run made once per answer? */
 const isOnce = (ds: ReportDataset, run: ReportRun): boolean =>
   typeof ds.once === 'function' ? ds.once(run) : !!ds.once;
-/** Does the dataset ask for hash joins? */
-const asksHashed = (ds: ReportDataset, run: ReportRun): boolean =>
-  typeof ds.hashed === 'function' ? ds.hashed(run) : !!ds.hashed;
+/**
+ * Hash joins only? Without statistics PostgreSQL thinks that the rows of many people are few, and joins them one by one,
+ * which never ends. Not for one person or one customer: the join with them has no condition left, only a nested loop can
+ * do it, and beside the cost of a forbidden one PostgreSQL no longer tells a good index from a bad one.
+ */
+const isHashed = (ds: ReportDataset, run: ReportRun): boolean =>
+  isOnce(ds, run) ||
+  (!run.filters.userId && !run.customerId && ds.subject !== 'CUSTOMER' && (ds.hashed?.(run) ?? true));
 /** The rows of a run as SQL, and whether the statements over them use hash joins only (`ReportDataset.hashed`) */
 export type ReportRows = { sql: Prisma.Sql; hashed: boolean };
 const orderBy = (terms: readonly OrderTerm[]): Prisma.Sql =>
@@ -254,13 +259,9 @@ export class ReportReader {
          AND ${kept} AND ${finds(...person, ...texts)}
          ${run.includeInactive ? Prisma.empty : Prisma.sql`AND u.status = 'ACTIVE'`}`;
     const after = ds.after?.(run);
-    // everybody: so many rows are joined with the people and customers that a wrong guess never ends. One person: the join
-    // with this person has no condition left, only a nested loop can do it, and beside the cost of a forbidden one
-    // PostgreSQL no longer tells a good index from a bad one
-    const many = !byCustomer && (only === null || asksHashed(ds, run));
     return {
       sql: after ? Prisma.sql`SELECT z.* FROM (${rows}) z WHERE ${after.where(at('z', after.column))}` : rows,
-      hashed: isOnce(ds, run) || (many && !run.filters.userId),
+      hashed: isHashed(ds, run),
     };
   }
 
@@ -726,6 +727,17 @@ export class ReportReader {
        WHERE r."__row" ${o.after ? Prisma.sql`AND ${this.behind(terms, o.after)}` : Prisma.empty}
        ORDER BY ${orderBy(terms)}
        LIMIT ${o.limit} OFFSET ${o.offset ?? 0}`;
+  }
+
+  /** Everybody with a row. */
+  async people(tx: Tx, rows: ReportRows): Promise<string[]> {
+    const list = await this.hashed(
+      tx,
+      rows.hashed,
+      () => tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT r.user_id::text AS id FROM (${rows.sql}) r WHERE r."__row" AND r.user_id IS NOT NULL`,
+    );
+    return list.map((r) => r.id);
   }
 
   /** The next rows of an export; `after` = where the batch before ended. */
