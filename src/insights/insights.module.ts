@@ -51,6 +51,7 @@ import { ReportReader } from './reports/report-reader.js';
 import { ReportSettingsController, ReportsController } from './reports/reports.controller.js';
 import { ReportSettingsService } from './reports/report-settings.service.js';
 import { ReportsService } from './reports/reports.service.js';
+import { TargetShortfall } from './shortfall.js';
 
 /** Phase 11 — Insights (PHASE11_CONTRACT). B3a: KPI definitions and the measure catalogue; B3b, B3d: daily and period facts (marks, job steps, past days, retention); B4a: figures from them; B5: dashboards; B6a: reports; B7a: export frame; B9: calendar and map. */
 @Module({
@@ -72,6 +73,7 @@ import { ReportsService } from './reports/reports.service.js';
     MobileMapController,
   ],
   providers: [
+    TargetShortfall,
     KpiDefinitionsService,
     FactsService,
     PeriodFactsService,
