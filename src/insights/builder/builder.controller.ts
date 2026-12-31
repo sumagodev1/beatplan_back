@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
-import { parseOrThrow } from '../../common/validation/parse.js';
+import { PlainParam, parseOrThrow } from '../../common/validation/parse.js';
 import { BuilderQueryRequest, BuilderValuesQuery } from '../../contracts/builder.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../../openapi/api-docs.js';
 import { authzOf } from '../../rbac/assert-permission.js';
@@ -49,7 +49,7 @@ export class BuilderController {
       'FORBIDDEN or MODULE_NOT_ENABLED: a key or module of the dataset is missing',
   })
   @ApiEnvelope('BuilderDataset')
-  async describe(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('key') key: string) {
+  async describe(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('key', PlainParam) key: string) {
     return this.builder.describe(auth, authzOf(req), await modulesOf(this.entitlements, req), key);
   }
 
@@ -64,7 +64,7 @@ export class BuilderController {
   async values(
     @Auth() auth: AuthContext,
     @Req() req: GuardedRequest,
-    @Param('key') key: string,
+    @Param('key', PlainParam) key: string,
     @Query() query: unknown,
   ) {
     const q = parseOrThrow(BuilderValuesQuery, query);

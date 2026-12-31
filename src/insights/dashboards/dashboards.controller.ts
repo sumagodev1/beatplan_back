@@ -4,7 +4,7 @@ import { RequestContext } from '../../common/context/request-context.js';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { RequireChannel } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
-import { parseOrThrow, uuidParam } from '../../common/validation/parse.js';
+import { PlainParam, parseOrThrow, uuidParam } from '../../common/validation/parse.js';
 import {
   DashboardChoiceRequest,
   DashboardResetRequest,
@@ -52,7 +52,7 @@ export class DashboardsController {
   @Get(':key')
   @ApiOperation({ summary: 'Layout of one dashboard: only cards I may see, in my order, with my period' })
   @ApiEnvelope('DashboardLayout')
-  async layout(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('key') key: string) {
+  async layout(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('key', PlainParam) key: string) {
     return this.dashboards.layout(await callerOf(this.entitlements, auth, req), key);
   }
 
@@ -77,7 +77,7 @@ export class DashboardsController {
   async choose(
     @Auth() auth: AuthContext,
     @Req() req: GuardedRequest,
-    @Param('key') key: string,
+    @Param('key', PlainParam) key: string,
     @Body() body: unknown,
   ) {
     const input = parseOrThrow(DashboardChoiceRequest, body);
@@ -127,7 +127,7 @@ export class DashboardAdminController {
   @Get(':key')
   @ApiOperation({ summary: 'One dashboard with its cards and the catalogue of cards that can be added' })
   @ApiEnvelope('DashboardTemplate')
-  get(@Auth() auth: AuthContext, @Param('key') key: string) {
+  get(@Auth() auth: AuthContext, @Param('key', PlainParam) key: string) {
     return this.dashboards.get(auth, key);
   }
 
@@ -135,7 +135,7 @@ export class DashboardAdminController {
   @ApiOperation({ summary: 'Change name, state and cards; the complete list of cards; version + reason, audited' })
   @ApiZodBody('DashboardTemplateUpdateRequest')
   @ApiEnvelope('DashboardTemplate')
-  update(@Auth() auth: AuthContext, @Param('key') key: string, @Body() body: unknown) {
+  update(@Auth() auth: AuthContext, @Param('key', PlainParam) key: string, @Body() body: unknown) {
     return this.dashboards.update(auth, key, parseOrThrow(DashboardTemplateUpdateRequest, body));
   }
 
@@ -144,7 +144,7 @@ export class DashboardAdminController {
   @ApiOperation({ summary: 'Back to the default; version + reason, audited' })
   @ApiZodBody('DashboardResetRequest')
   @ApiEnvelope('DashboardTemplate')
-  reset(@Auth() auth: AuthContext, @Param('key') key: string, @Body() body: unknown) {
+  reset(@Auth() auth: AuthContext, @Param('key', PlainParam) key: string, @Body() body: unknown) {
     return this.dashboards.reset(auth, key, parseOrThrow(DashboardResetRequest, body));
   }
 }

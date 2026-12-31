@@ -265,7 +265,7 @@ export const ReportQueryResult = z
 
 // ───────────────────────────── saved views (§5.4) ─────────────────────────────
 
-const ViewName = z.string().trim().min(1).max(120);
+const ViewName = PlainText.trim().min(1).max(120);
 /** STANDARD: a standard report with its columns and filters, as its run request without paging */
 export const StandardViewQuery = z
   .object({
@@ -281,7 +281,7 @@ export const SavedViewWrite = z
   .discriminatedUnion('source', [
     z.object({ source: z.literal('BUILDER'), name: ViewName, query: ReportQuery }).strict(),
     z
-      .object({ source: z.literal('STANDARD'), name: ViewName, report: z.string().max(32), query: StandardViewQuery })
+      .object({ source: z.literal('STANDARD'), name: ViewName, report: PlainText.max(32), query: StandardViewQuery })
       .strict(),
   ])
   .meta({ id: 'SavedViewWrite' });
