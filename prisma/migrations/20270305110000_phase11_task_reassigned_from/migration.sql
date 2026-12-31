@@ -1,4 +1,4 @@
--- Phase 11 (P11-C97): who a task was taken away from, asked by every phone at each sync. As a column, because below
+-- Phase 11 (P11-C102): who a task was taken away from, asked by every phone at each sync. As a column, because below
 -- row-level security no index serves a condition with ->> ; it replaces the index on the expression.
 -- LOCKS: adding the column writes the table anew; nobody reads or writes the history of tasks meanwhile.
 SET lock_timeout = '10s';
