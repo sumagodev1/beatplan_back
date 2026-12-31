@@ -68,6 +68,9 @@ export function refuseReport(r: Refusal): AppError {
   });
 }
 
+/** An opening that shows the caller's own work and nothing else */
+export const onlyOwn = (v: Visible): boolean => v.grants.every((g) => g.scope === 'OWN');
+
 /** May the caller see this column at all? A key of its own is needed whatever opened the report (but `byDataView`). */
 export const columnOpen = (c: ColumnDef, v: Viewer): boolean =>
   !c.off &&
@@ -185,7 +188,7 @@ export class ReportAccess {
    * their own work the node they are placed at, as on the screen of the targets. No figure of it is open to them.
    */
   target(open: readonly Visible[], node: Prisma.Sql, today: IsoDay): Prisma.Sql {
-    const own = open.filter((v) => v.grants.every((g) => g.scope === 'OWN'));
+    const own = open.filter(onlyOwn);
     const placed = own.map(
       (v) => Prisma.sql`${node} IN (SELECT a.node_id FROM node_user_assignments a
          WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${REPORTING_TREE} AND ${validOn('a', today)})`,

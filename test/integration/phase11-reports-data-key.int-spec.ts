@@ -535,6 +535,9 @@ describeDb(
         expect(names(r)).toEqual(['East']);
         const shown = ['target', 'planned', 'actual', 'gap', 'achievement_pct'];
         expect(shown.map((k) => at(row(r, 'East'), k))).toEqual(['20.00', ...shown.slice(1).map(() => 'NOT_OPEN')]);
+        // with a wider scope the plan is open: empty means that nothing is planned (kilometres need the key for locations)
+        const wide = await run('data', 'RPT-23', { filters: { target_type: [types.km] } });
+        expect(['planned', 'actual'].map((k) => at(row(wide, 'East'), k))).toEqual(['-', 'NOT_OPEN']);
       });
     });
 
