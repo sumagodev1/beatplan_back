@@ -126,6 +126,13 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
         places: [['ORG_REPORTING', org.n.RX1!]],
         grants: [{ scope: sub, keys: [...BUILDER, ...FILE, ...ENTITY] }],
       },
+      // the assets, not their orders
+      asset: {
+        name: 'Rvw asset',
+        mobile: '9000009316',
+        places: [],
+        grants: [{ scope: 'ORG', keys: [...BUILDER, 'entity.revasset.view'] }],
+      },
       other: { name: 'Rvw other', mobile: '9000009312', places: [], grants: [{ scope: 'ORG', keys: all }] },
       lead: {
         name: 'Rvw lead',
@@ -350,6 +357,36 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
     const r = await post('sub', '/reports/exports', { source: { view: v.id }, format: 'CSV', locale: 'en' });
     expect(r.status).toBe(403);
     expect(JSON.stringify(r.body)).not.toContain('Rvw private');
+
+    // somebody who may not open the orders: every value of the rollup's filters is hidden, as for a dataset gone
+    const hidden = filters.map((x) => ({ ...x, value: { hidden: true } }));
+    expect(await seen('asset')).toEqual(hidden);
+
+    // a field removed from the form since: what it held is shown to nobody but the owner (query and rollups)
+    const gone = { field: 'data.gone', op: 'eq', value: 'Rvw gone' };
+    const row = await h.owner.savedReportView.findUniqueOrThrow({ where: { id: v.id } });
+    const stored = row.query as { filters?: object[]; rollups: { filters: object[] }[] };
+    await h.owner.savedReportView.update({
+      where: { id: v.id },
+      data: {
+        query: {
+          ...stored,
+          filters: [...(stored.filters ?? []), gone],
+          rollups: [{ ...stored.rollups[0]!, filters: [...stored.rollups[0]!.filters, gone] }],
+        } as never,
+      },
+    });
+    const both = async (who: string) => {
+      const b = await get(who, `/reports/views/${v.id}`);
+      expect(b.status, JSON.stringify(b.body)).toBe(200);
+      const qq = (b.body.data as { query: { filters: unknown[]; rollups: { filters: unknown[] }[] } }).query;
+      return [qq.filters.at(-1), qq.rollups[0]!.filters.at(-1)];
+    };
+    expect(await both('org')).toEqual([gone, gone]);
+    const masked = { ...gone, value: { hidden: true } };
+    expect(await both('sub')).toEqual([masked, masked]);
+    expect(await both('asset')).toEqual([masked, masked]);
+    expect(JSON.stringify((await get('asset', `/reports/views/${v.id}`)).body)).not.toContain('Rvw gone');
   }, 120_000);
 
   it('related records of a rollup: their owners are noted with an opening of their own', async () => {
@@ -410,6 +447,33 @@ describeDb('Phase 11 B8 — files of builder views, review', () => {
       expect(r.body.error.details).toEqual(
         expect.arrayContaining([expect.objectContaining({ path: 'rollups.0.field', code: 'AGGREGATE_NOT_ALLOWED' })]),
       );
+    }
+    // nor does the builder offer one: with the key of positions the record's own lat and lng are fields, a relation's not
+    const { tenantId } = org;
+    const roles = await h.owner.userRole.findMany({ where: { tenantId, userId: ids.roll }, select: { roleId: true } });
+    const role = await h.owner.role.findFirstOrThrow({
+      where: { id: { in: roles.map((r) => r.roleId) }, permissionKeys: { has: 'entity.revasset.view' } },
+    });
+    await h.owner.role.update({
+      where: { id: role.id },
+      data: { permissionKeys: [...role.permissionKeys, 'gps.timeline.view'] },
+    });
+    await h.owner.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
+    try {
+      const meta = await get('roll', '/reports/datasets/record:revasset');
+      expect(meta.status, JSON.stringify(meta.body)).toBe(200);
+      const data = meta.body.data as {
+        fields: { key: string }[];
+        relations: { key: string; fields: { key: string }[] }[];
+      };
+      expect(data.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['lat', 'lng']));
+      const rel = data.relations.find((r) => r.key === 'revorder.asset')!;
+      expect(rel.fields.map((f) => f.key)).toEqual(expect.arrayContaining(['data.amount']));
+      expect(rel.fields.map((f) => f.key)).not.toContain('lat');
+      expect(rel.fields.map((f) => f.key)).not.toContain('lng');
+    } finally {
+      await h.owner.role.update({ where: { id: role.id }, data: { permissionKeys: role.permissionKeys } });
+      await h.owner.tenant.update({ where: { id: tenantId }, data: { authzVersion: { increment: 1 } } });
     }
   }, 60_000);
 });

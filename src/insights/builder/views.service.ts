@@ -29,7 +29,7 @@ import { idsOutside } from './builder-scope.js';
 import { BuilderTexts } from './builder-texts.js';
 import type { DatasetDef, FieldDef } from './builder-types.js';
 import { BuilderService, type BuilderContext } from './builder.service.js';
-import { fieldOpen, loadDatasets } from './catalogue.js';
+import { datasetOpen, fieldOpen, loadDatasets } from './catalogue.js';
 import type { Query } from './query-plan.js';
 import { ensureSystemViews, viewName } from './system-views.js';
 
@@ -245,7 +245,10 @@ export class ViewsService {
       const rel = d.relations?.find((x) => x.key === r.relation);
       return rel ? (all.find((x) => x.key === rel.dataset) ?? null) : null;
     };
-    const rds = q.rollups.map(related);
+    // a related dataset the person may not open counts as gone: its filter values are hidden (P11-B140)
+    const rds = q.rollups
+      .map(related)
+      .map((rd) => (rd && datasetOpen(rd, m.viewer, PERM.reportStandardView, !row.isSystem) ? rd : null));
     const texts = await BuilderTexts.load(tx, m.language, [d, ...rds.filter((x): x is DatasetDef => x !== null)]);
     const dropped: string[] = [];
     const filters = await this.maskFilters(tx, m, d, q.filters ?? [], owner, texts, 'filters', dropped);
@@ -284,8 +287,17 @@ export class ViewsService {
     const filters: Query['filters'] = [];
     for (const [i, x] of list.entries()) {
       const f = byKey.get(x.field);
-      if (!f || x.value === undefined) {
+      if (x.value === undefined) {
         filters.push(x);
+        continue;
+      }
+      // a field no longer in the dataset (removed from its form): nobody knows what it held, only the owner sees it
+      if (!f) {
+        if (owner) filters.push(x);
+        else {
+          filters.push({ ...x, value: HIDDEN as never });
+          dropped.push('a field');
+        }
         continue;
       }
       const open = fieldOpen(f, m.viewer);

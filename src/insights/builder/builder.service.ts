@@ -174,7 +174,8 @@ export class BuilderService {
       const all = await loadDatasets(tx);
       const related = (d.relations ?? []).flatMap((r) => {
         const rd = all.find((x) => x.key === r.dataset);
-        return rd && datasetOpen(rd, c.viewer, PERM.reportBuilderUse) ? [{ r, rd }] : [];
+        // no positions in a rollup (§4.2d): a location dataset is not offered as a relation
+        return rd && !rd.location && datasetOpen(rd, c.viewer, PERM.reportBuilderUse) ? [{ r, rd }] : [];
       });
       const texts = await BuilderTexts.load(tx, c.language, [d, ...related.map((x) => x.rd)]);
       const fields = d.fields.filter((f) => fieldOpen(f, c.viewer));
@@ -195,7 +196,9 @@ export class BuilderService {
           key: r.key,
           label: texts.text(r.labels),
           dataset: rd.key,
-          fields: rd.fields.filter((f) => fieldOpen(f, c.viewer)).map((f) => this.fieldMeta(f, texts)),
+          fields: rd.fields
+            .filter((f) => f.sensitivity !== 'LOCATION' && fieldOpen(f, c.viewer))
+            .map((f) => this.fieldMeta(f, texts)),
         })),
         ageing: d.fields.some((f) => f.key === 'days_in_state'),
       };
