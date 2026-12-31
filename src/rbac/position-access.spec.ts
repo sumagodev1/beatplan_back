@@ -194,6 +194,48 @@ describe('place of other people at check-in (§4.2d)', () => {
     });
   });
 
+  it('coordinates written as text or as a list are positions too (rows already stored); other texts stay', () => {
+    expect(
+      hidePositions({
+        siteLat: '18.52',
+        siteLng: ' 73.85 ',
+        at: { lat: '18.52', lng: '73.85' },
+        evidence: { fileIds: ['f1'], lat: [18.52], lng: ['73.85'] },
+        points: [{ latitude: '18.52', longitude: '73.85', time: '10:00' }],
+        g: { lat: '18.52', long: '73.85', note: 'x' },
+      }),
+    ).toEqual({
+      value: {
+        siteLat: null,
+        siteLng: null,
+        // a place with text coordinates is a place field: hidden whole
+        at: null,
+        evidence: { fileIds: ['f1'], lat: null, lng: null },
+        points: [{ latitude: null, longitude: null, time: '10:00' }],
+        g: { lat: null, long: null, note: 'x' },
+      },
+      hidden: true,
+    });
+    // texts that are no number, empty texts, lists of other things, and ordinary fields stay as they are
+    const ordinary = {
+      lat: 'north gate',
+      lng: '',
+      siteLat: 'n/a',
+      accuracy: 'good',
+      gLat: ['a', 'b'],
+      empty: { lat: [], lng: {} },
+      long: '42',
+      amount: '18.52',
+      distanceKm: '12.5',
+      remarks: '18.52, 73.85',
+      plan: 'Latitude 18',
+      salon: '12',
+      catalog: '3',
+      blong: '4',
+    };
+    expect(hidePositions(ordinary)).toEqual({ value: ordinary, hidden: false });
+  });
+
   it('phones reload once, each person at a time of its own within the window, the same time for the same person', () => {
     const slots = ['u1', 'u2', 'u3', 'u4'].map((u) => reloadSlotMs('t1', u, 24));
     expect(new Set(slots).size).toBe(4);

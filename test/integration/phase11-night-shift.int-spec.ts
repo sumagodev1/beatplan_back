@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AttendanceService } from '../../src/attendance/attendance.service.js';
+import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { localInstant } from '../../src/attendance/attendance-rules.js';
 import { addDays, dayToDate } from '../../src/common/dates.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
@@ -316,6 +317,131 @@ describeDb('Phase 11 — a night shift counts as one day', () => {
     await setGps({ workWindowOnly: true, trackingStart: '09:00', trackingEnd: '19:00' });
     await attend(SAT, at(SAT, '08:30'), at(SUN, '12:00'));
     expect(await kept(at(SAT, '08:45'), at(SAT, '10:00'), at(SUN, '10:00'))).toEqual([`${SAT} 10:00`]);
+  });
+
+  describe('the gaps of a closed morning begin at its first hour (as the expected minutes)', () => {
+    // the facts job writes the daily summaries of these days: the tests after these count their own
+    afterEach(async () => {
+      await h.owner.locationDailySummary.deleteMany({ where: { tenantId: A.tenantId } });
+    });
+    const hhmm = (ms: number) =>
+      new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(
+        new Date(ms),
+      );
+    /** the facts of the day again, as the job writes them (rule of the day with `notBefore`, stored gaps) */
+    const facts = async (day: string) => {
+      await h.owner
+        .$executeRaw`UPDATE kpi_daily_facts SET tracking_rule = NULL, tracking_gaps = NULL WHERE tenant_id = ${A.tenantId}::uuid AND date = ${day}::date`;
+      await h.owner
+        .$executeRaw`INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason) VALUES (${A.tenantId}::uuid, ${A.userId}::uuid, ${day}::date, 'test')`;
+      const job = h.app.get(InsightsFactsJob);
+      const dirty = () =>
+        h.owner.kpiDirtyMark.count({ where: { tenantId: A.tenantId, userId: A.userId, date: dayToDate(day) } });
+      for (let k = 0; k < 30 && (await dirty()); k++)
+        await job.runTenant(A.tenantId, { day: A.today, hhmm: '10:00', only: ['marks'] });
+      expect(await dirty()).toBe(0);
+    };
+    const stored = async (day: string) => {
+      const [f] = await h.owner.$queryRaw<{ gaps: [number, number][] | null }[]>`
+        SELECT tracking_gaps AS gaps FROM kpi_daily_facts
+         WHERE tenant_id = ${A.tenantId}::uuid AND user_id = ${A.userId}::uuid AND date = ${day}::date AND edition = 'LIVE'`;
+      return f!.gaps?.map(([a, b]) => `${hhmm(Number(a))}-${hhmm(Number(b))}`) ?? null;
+    };
+    const timeline = async (day: string) => {
+      const web = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+      const t = await h.http().get(`${api}/admin/tracking/timeline?userId=${A.userId}&date=${day}`).set(web.headers);
+      expect(t.status).toBe(200);
+      return (t.body.data as { gaps: { from: string; to: string }[] }).gaps.map(
+        (g) => `${hhmm(Date.parse(g.from))}-${hhmm(Date.parse(g.to))}`,
+      );
+    };
+    /** RPT-07 of the day: gaps, longest gap, GPS off; from the stored gaps, and calculated when none are stored */
+    const report = async (day: string) => {
+      const web = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
+      const one = async () => {
+        const r = await h
+          .http()
+          .post(`${api}/reports/RPT-07/run`)
+          .set(web.headers)
+          .send({
+            filters: { period: { from: day, to: day }, userId: A.userId },
+            columns: ['day', 'person', 'gaps', 'longest_gap', 'gps_off'],
+            pageSize: 100,
+          });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        return (r.body.data as { rows: { cells: Record<string, unknown> }[] }).rows.map((x) =>
+          [x.cells.gaps, x.cells.longest_gap, x.cells.gps_off].join(' '),
+        );
+      };
+      const fromStored = await one();
+      await h.owner
+        .$executeRaw`UPDATE kpi_daily_facts SET tracking_gaps = NULL WHERE tenant_id = ${A.tenantId}::uuid AND date = ${day}::date`;
+      expect(await one()).toEqual(fromStored);
+      return fromStored;
+    };
+
+    it('check-in 01:00 on the morning after the weekly off, nothing taken before 06:00', async () => {
+      await setGps(NIGHT);
+      // check-out 06:10: ten minutes, no gap (it was 01:00 to 06:10)
+      await attend(MON, at(MON, '01:00'), at(MON, '06:10'), at(MON, '06:00'));
+      expect(await kept(at(MON, '02:00'), at(MON, '05:00'))).toEqual([]);
+      await facts(MON);
+      expect(await stored(MON)).toEqual([]);
+      expect(await timeline(MON)).toEqual([]);
+      expect(await report(MON)).toEqual(['0 0 0']);
+
+      // check-out 07:00: one gap of 60 minutes from 06:00 (it was 360 from 01:00); the location switched off from 01:30
+      // to 06:30 counts from 06:00 too
+      await clean();
+      await attend(MON, at(MON, '01:00'), at(MON, '07:00'), at(MON, '06:00'));
+      expect(await kept(at(MON, '02:00'), at(MON, '05:00'))).toEqual([]);
+      await h.owner.trackingAlert.deleteMany({ where: { tenantId: A.tenantId } });
+      await h.owner.trackingAlert.create({
+        data: {
+          tenantId: A.tenantId,
+          userId: A.userId,
+          kind: 'GPS_OFF',
+          startedAt: at(MON, '01:30'),
+          endedAt: at(MON, '06:30'),
+        },
+      });
+      try {
+        await facts(MON);
+        expect(await stored(MON)).toEqual(['06:00-07:00']);
+        expect(await timeline(MON)).toEqual(['06:00-07:00']);
+        expect(await report(MON)).toEqual(['1 60 30']);
+      } finally {
+        await h.owner.trackingAlert.deleteMany({ where: { tenantId: A.tenantId } });
+      }
+    }, 240_000);
+
+    it('with the step "start field work" they begin at the start, as the expected minutes', async () => {
+      const org = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
+      await setGps(NONE);
+      const pd = (await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } })).policyDefaults as Record<
+        string,
+        Prisma.InputJsonObject
+      >;
+      await h.owner.tenant.update({
+        where: { id: A.tenantId },
+        data: { policyDefaults: { ...pd, attendance: { ...(pd.attendance ?? {}), startFieldWorkStep: true } } },
+      });
+      try {
+        const { id } = await attend(SAT, at(SAT, '09:00'), at(SAT, '12:00'));
+        await h.owner.attendanceDay.update({ where: { id }, data: { fieldWorkStartedAt: at(SAT, '10:00') } });
+        expect(await kept(at(SAT, '11:00'))).toEqual([`${SAT} 11:00`]);
+        await facts(SAT);
+        // 10:00 to 11:00 and 11:00 to 12:00 (it was 09:00 to 11:00, 120 minutes)
+        expect(await stored(SAT)).toEqual(['10:00-11:00', '11:00-12:00']);
+        expect(await timeline(SAT)).toEqual(['10:00-11:00', '11:00-12:00']);
+        expect(await report(SAT)).toEqual(['2 60 0']);
+      } finally {
+        await h.owner.tenant.update({
+          where: { id: A.tenantId },
+          data: { policyDefaults: org.policyDefaults as Prisma.InputJsonObject },
+        });
+      }
+    }, 240_000);
   });
 
   it('the positions after midnight keep their calendar date in the daily summary', async () => {

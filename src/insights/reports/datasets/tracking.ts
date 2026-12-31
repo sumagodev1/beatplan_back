@@ -5,7 +5,14 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
 import { PERM } from '../../../rbac/permission-keys.js';
-import { gapReasonsSql, gapsSql, storedGapsSql, storedInterval } from '../../../tracking/gaps.js';
+import {
+  gapReasonsSql,
+  gapStartSql,
+  gapsSql,
+  storedGapsSql,
+  storedInterval,
+  storedRuleSql,
+} from '../../../tracking/gaps.js';
 import { TrackingFacts } from '../../facts/sources/tracking-facts.js';
 import { type KpiFormula, ownMeasures } from '../../kpi/catalogue.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
@@ -196,7 +203,7 @@ async function liveGaps(run: ReportRun, tx: Tx, rawFrom: IsoDay, reasons: string
     since = day;
   }
   if (!since) return { since, users: [], days: [] };
-  const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedInterval('t')} AS sec ${due} AND t.date >= ${since}::date`;
+  const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedRuleSql('t')} ${due} AND t.date >= ${since}::date`;
   const hits = await tx.$queryRaw<{ user_id: string; day: string }[]>`
     SELECT DISTINCT g.user_id::text, g.day::text FROM (${gapReasonsSql(run.c, run.days, gapsSql(run.c, pairs))}) g
      WHERE g.reason = ANY(${reasons}::text[])`;
@@ -244,6 +251,8 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
     lateColumns: ['gaps', 'longest_gap', 'gap_reasons', 'gps_off'],
     extra: (run) => [
       '__sec',
+      '__nb',
+      '__fw',
       '__gaps',
       { key: '__why', of: 'compliance' },
       ...formulas(run).sums.map((_, i) => ({ key: `__t${i}`, of: 'compliance' })),
@@ -308,7 +317,9 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                    COALESCE(s.mock_count, 0) AS mock,
                    CASE WHEN s.id IS NULL THEN COALESCE(f."distance_km__r",
                      CASE WHEN f.date < ${summaryFrom}::date THEN 'RETENTION' END) END AS "mock__r",
-                   ${storedInterval('f')} AS "__sec", ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
+                   ${storedInterval('f')} AS "__sec", f.tracking_rule ->> 'notBefore' AS "__nb",
+                   COALESCE((f.tracking_rule ->> 'fieldWorkStep')::boolean, FALSE) AS "__fw",
+                   ${state(rawFrom)} AS "__gaps", ${open} AS "__open"
                    ${totals.length ? Prisma.join(totals, '') : Prisma.empty}
               FROM ${daily} f LEFT JOIN ${locationSummaries(run)} s ON s.user_id = f.user_id AND s.date = f.date
               ${hits ?? Prisma.empty}
@@ -325,8 +336,11 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
       return { compliance: { value: sql?.total ?? Prisma.sql`NULL::numeric`, reason: '__why' } };
     },
     async late(run, tx, rows) {
+      // the rule of the day as the stored gaps had it (`storedRuleSql`): the interval, `notBefore`, the step
       const pairsOf = (list: readonly RawRow[]) => Prisma.sql`SELECT * FROM unnest(${list.map((r) => r.userId)}::uuid[],
-        ${list.map((r) => r.day)}::date[], ${list.map((r) => Number(r.values.__sec))}::int[]) AS p(user_id, day, sec)`;
+        ${list.map((r) => r.day)}::date[], ${list.map((r) => Number(r.values.__sec))}::int[],
+        ${list.map((r) => (typeof r.values.__nb === 'string' ? r.values.__nb : null))}::text[],
+        ${list.map((r) => r.values.__fw === true)}::boolean[]) AS p(user_id, day, sec, nb, fw)`;
       const from = (x: string) => rows.filter((r) => r.values.__gaps === x);
       const pairs = pairsOf(rows);
       const gaps = await tx.$queryRaw<
@@ -342,19 +356,21 @@ const compliance = (engine: FigureEngine, facts: TrackingFacts, limits: { liveGa
                 JOIN kpi_daily_facts t ON t.user_id = p.user_id AND t.date = p.day AND t.edition = 'LIVE')`)}
               UNION ALL ${gapsSql(run.c, pairsOf(from('LIVE')))}`,
           )}) g GROUP BY 1, 2`;
-      // time with the location switched off between check-in and check-out; alerts that overlap count once
+      // time with the location switched off in the same window as the gaps (from its opening, `gapStartSql`, to
+      // check-out); alerts that overlap count once
       const off = await tx.$queryRaw<{ user_id: string; day: string; m: number }[]>`
         SELECT x.user_id::text, x.day::text, round(sum(extract(epoch FROM upper(x.r) - lower(x.r))) / 60)::int AS m
-          FROM (SELECT p.user_id, p.day, unnest(range_agg(tstzrange(GREATEST(al.started_at, a.check_in_at),
+          FROM (SELECT p.user_id, p.day, unnest(range_agg(tstzrange(GREATEST(al.started_at, w.s),
                          LEAST(COALESCE(al.ended_at, ${run.c.now}::timestamptz), w.e)))) AS r
                   FROM (${pairs}) p JOIN attendance_days a ON a.user_id = p.user_id AND a.date = p.day
                    AND a.deleted_at IS NULL AND a.check_in_at IS NOT NULL
-                 CROSS JOIN LATERAL (SELECT LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
+                 CROSS JOIN LATERAL (SELECT ${gapStartSql(run.c, 'p', 'a')} AS s,
+                         LEAST(COALESCE(a.check_out_at, ${run.c.now}::timestamptz),
                          ((p.day + 1)::timestamp AT TIME ZONE ${run.c.timezone})) AS e) w
                   JOIN tracking_alerts al ON al.user_id = p.user_id AND al.kind = 'GPS_OFF' AND al.started_at < w.e
                    -- an old upload could end an alert before it began: such a range does not exist
-                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, a.check_in_at)
-                 WHERE w.e > a.check_in_at
+                   AND COALESCE(al.ended_at, ${run.c.now}::timestamptz) > GREATEST(al.started_at, w.s)
+                 WHERE w.e > w.s
                  GROUP BY p.user_id, p.day) x GROUP BY 1, 2`;
       const gapOf = new Map(gaps.map((g) => [keyOf(g.user_id, g.day), g]));
       const offOf = new Map(off.map((o) => [keyOf(o.user_id, o.day), o.m]));

@@ -4,7 +4,7 @@ import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { visitInCategory } from '../visits/visit-states.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
-import { localInstant } from '../attendance/attendance-rules.js';
+import { fieldWorkOpenedAt, localInstant } from '../attendance/attendance-rules.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { lockFactPeople } from '../insights/facts/facts-locks.js';
 import { addDays, dateToDay, daysBetween, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
@@ -483,11 +483,20 @@ export class TrackingAdminService implements OnModuleInit {
       // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min)
       const gapMs = gapLimitSec(expectedIntervalSec(p)) * 1000;
       const gaps: { from: string; to: string; reason: 'NO_DATA' | 'OFFLINE' | 'GPS_OFF' }[] = [];
-      if (day?.checkInAt) {
-        const end = Math.min((day.checkOutAt ?? new Date()).getTime(), to.getTime());
+      // they begin where the expected minutes do: at the opening of field work, not before the day's first hour in
+      // which positions are taken (hours over midnight that began on a day off, `closedMornings`)
+      const now = new Date();
+      const opened = day ? fieldWorkOpenedAt(day, p.fieldWorkStep, todayIn(tz, now)) : null;
+      const notBefore = opened
+        ? (await this.tracking.closedMornings(tx, [{ userId: q.userId, day: q.date, p }])).get(`${q.userId}|${q.date}`)
+        : undefined;
+      const first = notBefore ? localInstant(q.date, notBefore, tz) : null;
+      const begin = opened && first && first > opened ? first : opened;
+      if (day && begin) {
+        const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
         const marks = [
-          day.checkInAt.getTime(),
-          ...raw.map((r) => r.t.getTime()).filter((t) => t >= day.checkInAt!.getTime() && t <= end),
+          begin.getTime(),
+          ...raw.map((r) => r.t.getTime()).filter((t) => t >= begin.getTime() && t <= end),
           end,
         ];
         for (let k = 1; k < marks.length; k++)

@@ -9,7 +9,7 @@ import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
 import { nearSql, TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
-import { gapsSql } from '../../src/tracking/gaps.js';
+import { gapsSql, storedRuleSql } from '../../src/tracking/gaps.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
 import { reportFile } from '../support/report-file.js';
@@ -232,7 +232,7 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
   };
 
   it('of a person only the positions of the asked day are read, not those of the whole month', async () => {
-    const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, 60 AS sec FROM kpi_daily_facts t
+    const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedRuleSql('t')} FROM kpi_daily_facts t
       WHERE t.edition = 'LIVE' AND t.date = ${RPT.before}::date`;
     const sql = gapsSql({ timezone: 'Asia/Kolkata', now: new Date(FIX.now) }, pairs);
     for (const x of await indexConditions(sql, 'location_samples', 'recorded_at')) {
