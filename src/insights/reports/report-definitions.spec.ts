@@ -3,8 +3,11 @@ import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ReportDatasets } from './report-datasets.js';
 import { ReportDefinitions } from './report-definitions.js';
+import type { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
 import { STANDARD_REPORTS } from '../../../prisma/seed-reports.js';
 import { type ColumnDef, type Labels, metersMisuse, type ReportDef } from './report-types.js';
+
+const noKeys = { load: () => Promise.resolve({ byKey: new Map() }) } as unknown as PermissionCatalogueService;
 
 describe('ReportDefinitions', () => {
   it('leaves a report out whose definition does not fit its dataset, and names it once in the log', async () => {
@@ -16,12 +19,13 @@ describe('ReportDefinitions', () => {
         defaultSort: { key: 'day', dir: 'ASC' },
         columns: [],
         filters: [],
+        viewKeys: [],
       });
       const tx = {
         reportDefinition: { findMany: () => Promise.resolve([row('RPT-98'), row('RPT-99')]) },
         reportSetting: { findMany: () => Promise.resolve([]) },
       } as unknown as Tx;
-      const d = new ReportDefinitions(new ReportDatasets());
+      const d = new ReportDefinitions(new ReportDatasets(), noKeys);
       expect(await d.load(tx)).toEqual([]);
       expect(await d.load(tx)).toEqual([]);
       expect(warn.mock.calls.map(([x]) => (x as { report: string }).report)).toEqual(['RPT-98', 'RPT-99']);
@@ -50,7 +54,7 @@ describe('ReportDefinitions', () => {
       ),
     );
     expect(datasets.complete(def)).toBe(true);
-    const texts = await new ReportDefinitions(datasets).texts({} as Tx, 'hi', [def]);
+    const texts = await new ReportDefinitions(datasets, noKeys).texts({} as Tx, 'hi', [def]);
     expect([...texts.values(def.columns[0]!)]).toEqual([
       ['b', 'बी'],
       ['a', 'Ay'],

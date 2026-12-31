@@ -36,13 +36,15 @@ export const exportKeys = (def: Pick<ReportDef, 'exportKeys'>): string[] => [PER
  * of the reporting tree and a part of the territory tree: in both).
  */
 export function reportSets(
-  def: Pick<ReportDef, 'module' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
+  def: Pick<ReportDef, 'module' | 'viewModules' | 'viewKeys' | 'openWithDataView' | 'exportKeys'>,
   v: Viewer,
   purpose: Purpose,
   /** Rows that are nodes of this tree (RPT-16, RPT-17, `LoadedReport.nodeTree`) */
   tree: string | null = null,
 ) {
-  if (!v.modules.has(def.module)) return { sets: [], refusal: { module: def.module } satisfies Refusal };
+  // also the modules of its view keys: they take those keys away, and `report.data.view` must not get around that
+  const off = [def.module, ...def.viewModules].find((m) => !v.modules.has(m));
+  if (off) return { sets: [], refusal: { module: off } satisfies Refusal };
   const standard = PERM.reportStandardView;
   const file = purpose === 'EXPORT' ? exportKeys(def) : [];
   const lacks = (keys: string[]) => keys.filter((k) => !v.permissions.has(k));

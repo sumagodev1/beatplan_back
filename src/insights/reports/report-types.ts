@@ -102,6 +102,8 @@ export type ReportDef = {
   term: string | null;
   group: { key: string; labels: Labels };
   module: string;
+  /** Modules of the view keys (the catalogue of keys): a report whose module is off opens for nobody, by no key (§4.1) */
+  viewModules: string[];
   viewKeys: string[];
   /** Keys that a file needs besides `report.export.run`; the scope of each of them narrows the file */
   exportKeys: string[];

@@ -133,6 +133,18 @@ describeDb(
             { scope: 'TERRITORY_SUBTREE', keys: ['report.data.view'] },
           ],
         },
+        // the other way round: own keys in the territory, the data key below East
+        turned: {
+          places: [
+            ['ORG_REPORTING', org.n.East!],
+            ['TERRITORY', f.nodes.area],
+          ],
+          grants: [
+            { scope: 'ORG', keys: STANDARD },
+            { scope: 'TERRITORY_SUBTREE', keys: OWN },
+            { scope: sub, keys: ['report.data.view'] },
+          ],
+        },
         // data of everybody, files of East only
         filer: {
           places: [['ORG_REPORTING', org.n.East!]],
@@ -296,28 +308,79 @@ describeDb(
       }
     });
 
-    it('the module of a figure must be on: its column is not offered, whoever asks', async () => {
-      const key = { tenantId_featureKey: { tenantId: org.tenantId, featureKey: 'tasks' } };
+    it('nothing chosen: a report of nodes starts at the node that is open in its own tree, whichever key opens it', async () => {
+      for (const [who, code, chosen] of [
+        ['both', 'RPT-17', { territoryNodeId: org.f.nodes.area }],
+        ['turned', 'RPT-16', { nodeId: org.n.East }],
+      ] as const) {
+        const first = await run(who, code);
+        const there = await run(who, code, { filters: chosen });
+        expect(first.rows, `${who} ${code}`).toEqual(there.rows);
+        // the same figures; only a chosen node is named in the line of the totals
+        const { node: _node, ...figures } = there.totals.cells;
+        expect(first.totals, `${who} ${code}`).toEqual({ ...there.totals, cells: figures });
+        // also with the figure of locations alone
+        const alone = { columns: ['node', 'target_achievement_pct'], filters: { target_type: [types.km] } };
+        expect((await post(who, code, alone)).status, `${who} ${code}`).toBe(200);
+      }
+    });
+
+    /** Switches a module of the organization off while `work` runs. */
+    const without = async (featureKey: string, work: () => Promise<void>) => {
+      const key = { tenantId_featureKey: { tenantId: org.tenantId, featureKey } };
       const again = () =>
         h.owner.tenant.update({ where: { id: org.tenantId }, data: { entitlementVersion: { increment: 1 } } });
-      expect(await columns('data', 'RPT-14')).toContain('task_completion_pct');
       await h.owner.tenantEntitlementOverride.upsert({
         where: key,
-        create: { tenantId: org.tenantId, featureKey: 'tasks', enabled: false, reason: 'test' },
+        create: { tenantId: org.tenantId, featureKey, enabled: false, reason: 'test' },
         update: { enabled: false },
       });
       await again();
       try {
+        await work();
+      } finally {
+        await h.owner.tenantEntitlementOverride.delete({ where: key });
+        await again();
+      }
+    };
+
+    it('a module of the report that is off closes it for the data key and for all own keys alike', async () => {
+      for (const [module, codes] of [
+        ['visits', ['RPT-05', 'RPT-14', 'RPT-16', 'RPT-17']],
+        ['customers', ['RPT-17']],
+        ['targets', ['RPT-23']],
+        ['attendance', ['RPT-05']],
+      ] as const)
+        await without(module, async () => {
+          for (const who of ['data', 'admin']) {
+            const list = (await get(who, '/reports')).body.data.reports as { code: string }[];
+            for (const code of codes) {
+              const label = `${module} off: ${who} ${code}`;
+              expect(
+                list.map((x) => x.code),
+                label,
+              ).not.toContain(code);
+              for (const r of [await get(who, `/reports/${code}`), await post(who, code)])
+                expect([r.status, r.body.error?.code, r.body.error?.details?.module], label).toEqual([
+                  403,
+                  'MODULE_NOT_ENABLED',
+                  module,
+                ]);
+            }
+          }
+        });
+    });
+
+    it('the module of a figure must be on: its column is not offered, whoever asks', async () => {
+      expect(await columns('data', 'RPT-14')).toContain('task_completion_pct');
+      await without('tasks', async () => {
         for (const who of ['data', 'admin']) {
           expect(await columns(who, 'RPT-14'), who).not.toContain('task_completion_pct');
           const r = await run(who, 'RPT-14', { columns: ['person', 'task_completion_pct'] });
           expect(r.columns.map((c) => c.key)).toEqual(['person']);
           for (const x of r.rows) expect(Object.keys(x.cells)).toEqual(['person']);
         }
-      } finally {
-        await h.owner.tenantEntitlementOverride.delete({ where: key });
-        await again();
-      }
+      });
     });
 
     it('never a figure from locations: the distance, a target of kilometres, a score with a component of them', async () => {
@@ -469,11 +532,8 @@ describeDb(
         expect([item.target, item.reason]).toEqual([20, 'NOT_OPEN']);
         const r = await run('own', 'RPT-23', { filters: { target_type: [types.visits] } });
         expect(names(r)).toEqual(['East']);
-        expect(['target', 'actual', 'gap'].map((k) => at(row(r, 'East'), k))).toEqual([
-          '20.00',
-          'NOT_OPEN',
-          'NOT_OPEN',
-        ]);
+        const shown = ['target', 'planned', 'actual', 'gap', 'achievement_pct'];
+        expect(shown.map((k) => at(row(r, 'East'), k))).toEqual(['20.00', ...shown.slice(1).map(() => 'NOT_OPEN')]);
       });
     });
 

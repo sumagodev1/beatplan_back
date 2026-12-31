@@ -187,7 +187,7 @@ export class TargetReports implements OnModuleInit {
     const reasons: Reasons = {};
     if (!item) {
       for (const k of VALUES) cells[k] = null;
-      for (const k of ON_ACTUAL) reasons[k] = 'NOT_OPEN';
+      for (const k of ['planned', ...ON_ACTUAL] as const) reasons[k] = 'NOT_OPEN';
       return { cells, reasons };
     }
     cells.target = two(item.target);
@@ -203,6 +203,8 @@ export class TargetReports implements OnModuleInit {
       // the actual is the caller's part and keeps its value
       for (const k of ['gap', 'achievement_pct'] as const) reasons[k] = 'PARTIAL';
     } else if (why) for (const k of ON_ACTUAL) if (cells[k] === null) reasons[k] = why;
+    // nothing of this subject is open: the empty planned value says so too, like the cells beside it
+    if (why === 'NOT_OPEN' && cells.planned === null) reasons.planned ??= why;
     return { cells, reasons };
   }
 

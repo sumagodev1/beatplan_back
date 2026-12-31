@@ -9,6 +9,7 @@ const viewer = (keys: string[], modules = ['attendance']) => ({
 });
 const def = {
   module: 'attendance',
+  viewModules: ['attendance'],
   viewKeys: ['att.record.view'],
   openWithDataView: true,
   exportKeys: ['att.record.export'],
@@ -81,6 +82,19 @@ describe('who opens a report', () => {
   it('a module that is off is named before any key', () => {
     const r = reportSets(def, viewer([S], []), 'VIEW');
     expect(refuseReport(r.refusal!)).toMatchObject({ code: 'MODULE_NOT_ENABLED', details: { module: 'attendance' } });
+  });
+
+  it('the module of a view key that is off closes the report for everybody, also with report.data.view (P11-B206)', () => {
+    const two = { ...def, module: 'customers', viewModules: ['customers', 'visits'], viewKeys: ['a', 'b'] };
+    for (const keys of [
+      [S, 'a', 'b'],
+      [S, 'a'],
+      [S, DATA],
+    ]) {
+      const r = reportSets(two, viewer(keys, ['customers']), 'VIEW');
+      expect(r).toEqual({ sets: [], refusal: { module: 'visits' } });
+    }
+    expect(reportSets(two, viewer([S, DATA], ['customers', 'visits']), 'VIEW').sets).toEqual([[S, DATA]]);
   });
 
   it('a column with keys or a module of its own needs them, whatever opened the report', () => {
