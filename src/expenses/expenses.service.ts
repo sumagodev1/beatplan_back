@@ -471,12 +471,16 @@ export class ExpensesService implements OnModuleInit {
         distanceKm: it.distanceKm ?? null,
         customerId: it.customerId ?? null,
         visitId: it.visitId ?? null,
-        customData: (it.customData ?? {}) as Prisma.InputJsonValue,
         sortOrder: i,
         updatedAt: new Date(),
       };
+      // an item's own fields have no form to check them by: nothing is taken from the request (no 400 either, so a
+      // waiting claim never gets stuck); an item keeps what it has, a new one has none
       if (mine.has(id)) await tx.expenseItem.update({ where: { id }, data });
-      else await tx.expenseItem.create({ data: { ...data, id, tenantId: actor.tenantId, claimId: claim.id } });
+      else
+        await tx.expenseItem.create({
+          data: { ...data, customData: {}, id, tenantId: actor.tenantId, claimId: claim.id },
+        });
       if (it.receiptFileIds) {
         await tx.fileMetadata.updateMany({
           where: { parentType: 'expense_item', parentId: id, id: { notIn: it.receiptFileIds } },

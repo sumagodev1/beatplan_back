@@ -1555,6 +1555,93 @@ describeDb('Phase 11 B6d — positions of other people (§4.2d)', () => {
     noPlace(other);
     expect(other.data.results[0]!.status).not.toBe('ACCEPTED');
   });
+  it("an expense item's own fields: nothing taken from the request (web of the phone and push); text coordinates hidden", async () => {
+    const o = h.owner;
+    const { tenantId } = org;
+    const [type] = await o.$queryRaw<{ code: string }[]>`
+      SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
+       WHERE l.tenant_id = ${tenantId}::uuid AND l.key = 'expense_type' AND v.active ORDER BY v.code LIMIT 1`;
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    // coordinates as a list, as text and in a sentence: none of it is kept
+    const sent = { at: [LAT, LNG], g: { lat: String(LAT), lng: String(LNG) }, note: `${LAT}, ${LNG}` };
+    const claim = (title: string, items: object[]) => ({ title, periodFrom: today, periodTo: today, items });
+    const item = (id: string, customData: object) => ({
+      id,
+      typeCode: type!.code,
+      date: today,
+      amount: 10,
+      customData,
+    });
+    const stored = async (id: string) =>
+      (await o.expenseItem.findUniqueOrThrow({ where: { id }, select: { customData: true } })).customData;
+    // HTTP of the phone: saved, the item has no fields of its own
+    const a = randomUUID();
+    const byHttp = await h
+      .http()
+      .post(`${api}/mobile/expense-claims`)
+      .set({ ...phone.Pos!.headers, 'Idempotency-Key': randomUUID() })
+      .send(claim('item http', [item(a, sent)]));
+    expect(byHttp.status, JSON.stringify(byHttp.body)).toBeLessThan(300);
+    expect(await stored(a)).toEqual({});
+    noPlace(byHttp.body);
+    // push: accepted (a waiting claim never gets stuck on it), the same
+    const b = randomUUID();
+    const pushed = await h
+      .http()
+      .post(`${api}/mobile/sync/push`)
+      .set(phone.Pos!.headers)
+      .send({
+        operations: [
+          {
+            operationId: randomUUID(),
+            entity: 'expense_claim',
+            entityId: randomUUID(),
+            op: 'CREATE',
+            clientTime: new Date().toISOString(),
+            baseVersion: null,
+            payload: claim('item push', [item(b, sent)]),
+          },
+        ],
+      });
+    expect(pushed.status, JSON.stringify(pushed.body)).toBe(200);
+    expect((pushed.body as { data: { results: { status: string }[] } }).data.results[0]!.status).toBe('ACCEPTED');
+    expect(await stored(b)).toEqual({});
+    noPlace(pushed.body);
+    // an item that already has fields keeps them on a save that sends others; a new item beside it has none
+    const id = (byHttp.body as { data: { id: string; version: number } }).data.id;
+    await o.expenseItem.update({ where: { id: a }, data: { customData: { kept: 'yes' } } });
+    const { version } = await o.expenseClaim.findUniqueOrThrow({ where: { id }, select: { version: true } });
+    const c = randomUUID();
+    const again = await h
+      .http()
+      .put(`${api}/mobile/expense-claims/${id}`)
+      .set({ ...phone.Pos!.headers, 'Idempotency-Key': randomUUID() })
+      .send({ ...claim('item http', [item(a, sent), item(c, sent)]), version });
+    expect(again.status, JSON.stringify(again.body)).toBeLessThan(300);
+    expect(await stored(a)).toEqual({ kept: 'yes' });
+    expect(await stored(c)).toEqual({});
+    // rows stored before: coordinates as text or a list under a position name are hidden from whoever may not see them
+    await o.expenseItem.update({
+      where: { id: a },
+      data: { customData: { lat: String(LAT), lng: [LNG], kept: 'yes' } },
+    });
+    // past its draft, so that others may see it (drafts are private)
+    const w = await o.workflowDefinition.findFirstOrThrow({
+      where: { tenantId, key: 'expense_claim', isPublished: true },
+    });
+    const st = (w.definition as { states: { code: string; initial?: boolean; category?: string }[] }).states;
+    const open = st.find((x) => !x.initial && x.category === 'IN_PROGRESS') ?? st.find((x) => !x.initial)!;
+    await o.expenseClaim.update({ where: { id }, data: { status: open.code } });
+    // the viewer of the test before: claims of the whole organization, without gps.timeline.view
+    const lead = await webLogin(h, org.f.T.code, '9000008396', DEMO_PASSWORD);
+    const seen = await get(lead, `/admin/expense-claims/${id}`);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    noPlace(seen.body);
+    const d = seen.body.data as { items: { id: string; customData: unknown }[]; positionsHidden?: true };
+    expect(d.items.find((x) => x.id === a)!.customData).toEqual({ lat: null, lng: null, kept: 'yes' });
+    expect(d.positionsHidden).toBe(true);
+  });
+
   it('second review: a photo deleted while its copy is made leaves no copy and no link', async () => {
     const st = h.app.get(FileStorageAdapter);
     const id = await upload(jpegWithExif());

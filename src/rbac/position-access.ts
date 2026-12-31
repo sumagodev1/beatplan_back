@@ -213,11 +213,21 @@ const PLACE_EXTRA = new Set([
 ]);
 const LAT_KEY = /^(lat|latitude)$/i;
 const LNG_KEY = /^(lng|lon|long|longitude)$/i;
+/** A number written as text ("19.99"), as an old upload or a document from outside may hold it */
+const numericText = (y: unknown): boolean => typeof y === 'string' && y.trim() !== '' && Number.isFinite(Number(y));
+/**
+ * What under a position name is a position: a number, a number as text, or a list of them (`[19.99, 73.78]`). Any
+ * other text (a name, a note) and any other list stay: under such names they hold no place.
+ */
+const isCoordinate = (y: unknown): boolean =>
+  (typeof y === 'number' && Number.isFinite(y)) ||
+  numericText(y) ||
+  (Array.isArray(y) && y.length > 0 && y.every((z) => (typeof z === 'number' && Number.isFinite(z)) || numericText(z)));
 const isPlaceField = (o: Record<string, unknown>): boolean => {
   const keys = Object.keys(o);
   return (
-    keys.some((k) => LAT_KEY.test(k) && typeof o[k] === 'number') &&
-    keys.some((k) => LNG_KEY.test(k) && typeof o[k] === 'number') &&
+    keys.some((k) => LAT_KEY.test(k) && isCoordinate(o[k])) &&
+    keys.some((k) => LNG_KEY.test(k) && isCoordinate(o[k])) &&
     keys.every((k) => isPositionName(k) || LNG_KEY.test(k) || PLACE_EXTRA.has(k))
   );
 };
@@ -242,8 +252,9 @@ export function geoKeysOf(schema: unknown): Set<string> {
 /**
  * Any position in a stored document (event data, form values, custom fields, a hand-over payload), at any depth and in
  * lists: a place field (`isPlaceField`, or any object under a key of `geoKeys`, the `geo` fields of the form) becomes null
- * as a whole; a single number under a position name inside another object (`lat` of a step's evidence, `checkInLat` of a
- * record; `long` beside a latitude) becomes null. The document itself and an object directly in a list (a row of a
+ * as a whole; a single coordinate (`isCoordinate`: a number, also written as text or as a list of numbers) under a
+ * position name inside another object (`lat` of a step's evidence, `checkInLat` of a record; `long` beside a latitude)
+ * becomes null. The document itself and an object directly in a list (a row of a
  * repeated group) are never replaced: clients read their fields. `hidden`: at least one was there.
  */
 export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } = {}): { value: T; hidden: boolean } {
@@ -256,10 +267,10 @@ export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } =
       hidden = true;
       return null;
     }
-    const latitude = Object.keys(o).some((k) => LAT_KEY.test(k) && typeof o[k] === 'number');
+    const latitude = Object.keys(o).some((k) => LAT_KEY.test(k) && isCoordinate(o[k]));
     return Object.fromEntries(
       Object.entries(o).map(([k, y]) => {
-        if ((isPositionName(k) || (latitude && LNG_KEY.test(k))) && typeof y === 'number') {
+        if ((isPositionName(k) || (latitude && LNG_KEY.test(k))) && isCoordinate(y)) {
           hidden = true;
           return [k, null];
         }
@@ -272,7 +283,7 @@ export function hidePositions<T>(v: T, opts: { geoKeys?: ReadonlySet<string> } =
 }
 /** An object with a number under a position name (a place, whatever else it holds) */
 const hasPosition = (o: Record<string, unknown>): boolean =>
-  Object.entries(o).some(([k, y]) => (isPositionName(k) || LNG_KEY.test(k)) && typeof y === 'number');
+  Object.entries(o).some(([k, y]) => (isPositionName(k) || LNG_KEY.test(k)) && isCoordinate(y));
 
 /** A file description for this caller: the position in the photo's EXIF of somebody else is null (§4.2d). */
 export function fileMetaFor<
