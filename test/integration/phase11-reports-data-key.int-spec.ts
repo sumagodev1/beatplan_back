@@ -69,6 +69,8 @@ describeDb(
       const { tenantId, f } = org;
       await org.node('East', 'Root');
       await org.node('West', 'Root');
+      // a place without anybody: the only row below East
+      await org.node('East 1', 'East');
       await org.person('Ann', 'East');
       await org.person('Bob', 'West');
 
@@ -315,10 +317,9 @@ describeDb(
       ] as const) {
         const first = await run(who, code);
         const there = await run(who, code, { filters: chosen });
+        // the rows below that node (the line of the totals is their sum until a node is chosen, §8.2b)
+        expect(first.rows.length, `${who} ${code}`).toBeGreaterThan(0);
         expect(first.rows, `${who} ${code}`).toEqual(there.rows);
-        // the same figures; only a chosen node is named in the line of the totals
-        const { node: _node, ...figures } = there.totals.cells;
-        expect(first.totals, `${who} ${code}`).toEqual({ ...there.totals, cells: figures });
         // also with the figure of locations alone
         const alone = { columns: ['node', 'target_achievement_pct'], filters: { target_type: [types.km] } };
         expect((await post(who, code, alone)).status, `${who} ${code}`).toBe(200);
