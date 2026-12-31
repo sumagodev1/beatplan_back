@@ -830,10 +830,11 @@ export class ExceptionsService implements OnModuleInit {
          ORDER BY ex.id, p.created_at DESC),
       tgt AS (
         SELECT plan.ex_id, plan.plan_id, gen_random_uuid() AS item_id,
-               -- the stops of a new day in their earlier order (plan, day, stop), the id only as the last key; after
-               -- the locks above, which keep the order of the ids
+               -- the stops of a new day in their earlier order (day, stop; the plan only between two of the same day
+               -- and stop, the id last): own daily plans of several days keep the days' order; after the locks
+               -- above, which keep the order of the ids
                row_number() OVER (PARTITION BY plan.plan_id, ex.new_date
-                                  ORDER BY ex.from_plan_id, ex.date, ex.from_sequence NULLS LAST, ex.id) AS rn
+                                  ORDER BY ex.date, ex.from_sequence NULLS LAST, ex.from_plan_id, ex.id) AS rn
           FROM plan JOIN ex ON ex.id = plan.ex_id),
       newitems AS (
         INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
@@ -2714,10 +2715,21 @@ export class ExceptionsService implements OnModuleInit {
     const recs = await this.notBegun(tx, found);
     const items = await tx.planItem.findMany({
       where: { id: { in: recs.map((r) => r.fromItemId).filter((x): x is string => !!x) } },
-      select: { id: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
+      select: { id: true, sequence: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
     });
     const im = new Map(items.map((i) => [i.id, i]));
-    return recs
+    // the records of one closure share their moment: their earlier order (day, stop) decides, the id only last
+    const stop = (r: CarryForwardRecord) =>
+      (r.fromItemId ? im.get(r.fromItemId)?.sequence : null) ?? Number.MAX_SAFE_INTEGER;
+    return [...recs]
+      .sort(
+        (x, y) =>
+          x.newDate.getTime() - y.newDate.getTime() ||
+          x.createdAt.getTime() - y.createdAt.getTime() ||
+          x.originalDate.getTime() - y.originalDate.getTime() ||
+          stop(x) - stop(y) ||
+          (x.id < y.id ? -1 : x.id > y.id ? 1 : 0),
+      )
       .filter((r) => r.customerId)
       .map((r, n) => ({
         customerId: r.customerId!,
