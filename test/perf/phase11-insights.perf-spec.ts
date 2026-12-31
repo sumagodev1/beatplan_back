@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { ROLE_TEMPLATES } from '../../prisma/seed-rbac.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { addFixViewer, buildKpiFix, FIX, FIX_MANAGER_KEYS, type KpiFix } from '../fixtures/kpi-fix.js';
 import {
@@ -23,10 +24,13 @@ import {
  * 2. RPT-19 and RPT-20 (§4.4) over ORGS organizations with 400 days of usage: first page ≤ 2 s (p95), like a standard
  *    report.
  *
- * Sizes: PERF_SHORTFALL_PEOPLE (default 5 000), PERF_PLATFORM_ORGS (default 1 000), PERF_RUNS (default 20). The light
+ * Sizes: PERF_SHORTFALL_PEOPLE (default 5 000; beside them PERF_SHORTFALL_STANDARD people of the standard roles
+ * FIELD_EMPLOYEE and TEAM_LEADER at the node, default half as many), PERF_PLATFORM_ORGS (default 1 000), PERF_RUNS (default 20). The light
  * run: PERF_SHORTFALL_PEOPLE=300 PERF_PLATFORM_ORGS=30 PERF_RUNS=5.
  */
 const PEOPLE = Number(process.env.PERF_SHORTFALL_PEOPLE ?? 5_000);
+/** people of the standard roles beside them at the node (no target key) */
+const STANDARD = Number(process.env.PERF_SHORTFALL_STANDARD ?? Math.ceil(PEOPLE / 2));
 const ORGS = Number(process.env.PERF_PLATFORM_ORGS ?? 1_000);
 const USAGE_DAYS = 400;
 const RUNS = Number(process.env.PERF_RUNS ?? 20);
@@ -122,6 +126,39 @@ describeDb(`Phase 11 stress — B10: shortfall of ${PEOPLE} people, platform rep
       );
       await sql(`INSERT INTO user_roles (id, tenant_id, user_id, role_id)
          SELECT gen_random_uuid(), '${T}', id, '${role.id}' FROM users WHERE ${mine}`);
+      // beside them at the node, people of the standard roles FIELD_EMPLOYEE and TEAM_LEADER: no share, no target key
+      const std = await Promise.all(
+        ['FIELD_EMPLOYEE', 'TEAM_LEADER'].map((key) => {
+          const t = ROLE_TEMPLATES.find((x) => x.key === key)!;
+          return o.role.create({
+            data: {
+              tenantId: T,
+              key: `PERF_SF_${key}`,
+              name: key,
+              status: 'ACTIVE',
+              dataScope: t.dataScope as 'OWN',
+              permissionKeys: [...t.permissionKeys],
+              calculatedChannel: 'BOTH',
+              confirmedChannel: 'BOTH',
+            },
+          });
+        }),
+      );
+      await sql(
+        `INSERT INTO users (id, tenant_id, employee_code, full_name, mobile, status, reports_to_user_id, created_at, updated_at)
+         SELECT gen_random_uuid(), '${T}', 'PST-' || g, 'Perf std ' || g, '4' || lpad(g::text, 9, '0'), 'ACTIVE', '${lead}',
+                '2026-01-01', now()
+           FROM generate_series(1, ${STANDARD}) g`,
+      );
+      const others = `tenant_id = '${T}' AND employee_code LIKE 'PST-%'`;
+      await sql(
+        `INSERT INTO node_user_assignments (id, tenant_id, tree_key, node_id, user_id, is_primary, effective_from)
+         SELECT gen_random_uuid(), '${T}', 'ORG_REPORTING', '${gs}', id, true, DATE '2026-11-01' FROM users WHERE ${others}`,
+      );
+      await sql(`INSERT INTO user_roles (id, tenant_id, user_id, role_id)
+         SELECT gen_random_uuid(), '${T}', id,
+                CASE WHEN substring(employee_code from 5)::int % 2 = 0 THEN '${std[0]!.id}' ELSE '${std[1]!.id}' END::uuid
+           FROM users WHERE ${others}`);
       const list = await o.masterList.findFirstOrThrow({ where: { tenantId: T, key: 'target_type' } });
       await o.masterValue.create({
         data: {
@@ -177,15 +214,19 @@ describeDb(`Phase 11 stress — B10: shortfall of ${PEOPLE} people, platform rep
       const expected = Math.floor(PEOPLE / 2) * 2 + 1;
       const runs: number[] = [];
       const t0 = performance.now();
-      let before = -1;
+      let failed = 0;
+      // one run per round of the job, until the look of the day is done
       for (let i = 0; i < 50; i++) {
         const r0 = performance.now();
-        await look();
+        const r = await look();
         runs.push(Math.round(performance.now() - r0));
-        const now = await count();
-        if (now === before) break;
-        before = now;
+        failed += (r.shortfallFailed ?? 0) + (r.stepsFailed ?? 0);
+        const s = await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } });
+        if (s.shortfallDay) break;
       }
+      const before = await count();
+      // the people of the standard roles (no key that shows targets) are left out, never a failure
+      expect(failed).toBe(0);
       times.shortfallTotal = Math.round(performance.now() - t0);
       times.shortfallLongestRun = Math.max(...runs);
       log(`shortfall: runs ${JSON.stringify(runs)}, notices ${before}`);

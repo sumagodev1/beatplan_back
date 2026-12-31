@@ -43,3 +43,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON "target_shortfall_notices" TO beatplan_a
 -- the organization day whose 08:00 look is done (insights.facts step `shortfall`)
 ALTER TABLE "kpi_fact_state" ADD COLUMN IF NOT EXISTS "shortfall_day" DATE;
 ALTER TABLE "kpi_fact_state" ADD COLUMN IF NOT EXISTS "shortfall_after" TEXT;
+
+-- B10 review: the manager's notice names the person or node (`name`, optional; empty in the owner's own notice). Only the
+-- default texts as seeded are changed; a text an administrator has edited stays as it is. PUSH texts stay without names.
+UPDATE "notification_template_catalogue" SET "variables" = ARRAY['metric', 'achieved', 'target', 'name']::TEXT[]
+ WHERE "template_key" = 'target.shortfall' AND NOT ('name' = ANY ("variables"));
+UPDATE "notification_templates" SET "body" = '{{name}} ' || "body", "updated_at" = CURRENT_TIMESTAMP
+ WHERE "key" = 'target.shortfall' AND "channel" = 'IN_APP' AND ("locale", "body") IN (
+   ('en', '{{metric}}: {{achieved}} of {{target}} so far'),
+   ('hi', '{{metric}}: अब तक {{target}} में से {{achieved}}'),
+   ('mr', '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}'));

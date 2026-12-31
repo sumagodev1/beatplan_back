@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
+import type { StepRound } from '../../src/jobs/tenant-steps.job.js';
+import { TargetShortfall } from '../../src/insights/shortfall.js';
+import { ROLE_TEMPLATES } from '../../prisma/seed-rbac.js';
+import { TargetFigures } from '../../src/planning/target-figures.js';
 import { addFixViewer, buildKpiFix, FIX, FIX_MANAGER_KEYS, type KpiFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
@@ -71,6 +75,11 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
       keys: ['portal.org.access', 'target.record.view', 'visit.record.view', 'gps.timeline.view'],
     };
     const at = (node: string): [string, string, string] => ['ORG_REPORTING', node, '2026-11-01'];
+    const standard = (key: string) => {
+      const t = ROLE_TEMPLATES.find((x) => x.key === key)!;
+      expect(t.permissionKeys).not.toContain('target.record.view');
+      return { scope: t.dataScope as 'OWN', keys: [...t.permissionKeys] };
+    };
     const noGps = FIX_MANAGER_KEYS.filter((k) => k !== 'gps.timeline.view');
     const people: [string, Parameters<typeof addFixViewer>[2]][] = [
       [
@@ -99,6 +108,9 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
       ['Q', { name: 'Short Q', mobile: '9000077005', places: [at(f.nodes.south)], grants: [own] }],
       ['L', { name: 'Short L', mobile: '9000077006', places: [at(gs)], grants: [own] }],
       ['S', { name: 'Short S', mobile: '9000077007', places: [at(gs)], grants: [own] }],
+      // the standard roles as the platform gives them: neither has the key that shows targets
+      ['T', { name: 'Short T', mobile: '9000077008', places: [at(gs)], grants: [standard('FIELD_EMPLOYEE')] }],
+      ['U', { name: 'Short U', mobile: '9000077009', places: [at(gs)], grants: [standard('TEAM_LEADER')] }],
     ];
     for (const [k, v] of people) ids[k] = await addFixViewer(h, f, v);
     const boss = (u: string, m: string) => o.user.update({ where: { id: ids[u] }, data: { reportsToUserId: ids[m] } });
@@ -106,6 +118,8 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     await boss('R', 'M');
     await boss('L', 'M');
     await boss('S', 'M');
+    await boss('T', 'M');
+    await boss('U', 'M');
     await boss('Q', 'N');
     await o.user.update({ where: { id: ids.L }, data: { status: 'INACTIVE' } });
     // R's role says: no shortfall notices (role layer of the Policy Center)
@@ -176,6 +190,7 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
   });
 
   it('before 08:00 and on Tuesday nothing; on Friday each recipient once, with their own figure and policy', async () => {
+    await h.owner.locationAccessAudit.deleteMany({ where: { tenantId: f.tenantId } });
     await look('2027-01-08', '07:59');
     expect(await notices()).toEqual([]);
     await look('2027-01-05');
@@ -199,6 +214,27 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
       where: { tenantId: f.tenantId, aggregateType: 'target_shortfall' },
     });
     expect(rows).toHaveLength(5);
+    // the manager is told whose figure it is; the owner's own notice names nobody
+    const data = (who: string, subject: string) =>
+      (
+        rows.find((x) => {
+          const pl = x.payload as { recipients: string[]; link: { params: { subjectId: string } } };
+          return pl.recipients[0] === ids[who] && pl.link.params.subjectId === subject;
+        })!.payload as { data: Record<string, unknown> }
+      ).data;
+    expect(data('M', ids.P!)).toMatchObject({ name: 'Short P' });
+    expect(data('M', gs)).toMatchObject({ name: 'GS' });
+    expect(data('P', ids.P!)).not.toHaveProperty('name');
+    // the access log: the manager's notices that show other people's distance, nothing for one's own, nothing more
+    const log = async () =>
+      (await h.owner.locationAccessAudit.findMany({ where: { tenantId: f.tenantId }, orderBy: { at: 'asc' } })).map(
+        (r) => `${name(r.actorUserId)} ${r.kind} ${r.subjectUserId ? name(r.subjectUserId) : 'people'}`,
+      );
+    // (S is on track: read, not shown, so not logged; the node's total of several people names nobody, as on a screen)
+    expect((await log()).sort()).toEqual(['M DISTANCE_VIEW P', 'M DISTANCE_VIEW R']);
+    expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } })).shortfallDay).toEqual(
+      D('2027-01-08'),
+    );
     const mine = rows.find((x) => (x.payload as { recipients: string[] }).recipients[0] === ids.P)!.payload;
     // the figures of the notice are those of the person's own screen
     const p = await webLogin(h, f.T.code, '9000077003', DEMO_PASSWORD);
@@ -221,6 +257,7 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
 
   it('once per target and period: the job again, the next day, and after a stop', async () => {
     const before = await notices();
+    const logged = await h.owner.locationAccessAudit.count({ where: { tenantId: f.tenantId } });
     await look('2027-01-08');
     await h.owner.kpiFactState.update({ where: { tenantId: f.tenantId }, data: { shortfallDay: null } });
     await look('2027-01-08');
@@ -229,5 +266,98 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     expect(
       await h.owner.outboxEvent.count({ where: { tenantId: f.tenantId, aggregateType: 'target_shortfall' } }),
     ).toBe(before.length);
+    // a look that sends nothing writes nothing into the access log
+    expect(await h.owner.locationAccessAudit.count({ where: { tenantId: f.tenantId } })).toBe(logged);
+  });
+
+  const reset = async () => {
+    await h.owner.targetShortfallNotice.deleteMany({ where: { tenantId: f.tenantId } });
+    await h.owner.outboxEvent.deleteMany({ where: { tenantId: f.tenantId, aggregateType: 'target_shortfall' } });
+    await h.owner.kpiFactState.update({
+      where: { tenantId: f.tenantId },
+      data: { shortfallDay: null, shortfallAfter: null },
+    });
+  };
+
+  it("one recipient's figure that fails stops nobody else's notice, and the look ends", async () => {
+    await reset();
+    const real = TargetFigures.prototype.read;
+    const spy = vi.spyOn(TargetFigures.prototype, 'read').mockImplementation(function (this: TargetFigures, a) {
+      if (a.auth.userId === ids.M) return Promise.reject(new Error('broken figure'));
+      return real.call(this, a);
+    });
+    try {
+      const r = await look('2027-01-08');
+      // M is told of GS, P, R and S: four reads that fail
+      expect(r).toMatchObject({ shortfallFailed: 4 });
+      expect(r.stepsFailed).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await notices()).sort()).toEqual(['P:km:P', 'Q:km:Q']);
+    expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } })).shortfallDay).toEqual(
+      D('2027-01-08'),
+    );
+  });
+
+  it("on the recipient's own day off nothing goes out; their next working day sends it", async () => {
+    await reset();
+    // M's own calendar: Friday is the weekly off
+    const o = h.owner;
+    const cal = await o.calendar.create({
+      data: { id: randomUUID(), tenantId: f.tenantId, code: 'SF-FRI', name: 'Friday off' },
+    });
+    await o.weeklyOff.create({ data: { tenantId: f.tenantId, calendarId: cal.id, weekday: 5 } });
+    const link = await o.employeeCalendar.create({
+      data: {
+        id: randomUUID(),
+        tenantId: f.tenantId,
+        userId: ids.M!,
+        calendarId: cal.id,
+        effectiveFrom: D('2026-11-01'),
+      },
+    });
+    try {
+      await look('2027-01-08');
+      expect((await notices()).sort()).toEqual(['P:km:P', 'Q:km:Q']);
+      await look('2027-01-09');
+      expect((await notices()).sort()).toEqual(['M:km:GS', 'M:km:P', 'M:km:R', 'P:km:P', 'Q:km:Q']);
+    } finally {
+      await o.employeeCalendar.delete({ where: { id: link.id } });
+    }
+  });
+
+  it('the budget of a round: stopped between two recipients, the next round goes on there and sends each once', async () => {
+    await reset();
+    // a round whose budget other organizations spent: nothing is done, and the next round begins with this one
+    const round: StepRound = { startedMs: performance.now() - 3_600_000, worked: true };
+    const job = h.app.get(InsightsFactsJob);
+    await job.runTenant(f.tenantId, {
+      day: '2027-01-08',
+      hhmm: '08:00',
+      now: new Date(FIX.now),
+      only: ['shortfall'],
+      round,
+    });
+    expect(round).toMatchObject({ stoppedAt: f.tenantId, stoppedWorked: false });
+    expect(await notices()).toEqual([]);
+    const step = h.app.get(TargetShortfall);
+    const budget = step.limits.budgetMs;
+    step.limits.budgetMs = 0;
+    try {
+      // every round: the first recipient of the organization only (it always may), then the budget is spent
+      for (let i = 0; i < 60; i++) {
+        await look('2027-01-08');
+        const s = await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } });
+        if (s.shortfallDay) break;
+        expect(s.shortfallAfter).toMatch(/^2027-01-08\|.+#/);
+      }
+    } finally {
+      step.limits.budgetMs = budget;
+    }
+    expect((await notices()).sort()).toEqual(['M:km:GS', 'M:km:P', 'M:km:R', 'P:km:P', 'Q:km:Q']);
+    expect(
+      await h.owner.outboxEvent.count({ where: { tenantId: f.tenantId, aggregateType: 'target_shortfall' } }),
+    ).toBe(5);
   });
 });

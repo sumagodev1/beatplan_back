@@ -155,7 +155,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
   'plan.rejected': { planId: 'p', date: DAY, comment: 'Add the two new outlets' },
   'plan.cancelled': { planId: 'p', date: DAY },
   'assignment.new': { kind: 'CUSTOMER', count: 3, name: assignmentName(['Shree Traders', 'A', 'B']) },
-  'target.shortfall': { metric: 'Sales', achieved: 40, target: 100 },
+  'target.shortfall': { metric: 'Sales', achieved: 40, target: 100, name: 'Priya Deshmukh' },
   'export.ready': { report: 'Visit register', jobId: 'j' },
   'export.failed': { report: 'Visit register', jobId: 'j' },
   'policy.productive_rule_option': {},
