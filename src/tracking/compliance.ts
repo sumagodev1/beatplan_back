@@ -1,4 +1,4 @@
-import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
+import { fieldWorkOpenedAt, localInstant } from '../attendance/attendance-rules.js';
 import { addDays, dayToDate, type IsoDay, startOfDayIn } from '../common/dates.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -9,11 +9,18 @@ import { expectedIntervalSec, type TrackingMode, type TrackPolicy } from './trac
  * screen (`TrackingAdminService.compliance`) and the daily facts (PHASE11_CONTRACT §2.4, B3c). The rule values are
  * stored with each daily fact (`tracking_rule`), so a later policy change does not alter a past day.
  */
-export type ComplianceRule = { mode: TrackingMode; intervalSec: number; fieldWorkStep: boolean };
-export const complianceRuleOf = (p: TrackPolicy): ComplianceRule => ({
+export type ComplianceRule = {
+  mode: TrackingMode;
+  intervalSec: number;
+  fieldWorkStep: boolean;
+  /** HH:MM: before it nothing is taken on this day (hours over midnight that began on a day off, `closedMornings`) */
+  notBefore?: string;
+};
+export const complianceRuleOf = (p: TrackPolicy, notBefore?: string): ComplianceRule => ({
   mode: p.mode,
   intervalSec: expectedIntervalSec(p),
   fieldWorkStep: p.fieldWorkStep,
+  ...(notBefore ? { notBefore } : {}),
 });
 /**
  * No position for longer than this is a gap: three times the expected interval, at least a quarter of an hour. The
@@ -30,7 +37,7 @@ export type Compliance = { expected: number; tracked: number };
  * Expected minutes = from the opening of the field-work window (check-in, or the start of field work with that step)
  * to the check-out (else `now`), inside the day; tracked = the gaps between the samples inside that window, each at
  * most twice the expected interval, plus the time after the last sample (same cap), never more than expected. A day
- * without check-in or with tracking DISABLED: 0 and 0. Key `${userId}|${day}`.
+ * without check-in or with tracking DISABLED: 0 and 0. Hours in which nothing is taken (`notBefore`) are not expected. Key `${userId}|${day}`.
  */
 export async function complianceMany(
   tx: Tx,
@@ -69,8 +76,10 @@ export async function complianceMany(
     const k = `${i.userId}|${i.day}`;
     out.set(k, { expected: 0, tracked: 0 });
     const d = dayOf.get(k);
-    const opened = d ? fieldWorkOpenedAt(d, i.rule.fieldWorkStep, today) : null;
-    if (!d || !opened || i.rule.mode === 'DISABLED') continue;
+    const begun = d ? fieldWorkOpenedAt(d, i.rule.fieldWorkStep, today) : null;
+    if (!d || !begun || i.rule.mode === 'DISABLED') continue;
+    const first = i.rule.notBefore ? localInstant(i.day, i.rule.notBefore, tz) : begun;
+    const opened = first > begun ? first : begun;
     const from = startOfDayIn(i.day, tz);
     const to = startOfDayIn(addDays(i.day, 1), tz);
     const end = new Date(Math.min((d.checkOutAt ?? now).getTime(), to.getTime()));

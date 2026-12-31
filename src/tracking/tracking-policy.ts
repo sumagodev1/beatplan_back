@@ -93,6 +93,81 @@ export function inHours(hhmm: string, start: string, end: string): boolean {
   return start <= end ? hhmm >= start && hhmm <= end : hhmm >= start || hhmm <= end;
 }
 
+/** An attendance day that is or was open at a moment: its date, its interval and when it closes by itself at the latest. */
+export type OpenShift = {
+  from: number;
+  to: number;
+  day: IsoDay;
+  closesAt: number;
+  checkIn: number;
+  /** the date on which the check-in itself was made: a night shift can be checked in after midnight for the day before */
+  checkInDay: IsoDay;
+  expectedEnd: number | null;
+};
+export type TrackMoment = { t: number; day: IsoDay; hhmm: string };
+/**
+ * `reason` null = it counts. `date` = the date that decided, `trackingDay` = whether that date is a tracking day,
+ * `closesAt` = when the attendance day that was looked at closes by itself (null: none is open at that moment).
+ */
+export type TrackVerdict = {
+  reason: 'NOT_TRACKING_DAY' | 'OUTSIDE_HOURS' | 'NOT_CHECKED_IN' | null;
+  date: IsoDay;
+  trackingDay: boolean;
+  closesAt: number | null;
+};
+
+/**
+ * Does a position of this moment count, and which date decided it (P11-B182)? The one rule for the uploads and for what
+ * the phone is told. A shift counts as one day:
+ *  - tracking hours over midnight: the date on which the hours began decides, also after midnight;
+ *  - no hours: the date of the open attendance day, until that day closes by itself; afterwards the calendar date;
+ *  - hours inside one day: the calendar date.
+ * A calendar date that is itself no tracking day takes positions only of a shift that began before it and is still open
+ * (never past its automatic closing): a check-in on the day off itself opens nothing, unless it is the late check-in of
+ * a shift that has not ended yet. The date of the row alone proves nothing (a check-in may be dated the day before), so
+ * the check-in is compared with that date, not with the date of the position: two days off can follow each other.
+ *
+ * NOT_TRACKING_DAY always speaks of the calendar date: phones up to build 10 hold it for the whole of that date. A
+ * shift of a day off that runs into a tracking day is therefore OUTSIDE_HOURS with `trackingDay` false.
+ */
+export async function trackVerdict(
+  p: Pick<TrackPolicy, 'workWindowOnly' | 'trackingStart' | 'trackingEnd'>,
+  at: TrackMoment,
+  shifts: readonly OpenShift[],
+  isDay: (day: IsoDay) => Promise<boolean>,
+): Promise<TrackVerdict> {
+  const { t, day, hhmm } = at;
+  const inside = !p.workWindowOnly || inHours(hhmm, p.trackingStart, p.trackingEnd);
+  // hours over midnight, in their second half: they began the evening before
+  const second = p.workWindowOnly && inside && p.trackingStart > p.trackingEnd && hhmm < p.trackingStart;
+  const off = async (date: IsoDay, closesAt: number | null = null): Promise<TrackVerdict> => ({
+    reason: date !== day && (await isDay(day)) ? 'OUTSIDE_HOURS' : 'NOT_TRACKING_DAY',
+    date,
+    trackingDay: false,
+    closesAt,
+  });
+  const judge = async (s: OpenShift): Promise<TrackVerdict> => {
+    const before = s.checkInDay === s.day || (s.expectedEnd !== null && s.checkIn <= s.expectedEnd);
+    const open = s.day < day && before && t <= s.closesAt;
+    const date = second ? addDays(day, -1) : !p.workWindowOnly && open ? s.day : day;
+    if (!(await isDay(date))) return off(date, s.closesAt);
+    if (date === day || (open && s.day <= date) || (await isDay(day)))
+      return { reason: null, date, trackingDay: true, closesAt: s.closesAt };
+    return off(day, s.closesAt);
+  };
+  let last: TrackVerdict | null = null;
+  if (inside)
+    for (const s of shifts) {
+      if (s.from > t || s.to < t) continue;
+      last = await judge(s);
+      if (!last.reason) return last;
+    }
+  if (last) return last;
+  return (await isDay(day))
+    ? { reason: inside ? 'NOT_CHECKED_IN' : 'OUTSIDE_HOURS', date: day, trackingDay: true, closesAt: null }
+    : off(day);
+}
+
 /** Triggers CHECKIN_ONLY accepts. */
 export const CHECKIN_ONLY_TRIGGERS = new Set(['CHECK_IN', 'CHECK_OUT', 'VISIT']);
 

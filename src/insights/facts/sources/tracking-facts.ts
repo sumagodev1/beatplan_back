@@ -113,10 +113,18 @@ export class TrackingFacts {
     const policies: Map<string, TrackPolicy> = need.length
       ? await this.tracking.policiesOf(tx, c.tenantId, need)
       : new Map<string, TrackPolicy>();
+    const fresh = rows.filter((r) => !r.rule || r.date === c.today);
+    const closed = await this.tracking.closedMornings(
+      tx,
+      fresh.map((r) => ({ userId: r.user_id, day: r.date, p: policies.get(r.user_id)! })),
+    );
     const inputs = rows.map((r) => ({
       userId: r.user_id,
       day: r.date,
-      rule: r.rule && r.date < c.today ? r.rule : complianceRuleOf(policies.get(r.user_id)!),
+      rule:
+        r.rule && r.date < c.today
+          ? r.rule
+          : complianceRuleOf(policies.get(r.user_id)!, closed.get(`${r.user_id}|${r.date}`)),
     }));
     const m = await complianceMany(tx, c.timezone, c.today, c.now, inputs);
     const todayIds = rows.filter((r) => r.date === c.today).map((r) => r.user_id);
