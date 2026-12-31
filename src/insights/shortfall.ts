@@ -3,6 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { logger } from '../common/logging/logger.js';
+import { isDatabaseBusy, isSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
@@ -113,8 +114,9 @@ export class TargetShortfall implements OnModuleInit {
   }
 
   /**
-   * One look per organization day from 08:00 on. The round's budget is checked before each subject and each recipient;
-   * a stopped look goes on at the next recipient in the next round (`shortfall_after` = day | subject # last recipient).
+   * One look per organization day from 08:00 on. The round's budget is checked before each subject (after the first of
+   * the organization) and each recipient (after the first); a stopped look goes on at the next recipient or subject in
+   * the next round (`shortfall_after` = day | subject # last recipient, `~`: the subject is done).
    */
   async run(
     inTx: StepTx,
@@ -159,6 +161,11 @@ export class TargetShortfall implements OnModuleInit {
       if (key < atSubject) continue;
       const after = key === atSubject ? atRecipient : '';
       if (after === ALL) continue;
+      // between two subjects too, after the first one of this organization in this round (the cursor is at the last one)
+      if (count.shortfallLooked && spent()) {
+        if (!round.stoppedAt) Object.assign(round, { stoppedAt: tenantId, stoppedWorked: true });
+        return count;
+      }
       count.shortfallLooked++;
       const r = await this.look(inTx, tenantId, today, w, cache, after, stop);
       count.shortfallSent += r.sent;
@@ -274,7 +281,12 @@ export class TargetShortfall implements OnModuleInit {
       if (stop()) return { ...out, stoppedAfter: last };
       last = r.id;
       try {
-        out.sent += await this.tell(inTx, tenantId, today, w, cache, r, prep);
+        out.sent += await this.tell(inTx, tenantId, today, w, cache, r, prep).catch((err: unknown) => {
+          // a busy database or a lost serialization: this recipient once more (the notice row keeps it single)
+          if (isDatabaseBusy(err) || isSerializationFailure(err))
+            return this.tell(inTx, tenantId, today, w, cache, r, prep);
+          throw err;
+        });
       } catch (err) {
         // one person's figure that fails stops nobody else's notice, nor the look (it is tried again tomorrow)
         out.failed++;

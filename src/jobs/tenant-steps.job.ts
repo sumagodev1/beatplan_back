@@ -221,6 +221,8 @@ export abstract class TenantStepsJob implements ScheduledJob {
           logger.error({ err, tenantId: t.id, job: this.key }, 'job failed for organization');
         }
       }
+      // a manual run for one organization is no round of all of them: the turn stays as the last full round left it
+      if (ctx.tenantId) continue;
       if (p.pass === 'late') {
         this.lateFrom = p.round.stoppedAt;
         this.lateWorked = !!p.round.stoppedWorked;

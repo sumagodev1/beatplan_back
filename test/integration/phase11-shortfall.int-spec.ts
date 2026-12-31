@@ -300,6 +300,49 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     );
   });
 
+  it('a busy database or a lost serialization: the recipient once more, then left out as any failure', async () => {
+    await reset();
+    const real = TargetFigures.prototype.read;
+    const busy = () => Object.assign(new Error('Timed out fetching a new connection'), { code: 'P2024' });
+    const serial = () => Object.assign(new Error('could not serialize access'), { code: '40001' });
+    let calls = 0;
+    // each of M's figures fails the first time (busy, then serialization in turn) and works the second
+    let spy = vi.spyOn(TargetFigures.prototype, 'read').mockImplementation(function (this: TargetFigures, a) {
+      if (a.auth.userId !== ids.M) return real.call(this, a);
+      calls++;
+      if (calls % 2) return Promise.reject(calls % 4 === 1 ? busy() : serial());
+      return real.call(this, a);
+    });
+    try {
+      const r = await look('2027-01-08');
+      expect(r.shortfallFailed ?? 0).toBe(0);
+      expect(calls).toBe(8);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await notices()).sort()).toEqual(['M:km:GS', 'M:km:P', 'M:km:R', 'P:km:P', 'Q:km:Q']);
+
+    // busy every time: once more only, then left out; the look still ends
+    await reset();
+    calls = 0;
+    spy = vi.spyOn(TargetFigures.prototype, 'read').mockImplementation(function (this: TargetFigures, a) {
+      if (a.auth.userId !== ids.M) return real.call(this, a);
+      calls++;
+      return Promise.reject(busy());
+    });
+    try {
+      const r = await look('2027-01-08');
+      expect(r).toMatchObject({ shortfallFailed: 4 });
+      expect(calls).toBe(8);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await notices()).sort()).toEqual(['P:km:P', 'Q:km:Q']);
+    expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } })).shortfallDay).toEqual(
+      D('2027-01-08'),
+    );
+  });
+
   it("on the recipient's own day off nothing goes out; their next working day sends it", async () => {
     await reset();
     // M's own calendar: Friday is the weekly off
@@ -345,9 +388,11 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     const budget = step.limits.budgetMs;
     step.limits.budgetMs = 0;
     try {
-      // every round: the first recipient of the organization only (it always may), then the budget is spent
+      // every round: the first recipient of the organization only (it always may), then the budget is spent; and one
+      // subject at most (the budget is checked between two subjects too, after the first)
       for (let i = 0; i < 60; i++) {
-        await look('2027-01-08');
+        const r = await look('2027-01-08');
+        expect(r.shortfallLooked ?? 0).toBeLessThanOrEqual(1);
         const s = await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: f.tenantId } });
         if (s.shortfallDay) break;
         expect(s.shortfallAfter).toMatch(/^2027-01-08\|.+#/);
