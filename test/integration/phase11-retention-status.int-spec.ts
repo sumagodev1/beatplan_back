@@ -348,6 +348,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
         'period',
         'retention',
         'rollover',
+        'shortfall',
         'today',
       ]);
     } finally {
@@ -412,7 +413,7 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     // B3d: the KPI facts' retention runs for every organization, and (security review S2) the backfill it waits for
     expect(groups(h.app.get(InsightsFactsJob))).toEqual({
       retention: ['backfill', 'retention'],
-      work: ['gaps', 'marks', 'partitions', 'period', 'rollover', 'today'],
+      work: ['gaps', 'marks', 'partitions', 'period', 'rollover', 'shortfall', 'today'],
     });
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
