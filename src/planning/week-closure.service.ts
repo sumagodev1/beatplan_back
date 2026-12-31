@@ -257,18 +257,28 @@ export class WeekClosureService implements OnModuleInit {
     };
     // §2.6 / §2.7: the organization EXCLUSIVE — no facts job, request or refresh writes while the week is frozen
     await this.facts.lockOrganization(tx, tenantId);
+    // §2.4 `planned_to_date`: in a closure all days of the week count as past, also when it closes on its last day (the
+    // night job after weekCloseTime, an early closing by hand): the frozen facts are calculated as of the day after it
+    // (P11-B198). The live row of that last day is calculated again with the real day below (step 7)
+    const asOf = today > to ? today : addDays(to, 1);
     // 1. still planned → PENDING exceptions (bulk)
     const pending = await step('pending', () => this.exceptions.flagPendingBulk(tx, tenantId, from, to));
     // 2. the facts of the week from the sources, now, for everybody (never up to 5 minutes old); kept as they are
     //    before work is carried forward (§2.7 step 4)
-    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, today));
+    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, asOf));
     // 3. open missed / pending / absence work of the week → next week (system carry-forward)
     const carried = await step('carryForward', () =>
       this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today),
     );
     // 4. the CLOSED copy: the facts of step 2, carried forward = moved during the week + what this closure carried
     //    (the same rule as the live count, read after the carry); then the summary and the people's snapshots from it
-    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, today, pairs));
+    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, asOf, pairs));
+    if (asOf !== today)
+      // the live rows of today were written as if the day were over: the live figures of today go by the real day
+      await tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT f.tenant_id, f.user_id, f.date, 'closure' FROM kpi_daily_facts f
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${today}::date AND ${to}::date`;
     const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period, 'CLOSED'));
     // 5. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
     const completed = await step('completePlans', () => this.completePlans(tx, tenantId, periodId, from, to, actorId));
