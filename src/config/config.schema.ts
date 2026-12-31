@@ -88,7 +88,10 @@ export const ConfigSchema = z
     CARD_WAITING_PER_PERSON: z.coerce.number().int().min(1).max(500).default(40),
     /** Longest single query of a standard report on the screen (PHASE11_CONTRACT §4.1); above it 503 REPORT_TIMEOUT */
     REPORT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
-    /** Standard reports that run at once, per person and on this instance (keep it well below DB_POOL_MAX); more → 429 */
+    /**
+     * Standard reports that run at once, per person and on this instance (keep it well below DB_POOL_MAX); more → 429.
+     * The people of one organization together never have the last place.
+     */
     REPORT_RUNS_PER_PERSON: z.coerce.number().int().min(1).max(50).default(2),
     REPORT_RUNS_MAX: z.coerce.number().int().min(1).max(200).default(8),
     /** Maximum rows of one CSV export (close-out E8); above → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
