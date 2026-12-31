@@ -40,13 +40,14 @@ const missed: ReportDataset = {
       )}
       SELECT x.* FROM (
         SELECT i.id::text AS key, i.user_id, i.date AS day, i.customer_id AS customer,
-               (SELECT b.name FROM beats b WHERE b.id = i.beat_id) AS beat,
+               b.name AS beat,
                CASE WHEN e.id IS NULL THEN v.missed_reason ELSE ${said.reason} END AS reason, ${said.remark} AS remark,
                COALESCE(r.decision, CASE WHEN e.pending_action IS NOT NULL THEN 'WAITING_APPROVAL'
                                          WHEN e.status = 'CLOSED' THEN 'CLOSED' ELSE 'OPEN' END) AS decision,
                r.new_date, (SELECT u.full_name FROM users u WHERE u.id = r.new_user_id) AS new_person,
                COALESCE(r.chain_count, 0) AS times
           FROM (SELECT ii.* FROM ii WHERE ${itemMeasures(run.c.today).missed_visits}) i
+          LEFT JOIN beats b ON b.id = i.beat_id
           ${dayCopySql} ${visitOfItemSql}
           LEFT JOIN LATERAL (
             SELECT x.* FROM (SELECT o.* FROM exception_events o WHERE o.kind = 'MISSED' AND o.plan_item_id = i.id
