@@ -18,6 +18,7 @@ import {
 import { MastersService } from '../masters/masters.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { sameText } from '../common/like.js';
 
 type State = {
   types: Set<string>;
@@ -174,7 +175,7 @@ export class HolidayImportHandler implements ImportHandler<State> {
           date: dayToDate(n.date),
           calendarId: n.calendarId,
           territoryNodeId: n.territoryNodeId,
-          name: { equals: n.name, mode: 'insensitive' },
+          name: sameText(n.name),
         },
       });
       if (!existing) {

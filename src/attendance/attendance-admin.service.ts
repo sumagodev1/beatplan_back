@@ -32,6 +32,7 @@ import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js'
 import { AttendanceContext, type AttMasters } from './attendance-context.js';
 import { type AttendanceFact, attendanceFact, AttendanceFacts } from '../insights/facts/sources/attendance-facts.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
+import { likeText } from '../common/like.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
@@ -131,7 +132,7 @@ export class AttendanceAdminService {
       AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                    WHERE ur.user_id = u.id AND r.deleted_at IS NULL AND 'att.record.mark' = ANY(r.permission_keys))
       ${q.userId ? Prisma.sql`AND u.id = ${q.userId}::uuid` : Prisma.empty}
-      ${q.q ? Prisma.sql`AND (u.full_name ILIKE ${`%${q.q}%`} OR u.employee_code ILIKE ${`%${q.q}%`})` : Prisma.empty}
+      ${q.q ? Prisma.sql`AND (u.full_name ILIKE ${`%${likeText(q.q)}%`} OR u.employee_code ILIKE ${`%${likeText(q.q)}%`})` : Prisma.empty}
       ${
         q.nodeId
           ? Prisma.sql`AND EXISTS (SELECT 1 FROM node_user_assignments a JOIN hierarchy_closure c ON c.descendant_id = a.node_id

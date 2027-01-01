@@ -42,6 +42,7 @@ import {
   sha256,
   TokenService,
 } from './token.service.js';
+import { sameText } from '../common/like.js';
 
 const OTP_WINDOW_MS = 15 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,18 +106,20 @@ export class AuthService {
   }
 
   /**
-   * Mobile (shared MOBILE_PATTERN), e-mail or employee code. Prefers the ACTIVE account; if more than one ACTIVE user
-   * matches (should be impossible with the partial unique indexes, contract C9) the login fails closed.
+   * Mobile (shared MOBILE_PATTERN), e-mail or employee code: the typed text as it stands (`sameText`), never a pattern.
+   * Prefers the ACTIVE account; if more than one ACTIVE user matches (should be impossible with the partial unique
+   * indexes, contract C9) the login fails closed.
    */
   private async findByIdentifier(tx: Tx, identifier: string): Promise<User | 'AMBIGUOUS' | null> {
     const id = identifier.trim();
+    const orderBy = { createdAt: 'asc' } as const;
     let users: User[];
     if (id.includes('@')) {
-      users = await tx.user.findMany({ where: { email: { equals: id, mode: 'insensitive' } } });
+      users = await tx.user.findMany({ where: { email: sameText(id) }, orderBy });
     } else if (MOBILE_PATTERN.test(id)) {
-      users = await tx.user.findMany({ where: { mobile: id } });
+      users = await tx.user.findMany({ where: { mobile: id }, orderBy });
     } else {
-      users = await tx.user.findMany({ where: { employeeCode: { equals: id, mode: 'insensitive' } } });
+      users = await tx.user.findMany({ where: { employeeCode: sameText(id) }, orderBy });
     }
     const active = users.filter((u) => u.status === 'ACTIVE');
     if (active.length > 1) return 'AMBIGUOUS';

@@ -68,6 +68,7 @@ export async function deviceLimitsFor(
   return out;
 }
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
+import { sameText } from '../common/like.js';
 
 /**
  * Serializes device-binding decisions of one user (registration, admin reactivation): the user row is locked
@@ -305,7 +306,7 @@ export class DevicesService {
           where: {
             id: { not: auth.userId },
             status: 'ACTIVE',
-            email: { equals: input.email, mode: 'insensitive' },
+            email: sameText(input.email!),
           },
         });
         if (taken > 0)

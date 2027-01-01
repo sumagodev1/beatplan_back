@@ -18,6 +18,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { hashPassword } from '../security/password.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 import { SUPER_ADMIN } from './platform-roles.js';
+import { hasText } from '../common/like.js';
 
 type PTx = Prisma.TransactionClient;
 /** Serializes role / status changes so two parallel demotions cannot remove the last Super Admin. */
@@ -77,10 +78,7 @@ export class PlatformUsersService {
     const where: Prisma.PlatformUserWhereInput = {
       ...(q.q
         ? {
-            OR: [
-              { email: { contains: q.q, mode: 'insensitive' } },
-              { fullName: { contains: q.q, mode: 'insensitive' } },
-            ],
+            OR: [{ email: hasText(q.q) }, { fullName: hasText(q.q) }],
           }
         : {}),
       ...(q.role ? { roleKeys: { has: q.role } } : {}),

@@ -46,6 +46,7 @@ import {
   textIn,
   versionOn,
 } from './definitions.js';
+import { likeText } from '../../common/like.js';
 
 /** Own KPIs per organization, switched-off ones included (a definition is never deleted, its history stays). */
 export const MAX_OWN_KPIS = 50;
@@ -208,7 +209,7 @@ export class KpiDefinitionsService {
       dynamic: await this.dynCatalogue(tx),
       limits: {
         maxOwnKpis: MAX_OWN_KPIS,
-        ownKpis: await tx.kpiDefinition.count({ where: { code: { startsWith: 'x_' } } }),
+        ownKpis: await tx.kpiDefinition.count({ where: { code: { startsWith: likeText('x_') } } }),
         maxParts: MAX_PARTS,
         weight: WEIGHT_LIMIT,
       },

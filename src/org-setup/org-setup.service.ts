@@ -36,6 +36,7 @@ import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { ORG_SETTINGS_DEFAULTS } from './org-defaults.js';
 import { CODE_COUNTERS, peekSequenceCode } from './code-sequence.js';
 import { defaultCalendarSql } from './default-calendar-sql.js';
+import { sameText } from '../common/like.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -672,7 +673,7 @@ export class OrgSetupService {
         date: dayToDate(h.date),
         calendarId: h.calendarId,
         territoryNodeId: h.territoryNodeId,
-        name: { equals: h.name, mode: 'insensitive' },
+        name: sameText(h.name),
         ...(exceptId ? { id: { not: exceptId } } : {}),
       },
       select: { id: true },

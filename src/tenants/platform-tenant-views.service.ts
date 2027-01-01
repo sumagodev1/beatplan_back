@@ -8,6 +8,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PlatformAuditService } from '../platform/platform-audit.service.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { treeLevelSource } from '../saas/usage.js';
+import { hasText, likeText } from '../common/like.js';
 
 /** `a***@example.com` — first character of the local part, then the domain. */
 export function maskEmail(email: string | null): string | null {
@@ -68,10 +69,7 @@ export class PlatformTenantViewsService {
     return this.view(tenantId, viewerId, 'users', async (tx) => {
       const where: Prisma.UserWhereInput = q.q
         ? {
-            OR: [
-              { name: { contains: q.q, mode: 'insensitive' } },
-              { employeeCode: { contains: q.q, mode: 'insensitive' } },
-            ],
+            OR: [{ name: hasText(q.q) }, { employeeCode: hasText(q.q) }],
           }
         : {};
       const [rows, total] = await Promise.all([
@@ -137,7 +135,7 @@ export class PlatformTenantViewsService {
 
   audit(tenantId: string, viewerId: string, q: z.infer<typeof TenantAuditQuery>) {
     return this.view(tenantId, viewerId, 'audit', async (tx) => {
-      const where: Prisma.AuditLogWhereInput = q.action ? { action: { startsWith: q.action } } : {};
+      const where: Prisma.AuditLogWhereInput = q.action ? { action: { startsWith: likeText(q.action) } } : {};
       const [rows, total] = await Promise.all([
         tx.auditLog.findMany({
           where,

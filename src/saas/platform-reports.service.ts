@@ -18,6 +18,7 @@ import { PLATFORM_VIEWER, SUPER_ADMIN } from '../platform/platform-roles.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from './entitlement.service.js';
 import { LIMIT_KEYS } from './entitlements.js';
+import { hasText, sameText } from '../common/like.js';
 
 /** A latest usage row older than this is stale (metering stopped) and not summed on the dashboard (C-L8). */
 export const USAGE_STALE_DAYS = 3;
@@ -86,11 +87,11 @@ export class PlatformReportsService {
     if (!f.planKey && !f.status && !f.industry && !f.country && !f.q) return null;
     const where: Prisma.TenantWhereInput = {
       ...(f.status ? { status: f.status } : {}),
-      ...(f.industry ? { industry: { equals: f.industry, mode: 'insensitive' } } : {}),
+      ...(f.industry ? { industry: sameText(f.industry) } : {}),
       ...(f.country ? { country: f.country } : {}),
       ...(f.q
         ? {
-            OR: [{ name: { contains: f.q, mode: 'insensitive' } }, { code: { contains: f.q, mode: 'insensitive' } }],
+            OR: [{ name: hasText(f.q) }, { code: hasText(f.q) }],
           }
         : {}),
     };

@@ -1,4 +1,4 @@
-import { likeText } from '../../common/like.js';
+import { startsText } from '../../common/like.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { syllables } from '../exports/pdf-text.js';
 
@@ -30,7 +30,7 @@ export async function freeViewName(
   const name = cutName(full);
   const base = cutName(full, VIEW_NAME_MAX - 10);
   const rows = await tx.savedReportView.findMany({
-    where: { ...owner, deletedAt: null, name: { startsWith: likeText(base), mode: 'insensitive' } },
+    where: { ...owner, deletedAt: null, name: startsText(base) },
     select: { name: true },
   });
   const taken = new Set(rows.map((x) => x.name.toLowerCase()));

@@ -13,6 +13,7 @@ import { loadCurrentSubscription, plansFor, toSubscriptionSummary } from '../saa
 import { readBranding } from './branding.js';
 import { TenantConfigService } from './tenant-config.service.js';
 import { TenantLifecycleService } from './tenant-lifecycle.service.js';
+import { hasText, sameText } from '../common/like.js';
 
 /** tenant_code may change only while TRIAL and never activated (A2.5, C-30). */
 export const codeEditable = (t: Pick<Tenant, 'status' | 'activatedAt'>) => t.status === 'TRIAL' && !t.activatedAt;
@@ -74,15 +75,15 @@ export class TenantsService {
     return this.prisma.withPlatform(async (tx) => {
       const where: Prisma.TenantWhereInput = {
         ...(q.status ? { status: q.status } : {}),
-        ...(q.industry ? { industry: { equals: q.industry, mode: 'insensitive' } } : {}),
+        ...(q.industry ? { industry: sameText(q.industry) } : {}),
         ...(q.country ? { country: q.country } : {}),
         ...(q.search
           ? {
               OR: [
-                { name: { contains: q.search, mode: 'insensitive' } },
-                { code: { contains: q.search, mode: 'insensitive' } },
-                { legalName: { contains: q.search, mode: 'insensitive' } },
-                { contactEmail: { contains: q.search, mode: 'insensitive' } },
+                { name: hasText(q.search) },
+                { code: hasText(q.search) },
+                { legalName: hasText(q.search) },
+                { contactEmail: hasText(q.search) },
               ],
             }
           : {}),

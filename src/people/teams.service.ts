@@ -12,6 +12,7 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
+import { hasText } from '../common/like.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 
@@ -73,10 +74,7 @@ export class TeamsService {
           ...(q.active ? { active: q.active === 'true' } : {}),
           ...(q.search
             ? {
-                OR: [
-                  { name: { contains: q.search, mode: 'insensitive' as const } },
-                  { code: { contains: q.search, mode: 'insensitive' as const } },
-                ],
+                OR: [{ name: hasText(q.search) }, { code: hasText(q.search) }],
               }
             : {}),
         },

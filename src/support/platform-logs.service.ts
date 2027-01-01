@@ -7,6 +7,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { likeText } from '../common/like.js';
 
 /**
  * Phase 11: `from` / `to` are days of the platform (JOBS_TIMEZONE, as the platform's reports and exports), not UTC
@@ -43,7 +44,7 @@ export class PlatformLogsService {
   /** `exportMax` (close-out E8): every matching row; more than that → 400 VALIDATION_FAILED TOO_MANY_ROWS. */
   async audit(q: z.infer<typeof PlatformAuditQuery>, entities?: string[], opts: { exportMax?: number } = {}) {
     const where: Prisma.PlatformAuditLogWhereInput = {
-      ...(q.action ? { action: { startsWith: q.action } } : {}),
+      ...(q.action ? { action: { startsWith: likeText(q.action) } } : {}),
       ...(entities ? { entity: { in: entities } } : q.entity ? { entity: q.entity } : {}),
       ...(q.entityId ? { entityId: q.entityId } : {}),
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),

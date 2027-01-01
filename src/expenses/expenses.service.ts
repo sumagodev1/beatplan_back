@@ -34,6 +34,7 @@ import { PullProviders } from '../sync/visit-events.js';
 import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { resolvePolicy, suggestedAmount, violationsOf, type PolicyLike, type Violation } from './expense-rules.js';
+import { likeText } from '../common/like.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type Labels = Record<string, string>;
@@ -1066,8 +1067,8 @@ export class ExpensesService implements OnModuleInit {
                  AND i.violations @> ${JSON.stringify([{ code: q.violation }])}::jsonb)`,
         );
       if (q.q)
-        conds.push(Prisma.sql`(c.number ILIKE ${`%${q.q}%`} OR c.title ILIKE ${`%${q.q}%`}
-          OR EXISTS (SELECT 1 FROM users u WHERE u.id = c.user_id AND u.full_name ILIKE ${`%${q.q}%`}))`);
+        conds.push(Prisma.sql`(c.number ILIKE ${`%${likeText(q.q)}%`} OR c.title ILIKE ${`%${likeText(q.q)}%`}
+          OR EXISTS (SELECT 1 FROM users u WHERE u.id = c.user_id AND u.full_name ILIKE ${`%${likeText(q.q)}%`}))`);
       const where = Prisma.join(conds, ' AND ');
       const [{ n } = { n: 0 }] = await tx.$queryRaw<
         { n: number }[]

@@ -32,6 +32,7 @@ import { EntitlementService, type TenantRef } from '../saas/entitlement.service.
 import { deviceLimitsFor } from '../devices/devices.service.js';
 import { RequestContext } from '../common/context/request-context.js';
 import { TenantDirectoryService } from '../tenancy/tenant-directory.service.js';
+import { sameText } from '../common/like.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ProfileInput = Partial<z.output<typeof EmployeeProfileFields>>;
@@ -420,7 +421,7 @@ export class EmployeesService {
       throw invalid('Employee code is required (automatic IDs are off)', [{ path: 'employeeCode', code: 'REQUIRED' }]);
     if (
       await tx.user.findFirst({
-        where: { employeeCode: { equals: employeeCode, mode: 'insensitive' } },
+        where: { employeeCode: sameText(employeeCode) },
         select: { id: true },
       })
     )
@@ -428,7 +429,7 @@ export class EmployeesService {
     if (
       input.email &&
       (await tx.user.count({
-        where: { status: { not: 'EXITED' }, email: { equals: input.email, mode: 'insensitive' } },
+        where: { status: { not: 'EXITED' }, email: sameText(input.email) },
       }))
     )
       throw new AppError('DUPLICATE', 'This e-mail is already used by another user', { field: 'email' });
@@ -511,7 +512,7 @@ export class EmployeesService {
       if (
         input.email &&
         (await tx.user.count({
-          where: { id: { not: id }, status: { not: 'EXITED' }, email: { equals: input.email, mode: 'insensitive' } },
+          where: { id: { not: id }, status: { not: 'EXITED' }, email: sameText(input.email) },
         }))
       )
         throw new AppError('DUPLICATE', 'This e-mail is already used by another user', { field: 'email' });
