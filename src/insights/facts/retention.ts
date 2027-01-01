@@ -141,15 +141,15 @@ export class FactsRetention implements OnModuleInit {
   }
 
   /**
-   * `day`: the day of the night. A run started by hand may name a day that has not begun for the organization; every part
-   * then works as on its own today. The first night of an organization (`retention_day` is NULL, as after the update that
-   * brings the deletion) only notes that today: an update in the daytime deletes nothing within minutes, the next night
-   * (from {@link RETENTION.at} of the next organization day) is the first that deletes (P11-B218).
+   * `today`: the day of the night, never one that has not begun for the organization (`TenantStepsJob.runTenant`). The
+   * first night of an organization (`retention_day` is NULL, as after the update that brings the deletion) only notes
+   * its real today: an update in the daytime deletes nothing within minutes, the next night (from {@link RETENTION.at}
+   * of the next organization day) is the first that deletes (P11-B218).
    */
   async run(
     inTx: StepTx,
     tenantId: string,
-    day: IsoDay,
+    today: IsoDay,
     hhmm: string,
     round: StepRound = { startedMs: performance.now() },
     now: Date = new Date(),
@@ -183,11 +183,10 @@ export class FactsRetention implements OnModuleInit {
                   retention_waiting_since::text AS since, node_months_day::text AS walk,
                   gps_emptied_before::text AS emptied,
                   (SELECT t.timezone FROM tenants t WHERE t.id = kpi_fact_state.tenant_id) AS zone`;
-      const own = todayIn(s!.zone, now);
-      const today = day < own ? day : own;
       if (s?.day && s.day >= today) return null;
       if (!s?.day && this.limits.deletes) {
-        // its own today, also when the run names an earlier day: the job would otherwise delete a few minutes later
+        // its real today, also when the run names an earlier day: the job would otherwise delete a few minutes later
+        const own = todayIn(s!.zone, now);
         await tx.$executeRaw`
           UPDATE kpi_fact_state SET retention_day = ${own}::date, updated_at = now() WHERE tenant_id = ${tenantId}::uuid`;
         logger.info({ tenantId, today: own }, 'insights.facts retention begins with the next night');
@@ -201,7 +200,6 @@ export class FactsRetention implements OnModuleInit {
       // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
       const filled = s?.done ? null : (s?.filled ?? MAX_DAY);
       return {
-        today,
         gpsCut,
         factsCut,
         dropBefore,
@@ -214,7 +212,6 @@ export class FactsRetention implements OnModuleInit {
       };
     });
     if (!plan) return {};
-    const { today } = plan;
     round.worked = true;
     const out: Record<string, number> = {};
     const add = (k: string, n: number) => {

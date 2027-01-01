@@ -9,8 +9,8 @@ import {
   TrackingMaintenanceJob,
 } from '../../src/jobs/field-jobs.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
-import type { JobContext } from '../../src/jobs/scheduled-job.js';
-import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
+import { type JobContext, SCHEDULED_JOBS, type ScheduledJob } from '../../src/jobs/scheduled-job.js';
+import { type TenantStep, TenantStepsJob } from '../../src/jobs/tenant-steps.job.js';
 import { MapSettingsService } from '../../src/maps/map-settings.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, seedTestTenant } from '../support/harness.js';
@@ -393,30 +393,82 @@ describeDb('Phase 11 — retention does not depend on the status of the organiza
     }
   });
 
-  it('every step of the maintenance jobs belongs to one of the two groups', () => {
-    const groups = (job: { retentionKeys(): string[]; stepKeys(): string[] }) => ({
-      retention: job.retentionKeys().sort(),
-      work: job
-        .stepKeys()
-        .filter((k) => !job.retentionKeys().includes(k))
-        .sort(),
-    });
-    expect(groups(h.app.get(TrackingMaintenanceJob))).toEqual({
-      retention: ['handoverConflicts', 'retention'],
-      work: ['partitions', 'summaries'],
-    });
-    expect(groups(h.app.get(FilesMaintenanceJob))).toEqual({
+  /**
+   * Every step of every job of this kind, as registered in the application. A step that deletes by the day it is given
+   * belongs to `retention`: only then does it run for every organization, and never with a day that has not begun for the
+   * organization (P11-B218 (6)). What the work steps may remove does not go by that day: marks of work that is done,
+   * a road line or a summary that is made anew, and `orphans` (files of no record, by the clock).
+   */
+  const GROUPS: Record<string, { retention: string[]; work: string[] }> = {
+    FieldMaintenanceJob: {
+      retention: [],
+      work: [
+        'autoCheckout',
+        'dayClose',
+        'dayCloseCatchUp',
+        'filesPending',
+        'noCheckIn',
+        'offlineAlerts',
+        'pushReceipts',
+        'slaTimers',
+        'taskOverdue',
+      ],
+    },
+    FilesMaintenanceJob: {
       retention: ['clientRequests', 'exports', 'idempotencyKeys', 'parts', 'purge', 'saved_views'],
       work: ['orphans'],
-    });
-    expect(groups(h.app.get(RoadsMaintenanceJob))).toEqual({ retention: ['roadPathsPurge'], work: ['roadPaths'] });
+    },
     // B3d: the KPI facts' retention runs for every organization, and (security review S2) the backfill it waits for
-    expect(groups(h.app.get(InsightsFactsJob))).toEqual({
+    InsightsFactsJob: {
       retention: ['backfill', 'retention'],
       work: ['gaps', 'marks', 'partitions', 'period', 'rollover', 'shortfall', 'today'],
+    },
+    LeaveAccrualJob: { retention: [], work: ['accrual'] },
+    RoadsMaintenanceJob: { retention: ['roadPathsPurge'], work: ['roadPaths'] },
+    TrackingMaintenanceJob: { retention: ['handoverConflicts', 'retention'], work: ['partitions', 'summaries'] },
+  };
+  const stepJobs = () =>
+    h.app.get<ScheduledJob[]>(SCHEDULED_JOBS).filter((j): j is TenantStepsJob => j instanceof TenantStepsJob);
+
+  it('every registered step belongs to one of the two groups', () => {
+    const found = stepJobs().map((job) => {
+      const retention = job.retentionKeys().sort();
+      const work = job.stepKeys().filter((k) => !retention.includes(k));
+      return [job.constructor.name, { retention, work: work.sort() }];
     });
+    expect(Object.fromEntries(found)).toEqual(GROUPS);
     expect(() =>
       h.app.get(FilesMaintenanceJob).addStep({ key: 'x', order: 1, retention: true, modules: ['reports'] }),
     ).toThrow(/module/);
+  });
+
+  it('a day that has not begun for the organization: every retention step gets its today, the work the day given', async () => {
+    const got: Record<string, Record<string, string>> = {};
+    const spies = stepJobs().flatMap((job) =>
+      (job as unknown as { steps: TenantStep[] }).steps.map((s) => {
+        const note = (day: string) => {
+          (got[job.constructor.name] ??= {})[s.key] = day;
+          return Promise.resolve({});
+        };
+        return s.runChunked
+          ? vi.spyOn(s, 'runChunked').mockImplementation((_i, _t, day) => note(day))
+          : vi.spyOn(s as Required<TenantStep>, 'run').mockImplementation((_x, _t, day) => note(day));
+      }),
+    );
+    try {
+      const now = at(today);
+      for (const [given, retention] of [
+        [addDays(today, 1), today],
+        [addDays(today, -1), addDays(today, -1)],
+      ] as const) {
+        for (const job of stepJobs()) await job.runTenant(orgs.active!.tenantId, { day: given, now });
+        for (const [name, g] of Object.entries(GROUPS))
+          expect(got[name], `${name} by hand for ${given}`).toEqual(
+            Object.fromEntries([...g.retention.map((x) => [x, retention]), ...g.work.map((x) => [x, given])]),
+          );
+      }
+    } finally {
+      for (const x of spies) x.mockRestore();
+    }
   });
 });

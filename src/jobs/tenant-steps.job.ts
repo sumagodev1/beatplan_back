@@ -19,6 +19,8 @@ export type TenantStep = {
   /**
    * Deletes only what a promised period is over for (P11-K56): such a step runs for every organization, whatever its
    * status, its modules and its subscription. All other steps are work for people: only where the organization operates.
+   * It never gets a day that has not begun for the organization (see `runTenant`). EVERY step that deletes by its day
+   * carries this mark (phase11-retention-status looks at all registered steps).
    */
   retention?: true;
   /**
@@ -104,6 +106,8 @@ export abstract class TenantStepsJob implements ScheduledJob {
    * Every step for one organization (manual runs, tests). `only` limits to some step keys; `now` / `day` / `hhmm`
    * simulate another moment (tests). `pass`: only the steps that are not late (`work`) or only the late ones (`late`);
    * without it all of them, in order. `round`: the budget of the late steps (a new one without it).
+   * A day given by hand may not have begun for an organization west of the server: a `retention` step then gets the
+   * organization's own today, or it would delete a day too early (P11-B218 (6)).
    */
   async runTenant(
     tenantId: string,
@@ -124,7 +128,9 @@ export abstract class TenantStepsJob implements ScheduledJob {
       select: { timezone: true, status: true },
     });
     const now = o.now ?? new Date();
-    const day = o.day ?? todayIn(t.timezone, now);
+    const own = todayIn(t.timezone, now);
+    const day = o.day ?? own;
+    const begun = day < own ? day : own;
     const hhmm = o.hhmm ?? localHhMm(t.timezone, now);
     const operating = isTenantOperating(t.status);
     const modules = new Set(operating ? await this.entitlements.enabledModules(tenantId) : []);
@@ -137,13 +143,14 @@ export abstract class TenantStepsJob implements ScheduledJob {
         continue;
       }
       const lk = `${tenantId}:${s.key}`;
+      const at = s.retention ? begun : day;
       if (o.scheduled && s.everyMinutes && (this.lastRun.get(lk) ?? 0) > now.getTime() - s.everyMinutes * 60_000)
         continue;
       try {
         const inTx: StepTx = (fn) => this.prisma.withTenant(tenantId, fn, { timeoutMs: 600_000 });
         const r = s.runChunked
-          ? await s.runChunked(inTx, tenantId, day, hhmm, now, round)
-          : await inTx((tx) => s.run!(tx, tenantId, day, hhmm, now));
+          ? await s.runChunked(inTx, tenantId, at, hhmm, now, round)
+          : await inTx((tx) => s.run!(tx, tenantId, at, hhmm, now));
         this.lastRun.set(lk, now.getTime());
         for (const [k, v] of Object.entries(r)) totals[k] = (totals[k] ?? 0) + v;
       } catch (err) {
