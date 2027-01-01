@@ -158,7 +158,11 @@ export class TrackingAdminService implements OnModuleInit {
       key: 'retention',
       order: 30,
       retention: true,
-      runChunked: async (inTx, tenantId, day) => {
+      runChunked: async (inTx, tenantId, given, _hhmm, now) => {
+        // a run started by hand may name a day that has not begun for the organization: its own today counts then, or
+        // positions would go a day too early (P11-B218 (6), the same rule as the retention of the KPI facts)
+        const own = todayIn(await inTx((tx) => this.att.tz(tx, tenantId)), now);
+        const day = given < own ? given : own;
         const r = await this.retention(inTx, tenantId, day);
         // review L12: partitions are platform-wide — dropped once a day per process, in a short transaction of their
         // own that gives up after 5 s instead of queueing every organization's ingest behind an exclusive lock
