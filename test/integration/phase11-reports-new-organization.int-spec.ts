@@ -122,10 +122,12 @@ describeDb('Phase 11 — targets of a large organization that the statistics do 
   const readSoFar = async (): Promise<Map<string, number>> => {
     // a connection hands in its counts late: ask every connection for them now
     const prisma = h.app.get(PrismaService);
+    // those of the preparation too: its rows read once for each person would be counted for the first question
     await Promise.all(
-      Array.from({ length: 20 }, () =>
-        prisma.withTenant(t.tenantId, (tx) => tx.$executeRaw`SELECT pg_stat_force_next_flush(), pg_sleep(0.1)`),
-      ),
+      Array.from({ length: 20 }, async () => {
+        await prisma.withTenant(t.tenantId, (tx) => tx.$executeRaw`SELECT pg_stat_force_next_flush(), pg_sleep(0.1)`);
+        await h.owner.$executeRaw`SELECT pg_stat_force_next_flush(), pg_sleep(0.1)`;
+      }),
     );
     const rows = await h.owner.$queryRaw<{ t: string; n: number }[]>`
       SELECT t.relname AS t, (t.seq_tup_read
