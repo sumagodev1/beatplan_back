@@ -93,14 +93,15 @@ export type FactsSince = {
   complete: IsoDay | null;
   /** Older days are gone for good or will never be filled */
   oldest: IsoDay | null;
-  /** First day whose facts are kept, closed copies too (`insights.factsRetentionMonths`) */
+  /** First day whose facts are kept, closed copies too (`insights.factsRetentionMonths`; what was deleted stays so) */
   kept: IsoDay | null;
-  /** First day whose location data is kept person by person (`gps.summaryRetentionMonths`) */
+  /** First day whose location data is kept person by person (`gps.summaryRetentionMonths`; what was emptied stays so) */
   gps: IsoDay;
 };
 /** Days the backfill of an upgraded organization goes back (§2.6). */
 export const BACKFILL_DAYS = 400;
 const ZERO: MeasureSum = { v: '0' };
+const later = <T extends IsoDay | null>(a: T, b: IsoDay | null): T | IsoDay => (b && (!a || b > a) ? b : a);
 
 /** Weakest of several reasons: figures that are gone win over figures that are still coming (§2.2). */
 const worst = (list: (Missing | null)[]): Missing | null =>
@@ -125,8 +126,9 @@ export class FigureEngine {
     for (const k of kpis)
       for (const v of k.versions) if (v.release === UPGRADE_RELEASE && (!at || v.createdAt < at)) at = v.createdAt;
     const upgraded = at && t.createdAt < at ? todayIn(c.timezone, at) : null;
-    const { from, until, done } = await this.facts.filled(tx);
-    const kept = factsCutOf(c.today, await this.policy.orgEffectiveIn(tx, c.tenantId));
+    const { from, until, done, deleted, emptied } = await this.facts.filled(tx);
+    // a longer time set later brings no deleted day back: the later of the two days counts
+    const kept = later(factsCutOf(c.today, await this.policy.orgEffectiveIn(tx, c.tenantId)), deleted);
     const filled = upgraded && (until ?? addDays(upgraded, -BACKFILL_DAYS));
     return {
       created: todayIn(c.timezone, t.createdAt),
@@ -134,7 +136,7 @@ export class FigureEngine {
       complete: upgraded && !done ? (from ?? addDays(upgraded, -1)) : null,
       oldest: filled && (!kept || filled > kept) ? filled : kept,
       kept,
-      gps: retentionCuts(c.today, await this.tracking.orgPolicy(tx, c.tenantId)).summaryFrom,
+      gps: later(retentionCuts(c.today, await this.tracking.orgPolicy(tx, c.tenantId)).summaryFrom, emptied),
     };
   }
 

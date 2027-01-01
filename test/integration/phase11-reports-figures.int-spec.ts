@@ -754,6 +754,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       retention.limits.deletes = true;
       const [now] = await h.owner.$queryRaw<{ day: string }[]>`
         SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS day`;
+      // the step `marks` of the same run would have worked them off; here the facts are written directly
+      await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId, date: { lt: D('2026-01-01') } } });
       await h.app.get(InsightsFactsJob).runTenant(tenantId, { day: now!.day, hhmm: '03:00', only: ['retention'] });
       const left = (w: typeof CUT) =>
         h.owner.kpiDailyFact.count({

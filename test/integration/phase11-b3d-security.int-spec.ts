@@ -682,6 +682,29 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     expect(await kmOf(T)).toBe(0);
   }, 240_000);
 
+  it('a correction nobody calculates (an organization that does not operate) holds the month back one night, then its sums are written', async () => {
+    const { X, day } = await oldGps('B3SN', 16);
+    const T = X.tenantId;
+    await c.query(`DELETE FROM kpi_dirty_marks WHERE tenant_id = $1`, [T]);
+    await c.query(`INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason) VALUES ($1, $2, $3, 'visits')`, [
+      T,
+      X.managerId,
+      day,
+    ]);
+    const ret = h.app.get(FactsRetention);
+    ret.limits.deletes = true;
+    try {
+      expect(await night(T, 1)).toEqual({ nodeMonthsWaiting: 1 });
+      expect(await kmOf(T)).toBe(1);
+      const r = await night(T, 2);
+      expect(r).toMatchObject({ gpsDaysEmptied: 1 });
+      expect(r.nodeMonthsSkipped).toBeUndefined();
+      expect(await kmOf(T)).toBe(0);
+    } finally {
+      ret.limits.deletes = false;
+    }
+  }, 240_000);
+
   it('L (second look) person-days set aside go with the facts of their day; the step is late, with the budget of the round', async () => {
     const { X } = await oldGps('B3SL', 30);
     const T = X.tenantId;

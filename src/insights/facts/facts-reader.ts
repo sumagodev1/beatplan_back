@@ -18,6 +18,14 @@ export type FactSubject =
 export type Sums = Record<string, string | null>;
 export type SumsAnswer = { building?: { from: IsoDay }; rows: Map<string, Sums> };
 
+export type Filled = {
+  from: IsoDay | null;
+  until: IsoDay | null;
+  done: boolean;
+  deleted: IsoDay | null;
+  emptied: IsoDay | null;
+};
+
 const COLUMN = /^[a-z_]+$/;
 
 @Injectable()
@@ -25,11 +33,14 @@ export class FactsReader {
   /**
    * The frontier of the backfill (B3d, §2.6, P11-C45): days from `from` on hold facts; an older day answers BUILDING
    * while `done` is false, a day before `until` is never filled (RETENTION). `from` null = the backfill has not begun (every day before yesterday is BUILDING).
+   * `deleted` / `emptied`: retention deleted the facts / emptied the location figures of the days before it.
    */
-  async filled(tx: Tx): Promise<{ from: IsoDay | null; until: IsoDay | null; done: boolean }> {
-    const [r] = await tx.$queryRaw<{ from: string | null; until: string | null; done: boolean }[]>`
-      SELECT backfill_from::text AS "from", backfill_until::text AS "until", backfill_done_at IS NOT NULL AS done FROM kpi_fact_state`;
-    return { from: r?.from ?? null, until: r?.until ?? null, done: r?.done ?? false };
+  async filled(tx: Tx): Promise<Filled> {
+    const [r] = await tx.$queryRaw<Filled[]>`
+      SELECT backfill_from::text AS "from", backfill_until::text AS "until", backfill_done_at IS NOT NULL AS done,
+             facts_deleted_before::text AS deleted, gps_emptied_before::text AS emptied
+        FROM kpi_fact_state`;
+    return r ?? { from: null, until: null, done: false, deleted: null, emptied: null };
   }
 
   /** Is the closure history of the tree complete (no fill waiting, §13.B2)? */

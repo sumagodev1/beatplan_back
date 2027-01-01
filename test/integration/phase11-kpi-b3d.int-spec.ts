@@ -143,6 +143,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       from: null,
       until: null,
       done: false,
+      deleted: null,
+      emptied: null,
     });
     const b = h.app.get(FactsBackfill);
     const f = h.app.get(FactsService);
@@ -179,6 +181,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       // as far as it would have gone back in an older organization
       until: addDays(today, -1 - BACKFILL.days),
       done: true,
+      deleted: null,
+      emptied: null,
     });
     // every person-day from their first day to the day before yesterday, once, nothing else
     const want = await h.owner.$queryRaw<{ k: string }[]>`
@@ -713,7 +717,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     await h.owner.$executeRaw`INSERT INTO kpi_period_marks (tenant_id, period_id) VALUES (${T}::uuid, ${wO}::uuid)`;
     await h.owner.$executeRaw`
       INSERT INTO kpi_node_months (tenant_id, tree_key, node_id, month, people, tracked_minutes)
-      VALUES (${T}::uuid, 'ORG_REPORTING', ${P}::uuid, ${O}::date, 5, 10)`;
+      VALUES (${T}::uuid, 'ORG_REPORTING', ${P}::uuid, ${monthsBefore(O, 1)}::date, 5, 10)`;
     const snap = (pid: string, kind: string, subject: string, code: string, frozen: boolean) =>
       h.owner.$executeRaw`
         INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, target_value,
@@ -774,8 +778,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       await h.owner.tenant.update({ where: { id: T }, data: { status: 'ACTIVE' } });
     }
     expect(off).toEqual({ nodeMonths: 2 });
-    expect(r).toMatchObject({ factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1 });
-    expect(r.nodeMonths).toBeUndefined();
+    // the first night that deletes writes the months that are still whole once more (P11-C62)
+    expect(r).toMatchObject({ factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1, nodeMonths: 2 });
     expect(r.snapshotsEmptied).toBe(2);
     // node months of M: C all three; P minus C = the one person: distance and expected NULL, tracked stored
     const nm = await h.owner.kpiNodeMonth.findMany({ where: { tenantId: T }, orderBy: { people: 'asc' } });

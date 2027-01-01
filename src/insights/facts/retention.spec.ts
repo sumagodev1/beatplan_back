@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { gpsKpiCodes, monthsBefore } from './retention.js';
+import { firstWhole, gpsKpiCodes, monthsBefore } from './retention.js';
 
 const sum = (m: string) => ({ formula: { kind: 'SUM', numerator: { [m]: 1 }, scale: 1 } });
 const ratio = (n: string, d: string) => ({
@@ -42,5 +42,16 @@ describe('GPS KPI codes for kpi_snapshots (§2.7 v2.5)', () => {
       '2028-02-29',
     ]);
     expect(monthsBefore('2027-03-28', 13)).toBe('2026-02-28');
+  });
+});
+
+describe('the first month that is still whole (P11-C62)', () => {
+  it('is the month of the cut only when the cut is its first day', () => {
+    expect(['2026-11-01', '2026-11-02', '2026-11-30', '2026-12-31'].map(firstWhole)).toEqual([
+      '2026-11-01',
+      '2026-12-01',
+      '2026-12-01',
+      '2027-01-01',
+    ]);
   });
 });
