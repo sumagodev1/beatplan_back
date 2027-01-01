@@ -26,6 +26,18 @@ export function targetValuesSql(kind: 'NODE' | 'USER', ids: readonly string[] | 
   const owner = kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`;
   const asked = (id: Prisma.Sql) => (ids ? Prisma.sql`${id} = ANY(${ids}::uuid[])` : Prisma.sql`${id} IS NOT NULL`);
   const live = Prisma.sql`t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)} AND ${which}`;
+  // how deep the target's node lies: looked up for a few owners, read once for everybody
+  const deep = ids
+    ? {
+        value: Prisma.sql`(SELECT max(hc.depth) FROM hierarchy_closure hc
+                     WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id = t.node_id)`,
+        from: Prisma.empty,
+      }
+    : {
+        value: Prisma.sql`deep.depth`,
+        from: Prisma.sql`LEFT JOIN (SELECT hc.descendant_id, max(hc.depth) AS depth FROM hierarchy_closure hc
+                 WHERE hc.tree_key = ${REPORTING_TREE} GROUP BY hc.descendant_id) deep ON deep.descendant_id = t.node_id`,
+      };
   const shares = Prisma.sql`
     SELECT DISTINCT ON (type_code, id) type_code, id,
            CASE WHEN type_code IN (
@@ -34,9 +46,8 @@ export function targetValuesSql(kind: 'NODE' | 'USER', ids: readonly string[] | 
                      AND mv.metadata ->> 'aggregation' = 'AVG')
                 THEN value ELSE sum(value) OVER (PARTITION BY type_code, id) END AS v
       FROM (SELECT t.type_code, ${owner} AS id, x.value, t.published_at, t.id AS target_id,
-                   (SELECT max(hc.depth) FROM hierarchy_closure hc
-                     WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id = t.node_id) AS depth
-              FROM targets t JOIN target_allocations x ON x.target_id = t.id AND x.deleted_at IS NULL
+                   ${deep.value} AS depth
+              FROM targets t JOIN target_allocations x ON x.target_id = t.id AND x.deleted_at IS NULL ${deep.from}
              WHERE ${live} AND ${asked(owner)}) s
      ORDER BY type_code, id, depth DESC NULLS LAST, published_at DESC NULLS LAST, target_id`;
   if (kind === 'USER') return shares;

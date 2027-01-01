@@ -55,6 +55,12 @@ class RollbackAtomic extends Error {
 type Run = { tenantId: string; jobId: string; attempt: number; actorId: string; grants: ScopeGrants };
 
 /**
+ * Last statement of a transaction that saves rows: a connection hands in its counts of changed rows at most once a second,
+ * so after a quick import `import_analyze` would see none and leave the table. With this they are in at the COMMIT.
+ */
+const handInCounts = (tx: Tx) => tx.$executeRaw`SELECT pg_stat_force_next_flush()`;
+
+/**
  * In-process import runner (DECISIONS_LOG 2026-12-16 "import job runner"; BullMQ stays a GAPS row). Jobs run one at
  * a time per API instance, outside the request, in chunks of IMPORT_CHUNK rows — each chunk its own tenant
  * transaction — so a 50k-row file never holds one long transaction (except partial=false: one all-or-nothing
@@ -417,6 +423,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     // ── import pass ──
     if (j.partial) await this.importChunked(j, h, run, today);
     else if (!(await this.importAtomic(j, h, run, today))) return;
+    await this.refreshStatistics(run);
     const now = new Date();
     await this.prisma.withTenant(tenantId, async (tx) => {
       await this.own(tx, run, { status: 'DONE', finishedAt: now, leaseUntil: null });
@@ -504,6 +511,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
           const { outcomes, counts } = await this.applyChunk(tx, j, h, run, today, state, rows);
           await writeRows(tx, jobId, outcomes);
           await this.own(tx, run, { ...increments(counts), leaseUntil: new Date(Date.now() + LEASE_MS) });
+          await handInCounts(tx);
         },
         opts,
       );
@@ -550,6 +558,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
           }
           // no open rows: an earlier attempt saved everything but got no answer to its COMMIT; its counts are right
           await this.own(tx, run, after ? { ...total } : {});
+          await handInCounts(tx);
         },
         { timeoutMs: ATOMIC_TIMEOUT_MS },
       );
@@ -601,6 +610,17 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       clearInterval(timer);
       await last;
     };
+  }
+
+  /**
+   * Statistics of the tables that a large import filled (import_analyze, migration 20270307200000), before the job says
+   * DONE: a new organization is expected with one row until then, and its lists time out. In a statement of its own, as
+   * ANALYZE keeps its lock to the end of a transaction. Everything is imported already: a failure only costs time later.
+   */
+  private async refreshStatistics(run: Run): Promise<void> {
+    await this.prisma.client.$queryRaw`SELECT import_analyze()`.catch((e: unknown) => {
+      logger.warn({ err: e, jobId: run.jobId }, 'statistics after an import not refreshed');
+    });
   }
 
   private async finish(run: Run, data: Prisma.ImportJobUpdateManyMutationInput) {

@@ -7,6 +7,7 @@ import type { FigureFilters, FigureSubject } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { ScopeService, seesAll, type Visible } from '../../rbac/scope.service.js';
 import { compareGrants, isSubtree } from '../../rbac/scope.js';
@@ -201,9 +202,12 @@ export class FigureAccess {
         of.kind === 'NODE'
           ? this.scope.figureNodeSql(visible, of.treeKey, id, today)
           : this.scope.figureUserSql(visible, id, today);
-      const rows = await tx.$queryRaw<{ id: string }[]>`
+      const ask = () => tx.$queryRaw<{ id: string }[]>`
         SELECT x.id::text AS id FROM ${table} x
          WHERE x.id = ANY(${[...out.keys()]}::uuid[]) AND ${there} AND (${open}) IS TRUE`;
+      // everybody in the scope is found first: of an organization that the statistics do not know yet row by row, 6 s for
+      // 20 000 people. Who sees everything asks for no scope
+      const rows = await (seesAll(visible) ? ask() : withoutNestedLoops(tx, ask));
       const limit = this.limitOf(visible, of.kind === 'NODE' ? { ...of, id: '' } : { kind: 'USER', id: '' });
       for (const r of rows) {
         const best = out.get(r.id);
