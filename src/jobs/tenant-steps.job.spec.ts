@@ -3,11 +3,18 @@ import type { JobContext } from './scheduled-job.js';
 import { type StepRound, TenantStepsJob } from './tenant-steps.job.js';
 
 const ORGS = ['A', 'B', 'C', 'D'];
+let reads = 0;
+// a list that is not ordered may come in another order each time
+const shuffled = () => (++reads % 2 ? ORGS : [...ORGS].reverse());
 const prisma = {
   client: {
     tenant: {
-      findMany: (o: { where: { id?: string } }) =>
-        Promise.resolve(ORGS.filter((x) => !o.where.id || o.where.id === x).map((id) => ({ id }))),
+      findMany: (o: { where: { id?: string }; orderBy?: { id?: string } }) =>
+        Promise.resolve(
+          (o.orderBy?.id === 'asc' ? ORGS : shuffled())
+            .filter((x) => !o.where.id || o.where.id === x)
+            .map((id) => ({ id })),
+        ),
       findUniqueOrThrow: () => Promise.resolve({ timezone: 'UTC', status: 'ACTIVE' }),
     },
   },
