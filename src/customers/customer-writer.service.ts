@@ -583,7 +583,7 @@ export class CustomerWriter implements OnModuleInit {
     const ors: Prisma.Sql[] = [];
     if (phone) ors.push(Prisma.sql`c.phone_norm = ${phone}`);
     if (tax) ors.push(Prisma.sql`c.tax_id_norm = ${tax}`);
-    if (code) ors.push(Prisma.sql`upper(btrim(c.code)) = ${code}`);
+    if (code) ors.push(Prisma.sql`c.code_norm = ${code}`);
     if (ctx.rules.fuzzyName && typeof probe.lat === 'number' && typeof probe.lng === 'number') {
       const b = circleBBox(probe.lat, probe.lng, ctx.rules.radiusM * 1.01);
       ors.push(Prisma.sql`(c.lat BETWEEN ${b.minLat} AND ${b.maxLat} AND c.lng BETWEEN ${b.minLng} AND ${b.maxLng})`);
@@ -1286,7 +1286,7 @@ export class CustomerWriter implements OnModuleInit {
 
   private async assertCodeFree(tx: Tx, code: string, selfId: string | null) {
     const [hit] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id::text FROM customers WHERE upper(btrim(code)) = ${normalizeCode(code)}
+      SELECT id::text FROM customers WHERE code_norm = ${normalizeCode(code)}
         ${selfId ? Prisma.sql`AND id <> ${selfId}::uuid` : Prisma.empty} LIMIT 1`;
     if (hit) throw new AppError('DUPLICATE', 'Customer code already exists', { field: 'code' });
   }
