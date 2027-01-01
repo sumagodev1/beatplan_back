@@ -55,7 +55,7 @@ export async function figureOrg(h: Harness, prefix: string) {
   const p: Record<string, string> = {};
 
   const node = async (name: string, parent: string) => {
-    const treeKey = parent === 'Area' ? 'TERRITORY' : 'ORG_REPORTING';
+    const treeKey = parent === 'Area' || parent.startsWith('Terr') ? 'TERRITORY' : 'ORG_REPORTING';
     const body = { treeKey, parentId: n[parent], code: `S${name}`, name, reason: 'test' };
     const r = await send('post', '/admin/hierarchy/nodes', body, f.session);
     expect(r.status, JSON.stringify(r.body)).toBeLessThan(300);
