@@ -4,8 +4,16 @@ import { vi } from 'vitest';
 import { ExceptionsService } from '../../src/planning/exceptions.service.js';
 import { PlanGenerationService } from '../../src/planning/plan-generation.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { handoverFixture, type HandoverFixture } from '../support/handover.js';
-import { createHarness, describeDb, type Harness, login, type Session, syncOp } from '../support/harness.js';
+import { handoverFixture, type HandoverFixture, shift } from '../support/handover.js';
+import {
+  createHarness,
+  describeDb,
+  type Harness,
+  login,
+  seedTestTenant,
+  type Session,
+  syncOp,
+} from '../support/harness.js';
 
 type Transition = { from: string; to: string; action: string; reasonRequired?: boolean };
 type Definition = { states: { code: string; category: string }[]; transitions: Transition[] };
@@ -244,32 +252,110 @@ describeDb('Phase 11 — visits under an older workflow version', () => {
     });
   });
 
-  it('the phone gets the older versions its own unfinished visits run in, and no other', async () => {
-    type Boot = { workflowVersions: object; olderWorkflows: { visit: { version: number; definition: Definition }[] } };
+  describe('the older versions in the start-up data', () => {
+    type Older = { version: number; definition: Definition };
+    type Boot = { workflowVersions: object; workflows: { visit: Definition }; olderWorkflows: { visit: Older[] } };
     const boot = async (s: Session) =>
       (await h.http().get('/api/v1/mobile/bootstrap').set(s.headers).expect(200)).body.data as Boot;
     const versions = async (s: Session) => (await boot(s)).olderWorkflows.visit.map((w) => w.version);
-    const today = { tenantId: F.tenantId, userId: { in: [F.first, F.taker, F.third] } };
-    await h.owner.visit.updateMany({ where: today, data: { deletedAt: new Date() } });
-    expect(await versions(first)).toEqual([]);
-    await work(V.doneRenamed, 'FINISHED');
-    await work(NEWEST, 'PLANNED');
-    expect(await versions(first)).toEqual([]);
-    const open = await work(V.openRenamed, 'WAITING');
-    await work(V.actionRenamed, 'IN_PROGRESS');
-    const b = await boot(first);
-    expect(b.workflowVersions).toEqual({ visit: NEWEST });
-    expect(b.olderWorkflows.visit.map((w) => w.version)).toEqual([V.actionRenamed, V.openRenamed]);
-    const { definition } = b.olderWorkflows.visit[1]!;
-    expect(definition.states.map((x) => x.code)).toContain('WAITING');
-    expect(definition.transitions).toContainEqual(expect.objectContaining({ from: 'WAITING', action: 'check_in' }));
-    // handed over: the new person's phone needs it now
-    const taker = await login(h, F.A.code, F.mobiles.taker);
-    expect(await versions(taker)).toEqual([]);
-    await F.handOver(F.first, F.taker).expect(200);
-    expect((await visit(open.visitId)).userId).toBe(F.taker);
-    expect(await versions(taker)).toEqual([V.openRenamed]);
-    expect(await versions(first)).toEqual([V.actionRenamed]);
+    /** Of each code that the newest version does not know, the last version that has it: WAITING and FINISHED */
+    const NAMES = [V.bothRenamed, V.doneRenamed];
+
+    it('the versions of the own unfinished visits, whose actions the phone needs', async () => {
+      const today = { tenantId: F.tenantId, userId: { in: [F.first, F.taker, F.third] } };
+      await h.owner.visit.updateMany({ where: today, data: { deletedAt: new Date() } });
+      await work(NEWEST, 'PLANNED');
+      expect(await versions(first)).toEqual(NAMES);
+      const open = await work(V.openRenamed, 'WAITING');
+      await work(V.actionRenamed, 'IN_PROGRESS');
+      const b = await boot(first);
+      expect(b.workflowVersions).toEqual({ visit: NEWEST });
+      expect(b.olderWorkflows.visit.map((w) => w.version)).toEqual([
+        ...[V.bothRenamed, V.actionRenamed, V.doneRenamed, V.openRenamed],
+      ]);
+      const { definition } = b.olderWorkflows.visit[3]!;
+      expect(definition.states.map((x) => x.code)).toContain('WAITING');
+      expect(definition.transitions).toContainEqual(expect.objectContaining({ from: 'WAITING', action: 'check_in' }));
+      // handed over: the new person's phone needs it now
+      const taker = await login(h, F.A.code, F.mobiles.taker);
+      expect(await versions(taker)).toEqual(NAMES);
+      await F.handOver(F.first, F.taker).expect(200);
+      expect((await visit(open.visitId)).userId).toBe(F.taker);
+      expect(await versions(taker)).toEqual([...NAMES, V.openRenamed]);
+      expect(await versions(first)).toEqual([V.bothRenamed, V.actionRenamed, V.doneRenamed]);
+    });
+
+    // finding F4 of the emulator round of build 12: the phone looks a code up in the newest version, then in the older ones
+    it('a manager reads the name of every state in the day of a team member', async () => {
+      const manager = await login(h, F.A.code, '9876543211');
+      const plan = await F.plan(F.third, 'WEEK', shift(F.mon, -7));
+      const day = shift(F.mon, -6);
+      const old = [
+        await work(V.doneRenamed, 'FINISHED', day, F.third, plan),
+        await work(V.openRenamed, 'WAITING', day, F.third, plan),
+        await work(V.actionRenamed, 'COMPLETED', day, F.third, plan),
+      ];
+      const r = await h
+        .http()
+        .get(`/api/v1/mobile/team/members/${F.third}/day`)
+        .query({ date: day })
+        .set(manager.headers);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const visits = r.body.data.visits as { visitId: string; statusCode: string }[];
+      expect(visits.map((v) => v.visitId).sort()).toEqual(old.map((w) => w.visitId).sort());
+      const b = await boot(manager);
+      const named = (code: string) =>
+        [b.workflows.visit, ...b.olderWorkflows.visit.map((w) => w.definition)]
+          .flatMap((d) => d.states as { code: string; category: string; labels: Record<string, string> }[])
+          .find((x) => x.code === code);
+      const base = (code: string) => b.workflows.visit.states.find((x) => x.code === code);
+      expect(Object.fromEntries(visits.map((v) => [v.statusCode, named(v.statusCode)]))).toEqual({
+        // the words of the organization in its languages, as they were in that version
+        FINISHED: { ...base('COMPLETED'), code: 'FINISHED' },
+        WAITING: { ...base('PLANNED'), code: 'WAITING' },
+        COMPLETED: base('COMPLETED'),
+      });
+      expect(Object.keys(named('FINISHED')!.labels).sort()).toEqual(['en', 'hi', 'mr']);
+    });
+
+    it('another organization gets none of them', async () => {
+      const other = await seedTestTenant(h, 'P11VEX');
+      expect(await versions(await login(h, other.code))).toEqual([]);
+    });
+
+    it('a version without a state of its own is left out, and the number is limited', async () => {
+      const many = Array.from({ length: 12 }, (_, i) => 20 + i);
+      const { definition } = await h.owner.workflowDefinition.findFirstOrThrow({
+        where: { tenantId: F.tenantId, key: 'visit', version: NEWEST },
+      });
+      const text = JSON.stringify(definition);
+      // after them one that renames nothing
+      const rows = [...many.map((version) => [version, `DONE_${version}`] as const), [40, 'COMPLETED'] as const];
+      await h.owner.workflowDefinition.createMany({
+        data: rows.map(([version, code]) => ({
+          ...{ tenantId: F.tenantId, key: 'visit', version, isPublished: false },
+          definition: JSON.parse(text.replaceAll('"COMPLETED"', `"${code}"`)) as object,
+        })),
+      });
+      try {
+        const own = { tenantId: F.tenantId, userId: F.third };
+        await h.owner.visit.updateMany({ where: own, data: { deletedAt: new Date() } });
+        const third = await login(h, F.A.code, F.mobiles.third);
+        const all = await versions(third);
+        expect(all).toEqual([...NAMES, ...[...many].reverse().slice(0, 8)]);
+        // work under way is never cut off
+        await work(20, 'PLANNED', F.A.today, F.third);
+        expect(await versions(third)).toEqual([...all, 20]);
+      } finally {
+        await h.owner.visit.updateMany({
+          where: { tenantId: F.tenantId, workflowVersion: 20 },
+          data: { workflowVersion: NEWEST },
+        });
+        await h.owner.workflowDefinition.deleteMany({
+          where: { tenantId: F.tenantId, key: 'visit', version: { in: rows.map(([version]) => version) } },
+        });
+      }
+    });
   });
 
   it('the web gets the states that only an older version knows, while a visit has them', async () => {
