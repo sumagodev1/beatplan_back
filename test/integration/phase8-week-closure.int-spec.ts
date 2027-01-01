@@ -17,6 +17,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 const api = '/api/v1';
 const shift = (day: string, n: number) => {
@@ -75,6 +76,8 @@ describeDb('Phase 8 module 6 — week closure: pending, summary frozen, carry to
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P8W');
+    // the visits are on today and carried to the same weekday of next week: a working day on every weekday the suite runs
+    await weeklyOffAfter(h, A.tenantId, A.today);
     B = await seedTestTenant(h, 'P8V');
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     adminB = await webLogin(h, B.code, B.adminEmail, DEMO_PASSWORD);

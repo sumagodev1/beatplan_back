@@ -14,6 +14,7 @@ import {
   seedTestTenant,
   syncOp,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * Phase 10 H1 (PHASE10_TEST_REPORT2.md part 4): a check-in on a day that already has a server row without a check-in
@@ -115,6 +116,8 @@ describeDb('Phase 10 H1 — check-in over a server row without a check-in', () =
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'H1A');
+    // the rules of a working day are checked on today: a working day on every weekday the suite runs
+    await weeklyOffAfter(h, A.tenantId, A.today);
     B = await seedTestTenant(h, 'H1B');
     fieldB = await login(h, B.code);
     for (const t of [A.tenantId, B.tenantId])
