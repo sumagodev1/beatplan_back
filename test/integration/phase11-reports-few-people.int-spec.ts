@@ -193,7 +193,8 @@ describeDb('Phase 11 — how much a report reads', () => {
         // then the numbers here depended on which specs ran before
         await h.owner.$transaction([
           h.owner.$executeRaw`SET LOCAL session_replication_role = replica`,
-          h.owner.$executeRaw`DELETE FROM plans WHERE tenant_id NOT IN (${large.t.tenantId}::uuid, ${small.t.tenantId}::uuid)`,
+          h.owner
+            .$executeRaw`DELETE FROM plans WHERE tenant_id NOT IN (${large.t.tenantId}::uuid, ${small.t.tenantId}::uuid)`,
         ]);
         await h.owner.$executeRaw`ANALYZE`;
         if (how === 'without') await forget();
