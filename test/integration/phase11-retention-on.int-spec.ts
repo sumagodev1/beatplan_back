@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
-import { FactsRetention } from '../../src/insights/facts/retention.js';
+import { FactsRetention, RETENTION } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { D, figureOrg, type FigureOrg, show } from '../fixtures/figure-org.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
@@ -75,6 +75,21 @@ describeDb('Phase 11 — retention that deletes', () => {
     (
       await o.values(admin, { codes: [KM, DONE], subject: { kind: 'NODE', id: o.n.Team }, period: OCT, ...body })
     ).items.map(show);
+  /** a fingerprint of the rows of the organization in every table */
+  const everything = async () => {
+    const tables = await h.owner.$queryRaw<{ t: string }[]>`
+      SELECT c.relname::text AS t FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id'
+       WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition ORDER BY 1`;
+    const out = new Map<string, string>();
+    for (const { t } of tables) {
+      const [x] = await h.owner.$queryRawUnsafe<{ n: number; d: string | null }[]>(
+        `SELECT count(*)::int AS n, md5(string_agg(x::text, '|' ORDER BY x::text)) AS d FROM "${t}" x WHERE tenant_id = $1::uuid`,
+        o.tenantId,
+      );
+      out.set(t, `${x!.n} ${x!.d}`);
+    }
+    return out;
+  };
   const state = () => h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: o.tenantId } });
 
   beforeAll(async () => {
@@ -160,13 +175,18 @@ describeDb('Phase 11 — retention that deletes', () => {
     expect([await fact('Cid', '2026-10-25'), await month('Team'), await at()]).toEqual([9, 323, written]);
   });
 
+  it('the code itself has deletion on (no test sets it, P11-C62)', () => {
+    expect(RETENTION.deletes).toBe(true);
+    expect(byDefault()).toBe(true);
+  });
+
   it('a shorter setting: after one night no location figure of a person is older, and the trend of the node still answers', async () => {
     expect(await before('2026-11-06')).toEqual({ facts: expect.any(Number), snapshots: 2 });
     await keep(1);
-    expect(await deleting(true, () => night('2026-12-06'))).toMatchObject({ nodeMonths: 2, snapshotsEmptied: 2 });
+    expect(await night('2026-12-06')).toMatchObject({ nodeMonths: 2, snapshotsEmptied: 2 });
     expect(await before('2026-11-06')).toEqual({ facts: 0, snapshots: 0 });
     expect(await fact('Ann', '2026-11-06')).toBe(2);
-    await deleting(true, () => night('2027-01-01'));
+    await night('2027-01-01');
     expect(await before('2026-12-01')).toEqual({ facts: 0, snapshots: 0 });
     // a figure without positions stays
     const done = await h.owner.kpiSnapshot.findFirstOrThrow({ where: { tenantId: o.tenantId, kpiCode: DONE } });
@@ -187,10 +207,7 @@ describeDb('Phase 11 — retention that deletes', () => {
   });
 
   it('a longer time for the facts set later: a deleted day stays unknown, it is never 0', async () => {
-    // the purge functions read the database's own day
-    const [{ now, old }] = await h.owner.$queryRaw<[{ now: string; old: string }]>`
-      SELECT d::text AS now, (d - INTERVAL '15 months')::date::text AS old
-        FROM (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS d) x`;
+    const [now, old] = ['2027-01-01', '2025-10-01'];
     await h.owner.$executeRaw`SELECT ensure_kpi_fact_partitions(date_trunc('month', ${old}::date)::date, 1)`;
     // before a person's first day 0 is right
     await h.owner.user.update({ where: { id: o.p.Ann }, data: { createdAt: new Date('2024-02-01T06:00:00Z') } });
@@ -198,9 +215,19 @@ describeDb('Phase 11 — retention that deletes', () => {
     const done = async () => (await ask({ subject: { kind: 'USER', id: o.p.Ann }, period: { from: old, to: old } }))[1];
     await keep(6, 60);
     expect(await done()).toBe('3.00');
-    await keep(6, 13);
     await h.owner.kpiFactState.update({ where: { tenantId: o.tenantId }, data: { retentionDay: null } });
-    expect(await deleting(true, () => night(now, ['retention']))).toMatchObject({ factDaysPurged: 1 });
+    // a location figure that is due too, so the night empties and deletes
+    await h.owner.kpiDailyFact.updateMany({
+      where: { tenantId: o.tenantId, userId: o.p.Bob, date: D(NOV.from) },
+      data: { distanceKm: 4 },
+    });
+    await keep(1, 13);
+    const was = await everything();
+    expect(Number(was.get('visits')!.split(' ')[0])).toBeGreaterThan(0);
+    expect(await night(now, ['retention'])).toMatchObject({ factDaysPurged: 1, gpsDaysEmptied: 1 });
+    // nothing but figures: no visit, attendance, order, target or summary of positions, and no audit row
+    const is = await everything();
+    expect([...was.keys()].filter((t) => was.get(t) !== is.get(t))).toEqual(['kpi_daily_facts', 'kpi_fact_state']);
     await keep(6, 60);
     expect(await done()).toBe('RETENTION');
   });

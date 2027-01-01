@@ -28,10 +28,10 @@ export const RETENTION = {
   /** a rest of 1 … this many people hides a measure of a node month (§2.6 v2.5, P11-C57) */
   smallRest: 4,
   /**
-   * Parts 2–5 (emptying GPS figures, deleting facts and partitions) stay off until the figures read `kpi_node_months`
-   * (B4a reader, P11-B73): until then a deleted month would only be gone from every report. Part 1 runs.
+   * Parts 2–5 (emptying GPS figures, deleting facts and partitions) run: the figures read `kpi_node_months`, and the
+   * months that are still whole are written once more before (P11-C62). With `false` only part 1 runs (P11-B73).
    */
-  deletes: false,
+  deletes: true,
   /**
    * B3d security review S2: nights the step waits for node sums it cannot make yet (backfill not done, a person-day set
    * aside, an error while writing them or while reading the KPI definitions); then the deletion period wins and the
@@ -99,7 +99,8 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  *   4. every fact of the days before `insights.factsRetentionMonths` deleted (daily facts and period facts through
  *      their purge functions, node months of older months);
  *   5. the monthly partitions older than the longest time any organization may keep facts (the field's maximum).
- * Parts 2–5 run only with {@link RETENTION.deletes} on (off until the node-months reader is in, P11-B73).
+ * Parts 2–5 run only with {@link RETENTION.deletes} on. What they delete can't be made again: only figures, never a
+ * source record (visits, attendance, orders).
  * Each part works in short transactions; when the budget runs out the next run goes on, and the night counts as done
  * only after the last part. The counts go to the job log; no audit row per value.
  */

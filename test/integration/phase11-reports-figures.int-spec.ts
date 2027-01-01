@@ -6,7 +6,7 @@ import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { FactsRetention } from '../../src/insights/facts/retention.js';
+import { FactsRetention, RETENTION } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { D, type Value } from '../fixtures/figure-org.js';
@@ -777,7 +777,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
         none,
       ]);
     } finally {
-      retention.limits.deletes = false;
+      retention.limits.deletes = RETENTION.deletes;
       const { createdAt, policyDefaults } = t;
       await h.owner.tenant.update({
         where,

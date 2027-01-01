@@ -236,7 +236,7 @@ The branch of the phase is `phase-11-insights` in all three repositories. Only f
 | Phone | `phase-11-mobile-background` (`44b442b`) | The version for the owner's phone, see 3.0 |
 | Phone | `phase-11-mobile-p1`, `-p3`, `-after` | Team figures (approved, one later commit not reviewed), calendar and map (in work), points after the build |
 
-`RETENTION.deletes` must be `true`, and the reader for monthly figures must be in, before Phase 11 ends (P11-C62).
+`RETENTION.deletes` is `true` (P11-C62, P11-B218): from 02:00 on, also right after an update in the daytime, old figures are deleted for good. Update only after a tested backup.
 
 ### 3.2 The order of the remaining work
 

@@ -303,7 +303,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       }
       expect(await km()).toBe(0);
     } finally {
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
   }, 240_000);
 
@@ -346,7 +346,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
         nights.push(await job.runTenant(T, { day: today, hhmm: '03:00', only: ['retention'] }));
       }
     } finally {
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
     for (const r of nights.slice(0, RETENTION.waitDays)) expect(r).toMatchObject({ nodeMonthsWaiting: 1 });
     expect(nights[RETENTION.waitDays]).toMatchObject({ nodeMonthsSkipped: 1 });
@@ -637,7 +637,8 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
   it('S1 (second look) deletion off: the nights do not count — the month waits, nothing is skipped, then it is written', async () => {
     const { X, day } = await oldGps('B3SW', 14);
     const T = X.tenantId;
-    expect(h.app.get(FactsRetention).limits.deletes).toBe(false);
+    const ret = h.app.get(FactsRetention);
+    ret.limits.deletes = false;
     await c.query(`INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, retry_on) VALUES ($1, $2, $3, $4)`, [
       T,
       X.managerId,
@@ -662,6 +663,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     expect((await night(T, 1)).nodeMonthsSkipped).toBeUndefined();
     expect((await st())!.m! >= monthOf(day)).toBe(true);
     expect(await kmOf(T)).toBe(1); // nothing deleted while deletion is off
+    ret.limits.deletes = RETENTION.deletes;
   }, 240_000);
 
   it('S2 (second look) the node sums of a month fail every night: after the wait the deletion still comes', async () => {
@@ -674,7 +676,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     try {
       for (let n = 1; n <= RETENTION.waitDays + 1; n++) out.push(await night(T, n));
     } finally {
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
     for (const r of out) expect(r.stepsFailed).toBeUndefined();
     for (const r of out.slice(0, RETENTION.waitDays)) expect(r).toMatchObject({ nodeMonthsWaiting: 1 });
@@ -701,7 +703,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       expect(r.nodeMonthsSkipped).toBeUndefined();
       expect(await kmOf(T)).toBe(0);
     } finally {
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
   }, 240_000);
 
@@ -726,7 +728,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       for (let n = 1; n <= RETENTION.waitDays + 1 && !r.setAsideDaysPurged; n++) r = await night(T, n);
       expect(r.setAsideDaysPurged).toBe(1);
     } finally {
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
     const left = await c.query(`SELECT date::text AS d FROM kpi_set_aside_days WHERE tenant_id = $1`, [T]);
     expect(left.rows).toEqual([{ d: addDays(today, -2) }]);
@@ -776,7 +778,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     } finally {
       vi.restoreAllMocks();
       [back.limits.budgetMs, ret.limits.budgetMs] = was;
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
   }, 120_000);
 
@@ -801,7 +803,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       expect(await night(T, RETENTION.waitDays + 1)).toMatchObject({ nodeMonthsSkipped: expect.any(Number) });
     } finally {
       vi.restoreAllMocks();
-      ret.limits.deletes = false;
+      ret.limits.deletes = RETENTION.deletes;
     }
   }, 240_000);
 });

@@ -7,7 +7,7 @@ import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { AttendanceFacts } from '../../src/insights/facts/sources/attendance-facts.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
-import { FactsRetention, monthsBefore } from '../../src/insights/facts/retention.js';
+import { FactsRetention, monthsBefore, RETENTION } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -752,9 +752,9 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     try {
       // before 02:00 nothing happens
       expect(await job.runTenant(T, { day: today, hhmm: '01:30', only: ['retention'] })).toEqual({});
-      // P11-B73: by default (no node-months reader yet) only the node months are written; nothing is emptied or
-      // deleted, and the night stays open
-      expect(retention.limits.deletes).toBe(false);
+      // P11-B73: with deletion off only the node months are written; nothing is emptied or deleted, and the night
+      // stays open
+      retention.limits.deletes = false;
       // B3d review: while the backfill has not filled a month, its node sums wait (and so does the rest of the night)
       expect(await job.runTenant(T, { day: today, hhmm: '02:20', only: ['retention'] })).toEqual({
         nodeMonthsWaiting: 1,
@@ -774,7 +774,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       retention.limits.deletes = true;
       r = await job.runTenant(T, { day: today, hhmm: '02:40', only: ['retention'] });
     } finally {
-      retention.limits.deletes = false;
+      retention.limits.deletes = RETENTION.deletes;
       await h.owner.tenant.update({ where: { id: T }, data: { status: 'ACTIVE' } });
     }
     expect(off).toEqual({ nodeMonths: 2 });
