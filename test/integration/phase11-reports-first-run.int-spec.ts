@@ -256,11 +256,14 @@ describeDb('Phase 11 B6c — the first run of every report, for every default ro
   });
 
   it('my own name as the filter for the employee is accepted, also when I see only my own work', async () => {
-    const codes = ['01', '05', '08', '09', '10', '11', '12', '13', '15', '18', '22', '24'].map((n) => `RPT-${n}`);
+    const codes = ['01', '05', '08', '09', '10', '11', '12', '13', '14', '15', '18', '21', '22', '23', '24'].map(
+      (n) => `RPT-${n}`,
+    );
     expect(await list('self')).toEqual(expect.arrayContaining(codes));
-    const period = { from: RPT.before, to: RPT.sun };
     let rows = 0;
     for (const code of codes) {
+      // targets are those of one week
+      const period = { from: code === 'RPT-23' ? RPT.mon : RPT.before, to: RPT.sun };
       const all = await run('self', code, { filters: { period } });
       const mine = await run('self', code, { filters: { period, userId: org.p.P1 } });
       expect(mine.rows, code).toEqual(all.rows);
@@ -269,21 +272,25 @@ describeDb('Phase 11 B6c — the first run of every report, for every default ro
       // anybody else is not there for them, and neither is a node
       expect((await post('self', code, { filters: { period, userId: org.p.P2 } })).status, code).toBe(404);
       const node = await post('self', code, { filters: { period, userId: org.p.P1, nodeId: org.n.RX1 } });
-      expect(node.status, code).toBe(404);
+      // the audit trail has no filter for a node at all
+      expect(node.status, code).toBe(code === 'RPT-21' ? 400 : 404);
     }
     expect(rows).toBeGreaterThan(0);
+    const period = { from: RPT.before, to: RPT.sun };
     // and as a file
-    const asked = await send('self', '/reports/exports', {
-      source: { report: 'RPT-01' },
-      filters: { period, userId: org.p.P1 },
-      format: 'CSV',
-      locale: 'en',
-    });
-    expect(asked.status, JSON.stringify(asked.body)).toBe(202);
-    await h.app.get(ExportRunner).drain();
-    const job = await h.owner.exportJob.findUniqueOrThrow({ where: { id: asked.body.data.id as string } });
-    const shown = await run('self', 'RPT-01', { filters: { period } });
-    expect([job.status, job.rowCount]).toEqual(['READY', shown.pagination.total]);
+    for (const code of ['RPT-01', 'RPT-14', 'RPT-21']) {
+      const asked = await send('self', '/reports/exports', {
+        source: { report: code },
+        filters: { period, userId: org.p.P1 },
+        format: 'CSV',
+        locale: 'en',
+      });
+      expect(asked.status, JSON.stringify(asked.body)).toBe(202);
+      await h.app.get(ExportRunner).drain();
+      const job = await h.owner.exportJob.findUniqueOrThrow({ where: { id: asked.body.data.id as string } });
+      const shown = await run('self', code, { filters: { period } });
+      expect([job.status, job.rowCount], code).toEqual(['READY', shown.pagination.total]);
+    }
   });
 
   it('RPT-15: no two columns with the same name (Due is the moment, Due tasks the number)', async () => {

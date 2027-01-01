@@ -103,8 +103,10 @@ export class FigureTargets {
         const next = new Map<string, Cell>(keys.map((k) => [k, { value: null, reason: 'NO_BASE' as const }]));
         const subject = cells.get(id);
         cells.set(id, next);
-        // a target belongs to one person or node and one week or month: a filtered part of it has none
-        const period = Object.keys(p.filters).length ? null : await this.periodOf(tx, s.days);
+        // a target belongs to one person or node and one week or month: a filtered part of it has none. Rows that are
+        // people stay whole when one of them is chosen
+        const whole = Object.keys(p.filters).every((k) => k === 'userId' && rows?.kind === 'USER');
+        const period = whole ? await this.periodOf(tx, s.days) : null;
         if (!period) continue;
         const s0 = p.subject.subject;
         const kind = rows?.kind ?? (s0.kind === 'ORG' ? null : s0.kind);

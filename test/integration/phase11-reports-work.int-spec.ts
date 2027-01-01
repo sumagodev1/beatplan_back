@@ -545,6 +545,67 @@ describeDb('Phase 11 B6c — reports on tasks, approvals, the audit trail and ex
       ]);
     });
 
+    it('the filter for the employee: what that person did, and only what was open before (P11-B214)', async () => {
+      const asked = { columns: KEYS, sort: { key: 'time', dir: 'ASC' } };
+      const { Tia, Tom, Dee } = org.p as Record<'Tia' | 'Tom' | 'Dee', string>;
+      const actorOf = new Map(
+        (await h.owner.auditLog.findMany({ where: { tenantId: org.tenantId } })).map((x) => [x.id, x.actorUserId]),
+      );
+      for (const who of ['admin', 'org', 'work', 'shallow']) {
+        const all = await run('RPT-21', asked, who);
+        for (const userId of [Tia, Tom]) {
+          const r = await run('RPT-21', { ...asked, filters: { userId } }, who);
+          const own = all.rows.filter((x) => actorOf.get(x.key) === userId);
+          expect(r.rows, who).toEqual(own);
+          expect(r.pagination.total, who).toBe(own.length);
+        }
+      }
+      // the change about Tom was made by Person A: nothing that Tom did
+      const tia = await run('RPT-21', { ...asked, filters: { userId: Tia } }, 'work');
+      expect(tia.rows.length).toBe(3);
+      expect(new Set(tia.rows.map((x) => JSON.stringify(x.cells.actor))).size).toBe(1);
+      expect((await run('RPT-21', { filters: { userId: Tom } }, 'work')).rows).toEqual([]);
+
+      // Person A acts on somebody of Work, so the entry is open there; the person is not, and cannot be asked for
+      const A = org.f.users.A;
+      expect((await run('RPT-21', { filters: { userId: A } })).rows.length).toBeGreaterThan(0);
+      const answer = async (userId: string, who: string) => {
+        const r = await post('RPT-21', { filters: { userId } }, who);
+        const { code, message } = (r.body as { error: { code: string; message: string } }).error;
+        return `${r.status} ${code} ${message}`;
+      };
+      const nobody = await answer('00000000-0000-4000-8000-000000000001', 'work');
+      expect(nobody).toMatch(/^404 /);
+      for (const [id, who] of [
+        [A, 'work'],
+        [Tia, 'south'],
+        [Dee, 'shallow'],
+        [Tia, 'own'],
+      ] as const)
+        expect(await answer(id, who), who).toBe(nobody);
+      // whoever sees only themself may name themself
+      expect((await post('RPT-21', { filters: { userId: ids['viewer.own'] } }, 'own')).status).toBe(200);
+
+      // a file: the same rows, and never more than the scope of the export key opens
+      const file = (who: string, userId: string) =>
+        reportFile(
+          h,
+          { tenantId: org.tenantId, userId: ids[`viewer.${who}`]! },
+          'RPT-21',
+          { ...asked, filters: { period: OWN, userId } } as object,
+          2,
+        );
+      expect((await file('auditor', Tia)).rows.map((x) => x.key)).toEqual(tia.rows.map((x) => x.key));
+      expect((await file('exporter', Tia)).rows.map((x) => x.key)).toEqual(tia.rows.map((x) => x.key));
+      const c = org.f.users.C;
+      expect((await run('RPT-21', { filters: { userId: c } }, 'exporter')).rows.length).toBeGreaterThan(0);
+      const closed = await file('exporter', c).then(
+        (x) => x.rows.length,
+        () => 0,
+      );
+      expect(closed).toBe(0);
+    });
+
     it('names: a person inside the openings, a shop only with its key, its scope and the module', async () => {
       const name = async (who: string) =>
         table(
