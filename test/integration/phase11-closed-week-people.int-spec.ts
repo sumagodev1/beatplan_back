@@ -21,7 +21,7 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
   let week: string;
   let north: string;
   const TASKS = 'TASKS_DONE';
-  const who = {} as Record<'A' | 'B' | 'Tina' | 'Uma', string>;
+  const who = {} as Record<'A' | 'B' | 'Tina' | 'Uma' | 'Vic' | 'Wes', string>;
 
   const tx = <T>(fn: Parameters<PrismaService['withTenant']>[1]) =>
     h.app.get(PrismaService).withTenant(o.tenantId, fn) as Promise<T>;
@@ -77,7 +77,7 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
     tasks: await Promise.all([who.A, who.Uma].map((id) => figure(TASKS, 'USER', id))),
     sales: await figure(types.sales, 'USER', who.Tina),
     route: [await route(types.visits, who.Tina), await route(TASKS, who.A)],
-    report: await report(types.visits, who.Tina),
+    report: [await report(types.visits, who.Tina), await report(types.visits, who.A), await report(TASKS, who.A)],
     people: await people(types.visits),
     north: await figure(types.visits, 'NODE', north),
   });
@@ -104,14 +104,14 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
       }));
     await h.owner.targetAllocation.create({ data: { tenantId: o.tenantId, targetId: t.id, userId, value } });
   };
-  /** Visits of Tina that nobody planned, with an order */
-  const visits = async (day: string, n: number, order: number) => {
+  /** Visits that nobody planned, with an order */
+  const visits = async (day: string, n: number, order: number, userId = who.Tina) => {
     const { syncXid: _, ...v } = await h.owner.visit.findFirstOrThrow({ where: { id: o.f.visits['A.tue.c2']! } });
     for (let i = 0; i < n; i++) {
       const id = randomUUID();
       const own = {
         id,
-        userId: who.Tina,
+        userId,
         plannedDate: D(day),
         completedAt: new Date(`${day}T08:00:00Z`),
         planItemId: null,
@@ -122,7 +122,7 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
       await h.owner.formSubmission.create({
         data: {
           ...{ tenantId: o.tenantId, formKey: 'visit_capture', formVersion: 1, entityKey: 'visit', recordId: id },
-          ...{ data: { orderValue: order }, submittedBy: who.Tina, operationId: randomUUID() },
+          ...{ data: { orderValue: order }, submittedBy: userId, operationId: randomUUID() },
           createdAt: new Date(`${day}T09:00:00Z`),
         },
       });
@@ -144,7 +144,11 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
     o.n.North = north;
     await o.person('Tina', 'North');
     await o.person('Uma', 'North');
-    Object.assign(who, { A: o.f.users.A, B: o.f.users.B, Tina: o.p.Tina, Uma: o.p.Uma });
+    // both are suspended and have a target: Vic made a visit, Wes did nothing
+    await o.person('Vic', 'North', { left: true });
+    await o.person('Wes', 'North', { left: true });
+    const { Tina, Uma, Vic, Wes } = o.p;
+    Object.assign(who, { A: o.f.users.A, B: o.f.users.B, Tina, Uma, Vic, Wes });
     // Uma came on Wednesday
     await h.owner.user.update({ where: { id: who.Uma }, data: { createdAt: new Date('2027-01-06T04:00:00Z') } });
     await h.owner.nodeUserAssignment.updateMany({
@@ -161,7 +165,9 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
     await share(types.visits, who.Tina, 4);
     await share(types.sales, who.Tina, 1000);
     for (const p of [who.A, who.Uma]) await share(TASKS, p, 80);
+    for (const p of [who.Vic, who.Wes]) await share(types.visits, p, 10);
     await visits('2027-01-05', 2, 150.25);
+    await visits('2027-01-05', 1, 10, who.Vic);
     await task(who.Uma, '2027-01-07', '2027-01-07T10:00:00Z');
     admin = await o.start();
     const night = { rolloverDay: D(FIX.today) };
@@ -201,20 +207,25 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
     ]);
     expect(await h.owner.weekSummary.count({ where: { periodId: week, userId: { in: [who.Tina, who.Uma] } } })).toBe(0);
     // the people of the node are its frozen value: A 8, B 3, Tina 2, and the 3 visits that C, who has no target of visits,
-    // did there before moving to South on Thursday
+    // did there before moving to South on Thursday. Vic's visit is in both
     const visitsKept = await kept('completed_visits');
     const of = (id: string) => Number(visitsKept.find((r) => r.subjectId === id)!.actualValue);
-    expect([of(who.A), of(who.B), of(who.Tina), of(north)]).toEqual([8, 3, 2, 8 + 3 + 2 + 3]);
+    expect([of(who.A), of(who.B), of(who.Tina), of(who.Vic), of(north)]).toEqual([8, 3, 2, 1, 8 + 3 + 2 + 1 + 3]);
 
     await facts();
     const closed = await all();
     expect([closed.visits[2], closed.sales, closed.tasks[1]]).toEqual([open.visits[2], open.sales, open.tasks[1]]);
     expect(closed.route[0]).toEqual([true, [4, 2, 50]]);
-    expect(closed.report).toEqual([true, 4, 2]);
+    expect(closed.report[0]).toEqual([true, 4, 2]);
+    expect(closed.report.map((r) => r[0])).toEqual([true, true, true]);
+    // suspended: a row only with work of the week as it was closed
+    const ids = closed.people.rows.map((r) => r[0]);
+    expect([ids.includes(who.Vic), ids.includes(who.Wes)]).toEqual([true, false]);
     expect(Number(closed.people.total[1])).toBe(of(north) - 3);
 
-    // late: five more visits of Tina with orders, tasks of A and Uma
+    // late: five more visits of Tina with orders, visits of the two suspended people, tasks of A and Uma
     await visits('2027-01-06', 5, 100);
+    for (const p of [who.Vic, who.Wes]) await visits('2027-01-06', 2, 10, p);
     await task(who.A, '2027-01-07', '2027-01-07T10:00:00Z');
     await task(who.Uma, '2027-01-08', '2027-01-11T03:00:00Z');
     await facts();
@@ -234,7 +245,9 @@ describeDb('Phase 11 — a closed week keeps the people with a target, planned o
     expect(now.sales).toEqual(['1000.00', '800.50', '80.05', 'not kept']);
     expect(now.tasks.map((t) => t[3])).toEqual(['not kept', 'not kept']);
     expect(now.route[0]).toEqual([false, [4, 7, 175, 'not kept']]);
-    expect(now.report).toEqual([false, 4, 7]);
+    expect(now.report[0]).toEqual([false, 4, 7]);
+    // A is kept, but not for tasks: each row says it for itself
+    expect(now.report.map((r) => r[0])).toEqual([false, true, false]);
     expect(now.people.total[3]).toBe('not kept');
     // whoever was kept says nothing of the kind
     expect([now.visits[0]!.length, now.visits[1]!.length, now.north.length]).toEqual([3, 3, 3]);

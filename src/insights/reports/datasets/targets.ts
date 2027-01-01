@@ -139,7 +139,8 @@ export class TargetReports implements OnModuleInit {
         subject: names.get(`${p.kind}:${p.id}`) ?? null,
         target_type: { code: p.type, label: lists?.get(p.type) ?? p.type },
         unit: item ? { code: item.type.unit, label: unitText?.get(item.type.unit) ?? item.type.unit } : null,
-        frozen: v?.frozen ?? false,
+        // the row, not only the person or node: a type the closure kept no value of for this caller is the live one
+        frozen: (v?.frozen ?? false) && item?.closedValueAvailable !== false,
       };
       rows.push({
         key: keyOf(p),
