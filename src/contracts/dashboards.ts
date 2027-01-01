@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { LanguageLabels } from './common.js';
-import { FigurePeriod, KpiBreakdown, KpiValue, KpiValues, PERIOD_PRESETS } from './insights.js';
+import { FigurePeriod, KpiBreakdown, KpiDirection, KpiLevel, KpiValue, KpiValues, PERIOD_PRESETS } from './insights.js';
 import { TeamLiveSummary } from './monitoring.js';
 import { TargetAchievement, TargetTypeInfo } from './planning.js';
 import { LIVE_STATUSES } from './tracking.js';
@@ -278,6 +278,14 @@ const TargetsOf = z
     name: z.string().optional(),
   })
   .meta({ id: 'WidgetTargetsOf' });
+/** The judgement of the server, the same as on the tile "Target achievement" (P11-B220): nothing is compared elsewhere. */
+const Judgement = {
+  /** DOWN = the target is an allowed maximum: up to 100 it is kept */
+  direction: KpiDirection,
+  /** Only with a percentage, and only when the organization has limits for it */
+  level: KpiLevel.optional(),
+};
+export const WidgetTargetItem = TargetAchievement.extend(Judgement).meta({ id: 'WidgetTargetItem' });
 /**
  * The targets in force of one week or month, as on the targets screens; without a target of a type there is no line. A
  * missing value always has its reason. In a sum: `people` is how many are in it, and percentages (aggregation AVG) cannot
@@ -293,7 +301,7 @@ export const WidgetTargetAchievement = z
     closed: z.boolean(),
     /** Only with a sum (ORG: nodes, PEOPLE: people): how many have a target that is counted here */
     count: N.optional(),
-    items: z.array(TargetAchievement),
+    items: z.array(WidgetTargetItem),
   })
   .meta({ id: 'WidgetTargetAchievement' });
 /** One type of target (`targetType` beside `data`) month by month, the running month last. */
@@ -313,6 +321,9 @@ export const WidgetTargetTrend = z
         achievementPct: z.number().nullable(),
         reason: TargetAchievement.shape.reason,
         hiddenPeople: TargetAchievement.shape.hiddenPeople,
+        /** Only with a target */
+        direction: Judgement.direction.optional(),
+        level: Judgement.level,
       }),
     ),
   })

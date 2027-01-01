@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareDec, levelOf } from './figure-math.js';
+import { compareDec, judgeOf, levelOf } from './figure-math.js';
 import { calculatedDays, figureDays, kindOf, previousDays, trendDays } from './figure-period.js';
 
 const MONDAY = 1;
@@ -84,6 +84,34 @@ describe('comparisons of decimals', () => {
       'LOW',
     ]);
     expect(levelOf('99.00', t, 'NONE')).toBeUndefined();
+  });
+
+  it('an achievement follows the direction of its target; an exceeded maximum is never good (P11-B210, P11-B220)', () => {
+    const pct = { kind: 'TARGET' as const, numerator: { actual: 1 }, denominator: { target: 1 }, scale: 100 };
+    const gap = { kind: 'TARGET' as const, numerator: { target: 1, actual: -1 }, scale: 1 };
+    const up = (good: number, warn: number) => ({ formula: pct, direction: 'UP' as const, thresholds: { good, warn } });
+    const down = { direction: 'DOWN' as const };
+    const limits = (v: Parameters<typeof judgeOf>[0]) => {
+      const j = judgeOf(v, down);
+      return [j.direction, j.thresholds?.good, j.thresholds?.warn];
+    };
+    for (const type of [{ direction: 'UP' as const }, { direction: 'NONE' as const }, null])
+      expect(judgeOf(up(80, 60), type)).toEqual({ direction: 'UP', thresholds: { good: 80, warn: 60 } });
+    expect(limits(up(80, 60))).toEqual(['DOWN', 100, 140]);
+    expect(limits(up(100, 90))).toEqual(['DOWN', 100, 110]);
+    expect(limits(up(120, 110))).toEqual(['DOWN', 80, 90]);
+    expect(limits({ ...up(80, 60), thresholds: null })).toEqual(['DOWN', undefined, undefined]);
+    // limits that an organization typed for "lower is better" are taken as they are, but not above the maximum
+    expect(limits({ formula: pct, ...down, thresholds: { good: 105, warn: 120 } })).toEqual(['DOWN', 100, 120]);
+    expect(judgeOf({ formula: pct, direction: 'NONE', thresholds: null }, down).direction).toBe('NONE');
+    // the gap is what is left of a maximum: 0 is kept, less is exceeded
+    expect(limits({ formula: gap, ...down, thresholds: { good: 5, warn: 20 } })).toEqual(['UP', 0, -20]);
+    // any other figure keeps its own direction
+    const visits = {
+      formula: { kind: 'SUM' as const, numerator: { completed_visits: 1 }, scale: 1 },
+      thresholds: null,
+    };
+    expect(judgeOf({ ...visits, direction: 'UP' }, null).direction).toBe('UP');
   });
 });
 

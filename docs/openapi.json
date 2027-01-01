@@ -85945,6 +85945,92 @@
           "kind"
         ]
       },
+      "WidgetTargetItem": {
+        "type": "object",
+        "properties": {
+          "typeCode": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TargetTypeInfo"
+          },
+          "target": {
+            "nullable": true,
+            "type": "number"
+          },
+          "planned": {
+            "nullable": true,
+            "type": "number"
+          },
+          "actual": {
+            "nullable": true,
+            "type": "number"
+          },
+          "gap": {
+            "nullable": true,
+            "type": "number"
+          },
+          "achievementPct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL",
+              "NOT_OPEN"
+            ]
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "closedValueAvailable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "plannedReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "GOOD",
+              "WARN",
+              "LOW"
+            ]
+          }
+        },
+        "required": [
+          "typeCode",
+          "type",
+          "target",
+          "planned",
+          "actual",
+          "gap",
+          "achievementPct",
+          "direction"
+        ]
+      },
       "WidgetTargetAchievement": {
         "type": "object",
         "properties": {
@@ -85975,7 +86061,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/TargetAchievement"
+              "$ref": "#/components/schemas/WidgetTargetItem"
             }
           }
         },
@@ -86044,6 +86130,22 @@
                   "type": "boolean",
                   "enum": [
                     true
+                  ]
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "UP",
+                    "DOWN",
+                    "NONE"
+                  ]
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "GOOD",
+                    "WARN",
+                    "LOW"
                   ]
                 }
               },

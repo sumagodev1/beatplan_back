@@ -1,7 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { addMonths, type IsoDay } from '../../common/dates.js';
-import type { DashboardFilter, WidgetTargetAchievement, WidgetTargetTrend } from '../../contracts/dashboards.js';
+import type {
+  DashboardFilter,
+  WidgetTargetAchievement,
+  WidgetTargetItem,
+  WidgetTargetTrend,
+} from '../../contracts/dashboards.js';
 import type { TargetAchievement } from '../../contracts/planning.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
@@ -13,7 +18,8 @@ import type { Tx } from '../../prisma/prisma.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
 import type { KpiDirection } from '../kpi/catalogue.js';
-import { readMeta, versionOn } from '../kpi/definitions.js';
+import { readMeta } from '../kpi/definitions.js';
+import { judgeOf, levelOf } from '../kpi/figure-math.js';
 import type { Days } from '../kpi/figure-period.js';
 import { type FigureContext, type FigurePlan, FiguresService } from '../kpi/figures.service.js';
 import { chosenSql } from './card.js';
@@ -21,6 +27,7 @@ import type { ConfigOf } from './catalogue.js';
 import type { FigureAnswer, FigureCall } from './figure-cards.js';
 
 type Item = z.output<typeof TargetAchievement>;
+type Judged = z.output<typeof WidgetTargetItem>;
 type Achievement = z.output<typeof WidgetTargetAchievement>;
 type Trend = z.output<typeof WidgetTargetTrend>;
 type Of = Achievement['of'];
@@ -96,6 +103,8 @@ export class TargetCards {
           ...(item ? {} : { reason: 'NO_BASE' as const }),
           ...(item?.reason ? { reason: item.reason } : {}),
           ...(item?.hiddenPeople ? { hiddenPeople: true as const } : {}),
+          ...(item ? { direction: item.direction } : {}),
+          ...(item?.level ? { level: item.level } : {}),
         });
       }
       return { of: whose.of, type: info ?? null, points };
@@ -195,7 +204,7 @@ export class TargetCards {
     period: Period,
     types: readonly string[],
     seen: Seen,
-  ): Promise<{ items: Map<string, Item>; count: number }> {
+  ): Promise<{ items: Map<string, Judged>; count: number }> {
     const owners = await whose.owners(period, types);
     const r = await this.targets.reportItems(tx, c, period, owners, types, {
       surfaces: c.surfaces,
@@ -204,11 +213,13 @@ export class TargetCards {
     });
     for (const id of whose.of.kind === 'PEOPLE' ? this.alone(c, r, types) : r.located) seen.people.add(id);
     const lists = [...r.values.values()].map((v) => v.items as Item[]);
-    const items = new Map<string, Item>();
+    const items = new Map<string, Judged>();
     for (const t of types) {
       const parts = lists.flatMap((l) => l.filter((i) => i.typeCode === t));
-      if (parts.length)
-        items.set(t, explained(whose.sum ? sumOfTargets(parts, this.direction(c, parts[0]!.type.kpiKey)) : parts[0]!));
+      if (!parts.length) continue;
+      const direction = this.direction(c, period, parts[0]!.type.kpiKey);
+      const item = explained(whose.sum ? sumOfTargets(parts, direction) : parts[0]!);
+      items.set(t, { ...item, ...this.judged(c, period, item.achievementPct, direction) });
     }
     return { items, count: lists.length };
   }
@@ -227,9 +238,29 @@ export class TargetCards {
     });
   }
 
-  private direction(c: FigureContext, kpiKey: string | null): KpiDirection {
+  private direction(c: FigureContext, period: Period, kpiKey: string | null): KpiDirection {
     const k = c.kpis.find((x) => x.code === kpiKey);
-    return k ? (versionOn(k.versions, c.today) ?? readMeta(k.definition)).direction : 'UP';
+    return k ? (this.version(c, period, k) ?? readMeta(k.definition)).direction : 'UP';
+  }
+
+  /** The judgement of the tile "Target achievement" for the same days; switched off by the organization, nobody is judged. */
+  private judged(c: FigureContext, period: Period, pct: number | null, type: KpiDirection) {
+    const versions = c.kpis.flatMap((k) => (k.active ? (this.version(c, period, k) ?? []) : []));
+    const own = versions.find((v) => v.formula?.kind === 'TARGET' && v.formula.denominator);
+    if (!own) return { direction: type === 'DOWN' ? type : ('UP' as const) };
+    const { direction, thresholds } = judgeOf(own, { direction: type });
+    const level = pct !== null && thresholds ? levelOf(pct.toFixed(2), thresholds, direction) : undefined;
+    return { direction, ...(level ? { level } : {}) };
+  }
+
+  /** As for the tiles: a closed week keeps the definition it was closed with. */
+  private version(c: FigureContext, period: Period, k: FigureContext['kpis'][number]) {
+    const day = (d: Date) => d.toISOString().slice(0, 10);
+    const closed = period.kind === 'WEEK' && period.status === 'CLOSED';
+    return this.figures.versionFor(c, k, {
+      days: { from: day(period.startDate), to: day(period.endDate) },
+      closed: closed ? { periodId: period.id, closedAt: period.closedAt, copied: false } : null,
+    });
   }
 
   // ───────────────────────────── helpers ─────────────────────────────

@@ -24,6 +24,8 @@ type Line = {
   achievementPct: number | null;
   reason?: string;
   hiddenPeople?: true;
+  direction?: string;
+  level?: string;
 };
 type Achievement = {
   of: { kind: string; id?: string; name?: string };
@@ -88,7 +90,9 @@ describeDb('Phase 11 — the cards of targets', () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     return r.body.data.items as Line[];
   };
-  const byType = (items: Line[]) => [...items].sort((a, b) => a.typeCode.localeCompare(b.typeCode));
+  /** The route has the same lines, without the judgement (its own spec: phase11-achievement-level) */
+  const byType = (items: Line[]) =>
+    items.map(({ direction: _, level: __, ...i }) => i).sort((a, b) => a.typeCode.localeCompare(b.typeCode));
   const target = async (
     periodId: string,
     node: string,

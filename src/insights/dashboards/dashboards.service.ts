@@ -22,7 +22,7 @@ import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { CardGate, personOf } from '../card-gate.js';
-import { type LoadedKpi, readMeta, textIn, versionOn } from '../kpi/definitions.js';
+import { type LoadedKpi, textIn, versionOn } from '../kpi/definitions.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { FigureDays } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
@@ -427,9 +427,7 @@ export class DashboardsService {
         return only(await this.cards.comparison(await figures(), configOf('node_comparison', w.config), page));
       case 'ranking': {
         const q = configOf('ranking', w.config);
-        const k = d.kpis.find((x) => x.code === q.code);
-        const down = !!k && (versionOn(k.versions, today) ?? readMeta(k.definition)).direction === 'DOWN';
-        return only(await this.cards.ranking(await figures(), q, openingKeys(w, c.viewer), down, page));
+        return only(await this.cards.ranking(await figures(), q, openingKeys(w, c.viewer), page));
       }
       case 'my_target':
         return only(await this.cards.myTarget(await figures()));
