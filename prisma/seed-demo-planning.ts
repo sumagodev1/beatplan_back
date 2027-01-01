@@ -235,10 +235,16 @@ export async function seedDemoPlanning(prisma: PrismaClient, demo: Demo, k: (s: 
         source: 'GENERATED',
       });
   }
-  // the chain arrives on the same weekday as its last miss (or today, if that day has passed)
+  // the chain arrives on the same weekday as its last miss; if that day has passed, today or the first later day whose
+  // stops do not have the customer already (as `placeCarried`: one outlet never twice on a day, on Fridays it is a stop)
   let chainC: ItemSeed | null = null;
   if (chainA && chainB) {
-    const target = addDays(chainB.date, 7) < today ? today : addDays(chainB.date, 7);
+    let target = addDays(chainB.date, 7);
+    if (target < today) {
+      target = today;
+      while (target < week.end && items.some((i) => i.date === target && i.customerId === chainCustomer))
+        target = addDays(target, 1);
+    }
     chainC = {
       id: k(`item:${week.start}:chainC`),
       date: target,
