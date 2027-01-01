@@ -278,8 +278,16 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     }
     // B3d second look: the retention is late too, after today's figures, in the same round
     const LATE = new Set(['backfill', 'gaps', 'retention']);
+    // B10: the shortfall look has a round of its own after them (ownRound)
+    const OWN = new Set(['shortfall']);
     const late = ran.map((x, i) => (LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
-    const work = ran.map((x, i) => (!LATE.has(x.key) ? i : -1)).filter((i) => i >= 0);
+    const work = ran.map((x, i) => (!LATE.has(x.key) && !OWN.has(x.key) ? i : -1)).filter((i) => i >= 0);
+    const own = ran.map((x, i) => (OWN.has(x.key) ? i : -1)).filter((i) => i >= 0);
+    expect(new Set(ran.filter((x) => OWN.has(x.key)).map((x) => x.tenant)).size).toBeGreaterThan(1);
+    expect(Math.min(...own)).toBeGreaterThan(Math.max(...late));
+    const ownRounds = new Set(ran.filter((x) => OWN.has(x.key)).map((x) => x.round));
+    expect(ownRounds.size).toBe(1);
+    expect(ran.find((x) => LATE.has(x.key))!.round).not.toBe([...ownRounds][0]);
     for (const k of LATE)
       expect(new Set(ran.filter((x) => x.key === k).map((x) => x.tenant)).size, k).toBeGreaterThan(1);
     expect(Math.min(...late)).toBeGreaterThan(Math.max(...work));

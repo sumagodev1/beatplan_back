@@ -12,6 +12,8 @@ import {
 } from '../support/harness.js';
 import { writeXlsx } from '../../src/imports/xlsx.js';
 import { ImportRunner } from '../../src/imports/import-runner.js';
+import { OrgSetupService } from '../../src/org-setup/org-setup.service.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 const api = '/api/v1';
 
@@ -161,7 +163,8 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
 
   it('holidays: master type, scope, duplicates, days resolution and employee calendar override + bootstrap', async () => {
     const cal = (await get('/calendars').expect(200)).body.data[0];
-    const year = new Date().getUTCFullYear() + 1;
+    // the next 26 January from today on: the phone gets the holidays of one year ahead
+    const year = Number(A.today.slice(0, 4)) + (A.today.slice(5) > '01-26' ? 1 : 0);
     await send('post', '/holidays', {
       date: `${year}-01-26`,
       name: 'Republic Day',
@@ -417,5 +420,33 @@ describeDb('Phase 7 — organization settings, calendars, holidays, import frame
     const audit = await h.owner.auditLog.findFirst({ where: { tenantId: A.tenantId, action: 'org.profile_updated' } });
     expect(audit?.reason).toBe('KYC');
     expect((await get('/org-profile', adminB).expect(200)).body.data.taxId).toBeNull();
+  });
+
+  it('New Year: the phone has the holidays of the new year before it begins and on its first day; a year is never repeated', async () => {
+    const entered = ['2026-12-25', '2027-01-01', '2027-01-26'];
+    for (const date of entered)
+      await send('post', '/holidays', { date, name: `H ${date}`, typeCode: 'NATIONAL', reason: 'x' }, adminB).expect(
+        201,
+      );
+    const phone = async (today: string) =>
+      h.app
+        .get(PrismaService)
+        .withTenant(B.tenantId, (tx) => h.app.get(OrgSetupService).bootstrapFor(tx, B.tenantId, B.userId, today))
+        .then((b) => b.calendar!.holidays.map((x) => x.date));
+    expect(await phone('2026-12-31')).toEqual(entered);
+    expect(await phone('2027-01-01')).toEqual(entered);
+    // a holiday is a date: nothing of 2027 comes back by itself in 2028 (the list for a year is entered or imported)
+    expect(await phone('2028-01-26')).toEqual(['2027-01-26']);
+    const cal = (await get('/calendars', adminB).expect(200)).body.data[0] as { id: string };
+    const days = (await get(`/calendars/${cal.id}/days?from=2026-12-31&to=2027-01-02`, adminB).expect(200)).body
+      .data as {
+      date: string;
+      working: boolean;
+    }[];
+    expect(days.map((d) => [d.date, d.working])).toEqual([
+      ['2026-12-31', true],
+      ['2027-01-01', false],
+      ['2027-01-02', true],
+    ]);
   });
 });

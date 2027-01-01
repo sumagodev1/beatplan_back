@@ -5,17 +5,16 @@ import { addDays } from '../../../common/dates.js';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
-import { among, inDays, ReportDatasets } from '../report-datasets.js';
-import { dailyFacts } from '../report-facts.js';
+import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
+import { dailyFacts, lostSql } from '../report-facts.js';
 import { placeOn } from '../report-reader.js';
 import type { ReportDataset, ReportRun } from '../report-types.js';
 
 /** Codes of the organization's attendance statuses of one kind (master data, kinds in its metadata). */
-const codesOf = (
+const kindOf = (
   ...kinds: StatusKind[]
 ) => Prisma.sql`(SELECT v.code FROM master_values v JOIN master_lists l ON l.id = v.list_id
    WHERE l.key = 'attendance_status' AND l.deleted_at IS NULL AND v.deleted_at IS NULL AND v.metadata ->> 'kind' = ANY(${kinds}::text[]))`;
-const codes = (run: ReportRun, key: string): string[] | null => (run.own[key] as string[] | undefined) ?? null;
 const pending = (user: Prisma.Sql, day: Prisma.Sql) => Prisma.sql`EXISTS (SELECT 1 FROM attendance_corrections ac
    WHERE ac.user_id = ${user} AND ac.date = ${day} AND ac.status = 'PENDING')`;
 
@@ -40,7 +39,7 @@ export const attendanceDays: ReportDataset = {
   ],
   filters: ['status', 'flag', 'work_type'],
   source(run) {
-    const [status, flag, work] = ['status', 'flag', 'work_type'].map((k) => codes(run, k));
+    const [status, flag, work] = ['status', 'flag', 'work_type'].map((k) => codesOf(run, k));
     return Prisma.sql`
       SELECT a.id::text AS key, a.user_id, a.date AS day,
              (SELECT sh.name FROM shifts sh WHERE sh.id = a.shift_id) AS shift,
@@ -94,6 +93,8 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     extra: ['__to', '__at'],
     filters: [],
     figures: true,
+    // a few thousand rows made of all the days of everybody: once, not again for the totals, the chart and the page
+    once: true,
     within: 'SOURCE',
     gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
     source(run) {
@@ -116,8 +117,8 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
           FROM (
             SELECT f.user_id::text || '|' || m.d0 AS key, f.user_id, m.d0 AS day, m.d0 AS month, m.d1 AS "__to",
                    max(f.date) AS "__at", m.why AS "__why", max(f."__gap") AS "__gap", ${Prisma.join(sums, ', ')},
-                   count(*) FILTER (WHERE a.status_code IN ${codesOf('WEEKLY_OFF')}) AS weekly_off,
-                   count(*) FILTER (WHERE a.status_code IN ${codesOf('HOLIDAY')}) AS holidays
+                   count(*) FILTER (WHERE a.status_code IN ${kindOf('WEEKLY_OFF')}) AS weekly_off,
+                   count(*) FILTER (WHERE a.status_code IN ${kindOf('HOLIDAY')}) AS holidays
               FROM unnest(${parts.map((m) => m.from)}::date[], ${parts.map((m) => m.to)}::date[],
                           ${parts.map((m) => m.why)}::text[]) AS m(d0, d1, why)
               JOIN ${dailyFacts(run, Object.values(MONTH_FACTS))} f ON f.date BETWEEN m.d0 AND m.d1
@@ -134,11 +135,7 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
             HAVING bool_or(${had}) OR ${attendanceEmployeeSql(Prisma.sql`f.user_id`)}) g
          CROSS JOIN LATERAL (
            -- a month whose older days are not filled yet has no rows for them; who came later misses none
-           SELECT CASE WHEN g."__why" IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM node_user_assignments pa
-                     WHERE pa.user_id = g.user_id AND pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
-                       AND pa.effective_from < ${run.c.since.complete}::date
-                       AND (pa.effective_to IS NULL OR pa.effective_to >= g.day)) THEN g."__why" END AS why) w`;
+           SELECT ${lostSql(run, Prisma.sql`g.user_id`, Prisma.sql`g.day`, Prisma.sql`g."__why"`)} AS why) w`;
     },
     // somebody who was placed in the month and has no stored day of it at all; with one, the row is there
     missing(run) {
@@ -159,6 +156,7 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
              org: Prisma.sql`p.node_id`,
              territory: placeOn('p', TERRITORY_TREE),
              day: Prisma.sql`p.day`,
+             lookedUp: [TERRITORY_TREE],
            })}`;
     },
     daysOf: (_run, r) => ({ from: r.day, to: (r.values.__to as Date).toISOString().slice(0, 10) }),
@@ -179,10 +177,10 @@ const attendanceExceptions = (engine: FigureEngine): ReportDataset => ({
   // days that are not filled yet have no "no check-in": the answer says that the list is not complete
   gap: (run) => engine.gap(run.c.since, run.days, run.c.today),
   source(run) {
-    const kinds = codes(run, 'exception');
+    const kinds = codesOf(run, 'exception');
     const least = run.own.min_minutes as number | undefined;
     const has = (...k: StatusKind[]) =>
-      Prisma.sql`(d.status_code IN ${codesOf(...k)} OR d.status_codes && ARRAY${codesOf(...k)})`;
+      Prisma.sql`(d.status_code IN ${kindOf(...k)} OR d.status_codes && ARRAY${kindOf(...k)})`;
     const today = run.c.today;
     return Prisma.sql`
       SELECT x.user_id::text || '|' || x.day || '|' || x.exception AS key, x.user_id, x.day, x.exception, x.planned, x.actual,
@@ -202,7 +200,7 @@ const attendanceExceptions = (engine: FigureEngine): ReportDataset => ({
                          - d.worked_minutes, 0),
                 d.check_in_at IS NOT NULL AND d.worked_minutes IS NOT NULL AND ${has('HALF_DAY', 'ABSENT')}),
              ('NO_CHECK_IN', d.expected_start, NULL, NULL, d.check_in_at IS NULL AND d.source <> 'CORRECTION'
-                AND d.status_code IN ${codesOf('ABSENT')})
+                AND d.status_code IN ${kindOf('ABSENT')})
            ) AS e(exception, planned, actual, minutes, applies)
            WHERE d.deleted_at IS NULL AND ${inDays(run, Prisma.sql`d.date`)} AND e.applies
              ${among(run, Prisma.sql`d.user_id`)}

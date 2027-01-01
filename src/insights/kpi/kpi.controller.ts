@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
-import { parseOrThrow } from '../../common/validation/parse.js';
+import { PlainParam, parseOrThrow } from '../../common/validation/parse.js';
 import {
   KpiBreakdownRequest,
   KpiDefinitionCreateRequest,
@@ -98,7 +98,7 @@ export class KpiDefinitionsController {
   })
   @ApiZodBody('KpiDefinitionUpdateRequest')
   @ApiEnvelope('KpiDefinitionRow')
-  update(@Auth() auth: AuthContext, @Param('code') code: string, @Body() body: unknown) {
+  update(@Auth() auth: AuthContext, @Param('code', PlainParam) code: string, @Body() body: unknown) {
     return this.kpis.update(auth, code, parseOrThrow(KpiDefinitionUpdateRequest, body));
   }
 
@@ -107,7 +107,7 @@ export class KpiDefinitionsController {
   @RequiresModule(REPORTS_MODULE)
   @ApiOperation({ summary: 'Versions of a KPI, newest first (append-only)' })
   @ApiEnvelope('KpiDefinitionVersionList')
-  versions(@Auth() auth: AuthContext, @Param('code') code: string) {
+  versions(@Auth() auth: AuthContext, @Param('code', PlainParam) code: string) {
     return this.kpis.versions(auth, code);
   }
 

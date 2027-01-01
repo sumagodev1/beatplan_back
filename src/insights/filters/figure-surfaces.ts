@@ -1,13 +1,7 @@
 import type { IsoDay } from '../../common/dates.js';
 import { AppError, invalid } from '../../common/errors/app-error.js';
 import type { DashboardFilter } from '../../contracts/dashboards.js';
-import {
-  CALENDAR_LAYERS,
-  type FILTER_FOR,
-  FILTER_KINDS,
-  type FilterKind,
-  MAP_LAYERS,
-} from '../../contracts/insights.js';
+import { CALENDAR_LAYERS, type FILTER_FOR, type FilterKind, MAP_LAYERS } from '../../contracts/insights.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -28,7 +22,9 @@ import {
 import { derive, kpiAccess, type KpiFormula, type Viewer } from '../kpi/catalogue.js';
 import { MAP_LAYER_ACCESS } from '../map/map-layers.js';
 import { formulasOn, versionOn } from '../kpi/definitions.js';
-import { refuseReport, reportSets } from '../reports/report-access.js';
+import { BUILDER_MODULE, datasetOpen, fieldOpen, loadDatasets } from '../builder/catalogue.js';
+import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
+import { pickersOf, refuseReport, reportSets } from '../reports/report-access.js';
 import type { ReportDefinitions } from '../reports/report-definitions.js';
 import type { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { ALERT_ACCESS, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
@@ -103,13 +99,15 @@ async function kpiSets(c: SurfaceContext, key: string | undefined): Promise<stri
   throw new AppError('FORBIDDEN', 'You do not have access to this function');
 }
 
-const FILTER_OF: Record<FilterKind, DashboardFilter> = {
+/** The filters of dashboards by kind; no card takes a beat (reports do) */
+const FILTER_OF: Partial<Record<FilterKind, DashboardFilter>> = {
   NODE: 'nodeId',
   TERRITORY_NODE: 'territoryNodeId',
   TEAM: 'teamId',
   EMPLOYEE: 'userId',
   CUSTOMER: 'customerId',
 };
+const DASHBOARD_KINDS = Object.keys(FILTER_OF) as FilterKind[];
 
 /**
  * Every card of the dashboard that the person sees and that takes this kind of filter, with the keys that its data
@@ -124,9 +122,11 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
   const formulas = formulasOn(kpis, c.today);
   const show = { viewer: c.viewer, surfaces, kpis, today: c.today };
   const sets: KeySet[] = [];
+  const filter = FILTER_OF[c.kind];
+  if (!filter) return sets;
   for (const w of await widgetsOf(c.tx, t.id)) {
     const e = WIDGET_CATALOGUE[w.widget];
-    if (!cardOn(w, c.channel) || !shows(w, show) || !filtersOf(w, c.viewer).includes(FILTER_OF[c.kind])) continue;
+    if (!cardOn(w, c.channel) || !shows(w, show) || !filtersOf(w, c.viewer).includes(filter)) continue;
     const add = (keys: readonly string[], direct: boolean) => {
       for (const s of surfaces) {
         const all = [...new Set([s, ...keys, ...(c.kind === 'CUSTOMER' ? [PERM.customerView] : [])])];
@@ -157,7 +157,8 @@ async function reportOf(c: SurfaceContext, key: string | undefined) {
   return r;
 }
 async function reportSetsOf(c: SurfaceContext, key: string | undefined): Promise<string[][]> {
-  const { sets, refusal } = reportSets((await reportOf(c, key)).def, c.viewer);
+  const r = await reportOf(c, key);
+  const { sets, refusal } = reportSets(r.def, c.viewer, 'VIEW', r.nodeTree);
   if (refusal) throw refuseReport(refusal);
   return sets;
 }
@@ -184,11 +185,39 @@ function layerSets(layers: readonly { key: string; module: string | null }[]) {
 /** A calendar or map is of a person or a node of either tree; teams and customers are no subject of theirs. */
 const PLACE_KINDS: readonly FilterKind[] = ['NODE', 'TERRITORY_NODE', 'EMPLOYEE'];
 
-/** B8 adds DATASET: one entry. */
+/** B8 (§8.2b): the dataset of the builder; unknown 404, closed as the builder answers. */
+async function datasetOf(c: SurfaceContext, key: string | undefined) {
+  if (!key) throw invalid('Name the dataset', [{ path: 'key', code: 'REQUIRED' }]);
+  const d = (await loadDatasets(c.tx)).find((x) => x.key === key);
+  if (!d) throw new AppError('NOT_FOUND', 'Not found');
+  const off = [BUILDER_MODULE, d.module].find((m) => m && !c.viewer.modules.has(m));
+  if (off) throw new AppError('MODULE_NOT_ENABLED', 'This module is not enabled', { module: off });
+  if (!datasetOpen(d, c.viewer, PERM.reportBuilderUse))
+    throw new AppError('FORBIDDEN', 'You do not have access to this function');
+  return d;
+}
+/** The kinds a dataset can be filtered by: its open fields of people, customers and nodes of either tree. */
+async function datasetKinds(c: SurfaceContext, key: string | undefined): Promise<readonly FilterKind[]> {
+  const d = await datasetOf(c, key);
+  const kinds = new Set<FilterKind>();
+  for (const f of d.fields.filter((x) => fieldOpen(x, c.viewer))) {
+    if (f.type === 'user') kinds.add('EMPLOYEE');
+    if (f.type === 'customer') kinds.add('CUSTOMER');
+    if (f.type === 'node' && f.tree === REPORTING_TREE) kinds.add('NODE');
+    if (f.type === 'node' && f.tree === TERRITORY_TREE) kinds.add('TERRITORY_NODE');
+  }
+  return [...kinds];
+}
+
+/** B5 adds DASHBOARD, B8 DATASET: one entry each. */
 export const FIGURE_SURFACES: Partial<Record<FilterFor, FigureSurface>> = {
   KPI: { kinds: () => Promise.resolve(FIGURE_KINDS), sets: kpiSets },
-  DASHBOARD: { kinds: () => Promise.resolve(FILTER_KINDS), sets: dashboardSets },
-  REPORT: { kinds: async (c, key) => (await reportOf(c, key)).def.pickers, sets: reportSetsOf },
+  DASHBOARD: { kinds: () => Promise.resolve(DASHBOARD_KINDS), sets: dashboardSets },
+  REPORT: { kinds: async (c, key) => pickersOf((await reportOf(c, key)).def, c.viewer), sets: reportSetsOf },
+  DATASET: {
+    kinds: datasetKinds,
+    sets: async (c, key) => [[PERM.reportBuilderUse, ...(await datasetOf(c, key)).viewKeys]],
+  },
   CALENDAR: { kinds: () => Promise.resolve(PLACE_KINDS), sets: layerSets(CALENDAR_LAYERS.map(layerAccess)) },
   MAP: {
     kinds: () => Promise.resolve(PLACE_KINDS),

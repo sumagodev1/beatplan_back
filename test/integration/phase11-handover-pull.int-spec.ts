@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { APP_CONFIG } from '../../src/config/config.module.js';
 import type { AppConfig } from '../../src/config/config.schema.js';
 import { PULL_DATASETS } from '../../src/contracts/sync.js';
+import { RELOAD_SETTING } from '../../src/rbac/position-access.js';
 import { encodeCursor } from '../../src/sync/cursor.js';
 import { day, handoverFixture, type HandoverFixture, shift } from '../support/handover.js';
 import { createHarness, describeDb, type Harness, login, type Session } from '../support/harness.js';
@@ -146,12 +147,32 @@ describeDb('Phase 11 — pull after a hand-over', () => {
     const { cursor, changes } = await pull(first, before.cursor);
     expect(about(changes, [v!])).toEqual([]);
     const payload = JSON.parse(Buffer.from(cursor.split('.')[0]!, 'base64url').toString('utf8')) as { d: string };
-    expect(payload.d).toMatch(/shape:3$/);
+    expect(payload.d).toMatch(/\|pos:[^|]+\|shape:4$/);
+    // the cursor of a phone of phase 10 (visits shape 2)
     const old = encodeCursor(
-      { ...payload, d: payload.d.replace(/shape:3$/, 'shape:2') } as Parameters<typeof encodeCursor>[0],
+      { ...payload, d: payload.d.replace(/\|pos:[^|]+\|shape:4$/, '|shape:2') } as Parameters<typeof encodeCursor>[0],
       h.app.get<AppConfig>(APP_CONFIG).SYNC_CURSOR_SECRET,
     );
-    expect((await pull(first, old)).reset).toBe(true);
+    // §4.2d (review of B6d): it is kept until this person's slot of the reload, so that not every phone reloads at the
+    // update; at the slot it reloads once, and that cures the hand-over as well
+    const was = await h.owner.platformSetting.findUnique({ where: { key: RELOAD_SETTING } });
+    const since = async (at: Date) => {
+      await h.owner.platformSetting.upsert({
+        where: { key: RELOAD_SETTING },
+        create: { key: RELOAD_SETTING, value: at.toISOString() },
+        update: { value: at.toISOString() },
+      });
+    };
+    try {
+      await since(new Date(Date.now() + 3_600_000));
+      expect((await pull(first, old)).reset).toBe(false);
+      await since(new Date(Date.now() - 2 * 86_400_000));
+      expect((await pull(first, old)).reset).toBe(true);
+    } finally {
+      if (was)
+        await h.owner.platformSetting.update({ where: { key: RELOAD_SETTING }, data: { value: was.value as never } });
+      else await h.owner.platformSetting.delete({ where: { key: RELOAD_SETTING } });
+    }
     // the phone empties the dataset and loads it in full: without the visit, and only once
     const full = await pull(first);
     expect(about(full.changes, [v!])).toEqual([]);

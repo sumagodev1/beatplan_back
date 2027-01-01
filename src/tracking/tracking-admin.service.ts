@@ -1,9 +1,10 @@
-import { complianceMany, complianceRuleOf, gapLimitSec } from './compliance.js';
+import { type ComplianceRule, complianceMany, complianceRuleOf, gapLimitSec } from './compliance.js';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
 import { visitInCategory } from '../visits/visit-states.js';
 import type { z } from 'zod';
 import { AttendanceContext } from '../attendance/attendance-context.js';
+import { fieldWorkOpenedAt, localInstant } from '../attendance/attendance-rules.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { lockFactPeople } from '../insights/facts/facts-locks.js';
 import { addDays, dateToDay, daysBetween, dayToDate, startOfDayIn, todayIn, type IsoDay } from '../common/dates.js';
@@ -54,22 +55,44 @@ const obj = (v: unknown): Record<string, unknown> =>
 
 type SampleRow = { t: Date; lat: number; lng: number; acc: number | null; mock: boolean; low: boolean; rx: Date };
 
-/** Live status (§5.2): LIVE ≤ 2 × expected interval, STALE ≤ gps.offlineAlertMinutes, OFFLINE beyond (checked in). */
+/**
+ * Since when positions can be expected of an open day: the later of the check-in, the start of field work (with that
+ * step) and the start of the tracking hours. Hours over midnight, in their second half, began the evening before.
+ */
+export function expectedFrom(
+  p: Pick<TrackPolicy, 'fieldWorkStep' | 'workWindowOnly' | 'trackingStart' | 'trackingEnd'>,
+  checkInAt: Date,
+  fieldWorkStartedAt: Date | null,
+  now: Date,
+  tz: string,
+): Date {
+  const { day, hhmm } = localParts(now, tz);
+  const second = p.trackingStart > p.trackingEnd && hhmm < p.trackingStart;
+  const hours = p.workWindowOnly ? localInstant(second ? addDays(day, -1) : day, p.trackingStart, tz).getTime() : 0;
+  const started = p.fieldWorkStep && fieldWorkStartedAt ? fieldWorkStartedAt.getTime() : 0;
+  return new Date(Math.max(checkInAt.getTime(), started, hours));
+}
+
+/**
+ * Live status (§5.2): LIVE ≤ 2 × expected interval since the last position, STALE ≤ gps.offlineAlertMinutes, OFFLINE
+ * beyond (checked in). Without a position since `from` (`expectedFrom`) the time counts from there: the position of
+ * yesterday evening does not make a day that has just begun offline.
+ */
 export function liveStatus(
   p: TrackPolicy,
   checkedIn: boolean,
   inWindow: boolean,
   lastAt: Date | null,
   permission: string | null,
-  checkInAt: Date | null,
+  from: Date | null,
   now: Date,
 ): LiveStatus {
   if (!checkedIn || !inWindow || p.mode === 'DISABLED') return 'NOT_TRACKING';
   if (permissionOff(permission)) return 'GPS_OFF';
-  const since = Math.max(lastAt?.getTime() ?? 0, 0);
-  const age = (now.getTime() - (since || (checkInAt?.getTime() ?? now.getTime()))) / 1000;
-  if (since && age <= 2 * expectedIntervalSec(p)) return 'LIVE';
-  if (age <= p.offlineAlertMinutes * 60) return 'STALE';
+  const secondsSince = (at: number) => (now.getTime() - at) / 1000;
+  if (lastAt && secondsSince(lastAt.getTime()) <= 2 * expectedIntervalSec(p)) return 'LIVE';
+  const begin = from?.getTime() ?? now.getTime();
+  if (secondsSince(Math.max(lastAt?.getTime() ?? begin, begin)) <= p.offlineAlertMinutes * 60) return 'STALE';
   return 'OFFLINE';
 }
 
@@ -258,11 +281,12 @@ export class TrackingAdminService implements OnModuleInit {
         mock: boolean | null;
         check_in: Date | null;
         check_out: Date | null;
+        started: Date | null;
         permission: string | null;
       }[]
     >`
       SELECT u.id::text, l.recorded_at AS at, l.battery_pct AS battery, l.is_mock AS mock,
-             d.check_in_at AS check_in, d.check_out_at AS check_out,
+             d.check_in_at AS check_in, d.check_out_at AS check_out, d.field_work_started_at AS started,
              (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
                ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission
         FROM users u
@@ -271,7 +295,15 @@ export class TrackingAdminService implements OnModuleInit {
        WHERE u.id = ANY(${userIds}::uuid[])`;
     for (const r of rows)
       out.set(r.id, {
-        status: liveStatus(p, !!r.check_in && !r.check_out, inWindow, r.at, r.permission, r.check_in, now),
+        status: liveStatus(
+          p,
+          !!r.check_in && !r.check_out,
+          inWindow,
+          r.at,
+          r.permission,
+          r.check_in && expectedFrom(p, r.check_in, r.started, now, tz),
+          now,
+        ),
         lastSeenAt: iso(r.at),
         batteryPct: r.battery,
         isMock: !!r.mock,
@@ -304,6 +336,7 @@ export class TrackingAdminService implements OnModuleInit {
           speed: number | null;
           check_in: Date | null;
           check_out: Date | null;
+          started: Date | null;
           on_break: Date | null;
           on_leave: boolean;
           consent: boolean;
@@ -317,7 +350,8 @@ export class TrackingAdminService implements OnModuleInit {
                (SELECT hn.name FROM node_user_assignments a JOIN hierarchy_nodes hn ON hn.id = a.node_id
                  WHERE a.user_id = u.id AND a.is_primary AND a.tree_key = 'ORG_REPORTING' AND a.effective_to IS NULL LIMIT 1) AS node,
                l.lat, l.lng, l.accuracy_m AS acc, l.recorded_at AS at, l.battery_pct AS battery, l.is_mock AS mock,
-               l.speed_mps AS speed, d.check_in_at AS check_in, d.check_out_at AS check_out, d.on_break_since AS on_break,
+               l.speed_mps AS speed, d.check_in_at AS check_in, d.check_out_at AS check_out,
+               d.field_work_started_at AS started, d.on_break_since AS on_break,
                (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
                  ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission,
                cv.id::text AS visit_id, cv.customer_id::text AS customer_id, cv.customer_name,
@@ -350,7 +384,8 @@ export class TrackingAdminService implements OnModuleInit {
         .map((r) => {
           const x = visits.get(r.id) ?? sumOf([]);
           const checkedIn = !!r.check_in && !r.check_out;
-          const status = liveStatus(p, checkedIn, inWindow, r.at, r.permission, r.check_in, now);
+          const from = r.check_in && expectedFrom(p, r.check_in, r.started, now, tz);
+          const status = liveStatus(p, checkedIn, inWindow, r.at, r.permission, from, now);
           return {
             userId: r.id,
             userName: r.name,
@@ -445,14 +480,48 @@ export class TrackingAdminService implements OnModuleInit {
           OR: [{ endedAt: null }, { endedAt: { gte: from } }],
         },
       });
-      // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min)
-      const gapMs = gapLimitSec(expectedIntervalSec(p)) * 1000;
+      // gaps: inside the attendance window, no sample for longer than max(3 × interval, 15 min). The rule of the day as
+      // its daily fact stored it (as RPT-07 and the stored gaps): a later change of the hours, the interval or the step
+      // alters no past day; the current policy only for a day without one
+      const fact = await tx.kpiDailyFact.findFirst({
+        where: { userId: q.userId, date: dayToDate(q.date), edition: 'LIVE' },
+        select: { trackingRule: true },
+      });
+      const stored =
+        fact?.trackingRule && typeof fact.trackingRule === 'object' && !Array.isArray(fact.trackingRule)
+          ? (fact.trackingRule as Partial<ComplianceRule>)
+          : null;
+      const rule = stored
+        ? {
+            intervalSec: typeof stored.intervalSec === 'number' ? stored.intervalSec : 0,
+            fieldWorkStep: stored.fieldWorkStep === true,
+            notBefore: typeof stored.notBefore === 'string' ? stored.notBefore : undefined,
+            // a day stored without tracking has no expected minutes (RPT-07): no gaps either
+            off: stored.mode === 'DISABLED',
+          }
+        : null;
+      const gapMs = gapLimitSec(rule ? rule.intervalSec : expectedIntervalSec(p)) * 1000;
       const gaps: { from: string; to: string; reason: 'NO_DATA' | 'OFFLINE' | 'GPS_OFF' }[] = [];
-      if (day?.checkInAt) {
-        const end = Math.min((day.checkOutAt ?? new Date()).getTime(), to.getTime());
+      // they begin where the expected minutes do: at the opening of field work, not before the day's first hour in
+      // which positions are taken (hours over midnight that began on a day off, `closedMornings`)
+      const now = new Date();
+      const opened = day ? fieldWorkOpenedAt(day, rule ? rule.fieldWorkStep : p.fieldWorkStep, todayIn(tz, now)) : null;
+      const notBefore = rule
+        ? rule.notBefore
+        : opened
+          ? (await this.tracking.closedMornings(tx, [{ userId: q.userId, day: q.date, p }])).get(
+              `${q.userId}|${q.date}`,
+            )
+          : undefined;
+      const first = notBefore ? localInstant(q.date, notBefore, tz) : null;
+      const begin = opened && first && first > opened ? first : opened;
+      // no tracking on the day (stored rule, else the current policy): no expected minutes, no gaps
+      const off = rule ? rule.off : p.mode === 'DISABLED';
+      if (day && begin && !off) {
+        const end = Math.min((day.checkOutAt ?? now).getTime(), to.getTime());
         const marks = [
-          day.checkInAt.getTime(),
-          ...raw.map((r) => r.t.getTime()).filter((t) => t >= day.checkInAt!.getTime() && t <= end),
+          begin.getTime(),
+          ...raw.map((r) => r.t.getTime()).filter((t) => t >= begin.getTime() && t <= end),
           end,
         ];
         for (let k = 1; k < marks.length; k++)
@@ -702,12 +771,20 @@ export class TrackingAdminService implements OnModuleInit {
         auth.tenantId,
         users.map((u) => u.id),
       );
+      const closed = await this.tracking.closedMornings(
+        tx,
+        users.map((u) => ({ userId: u.id, day: date, p: policies.get(u.id)! })),
+      );
       const minutes = await complianceMany(
         tx,
         tz,
         todayIn(tz, now),
         now,
-        users.map((u) => ({ userId: u.id, day: date, rule: complianceRuleOf(policies.get(u.id)!) })),
+        users.map((u) => ({
+          userId: u.id,
+          day: date,
+          rule: complianceRuleOf(policies.get(u.id)!, closed.get(`${u.id}|${date}`)),
+        })),
       );
       for (const u of users) {
         const p = policies.get(u.id)!;
@@ -844,10 +921,17 @@ export class TrackingAdminService implements OnModuleInit {
 
   /**
    * `offlineAlerts` (every 10 min): checked-in employees inside their tracking window whose last sample is older than
-   * `gps.offlineAlertMinutes` → one OFFLINE episode (manager notified once); OS location permission off → GPS_OFF.
+   * `gps.offlineAlertMinutes`, counted at the earliest from `expectedFrom` → one OFFLINE episode (manager notified once); OS location permission off → GPS_OFF.
+   * Only people whose positions would be taken now (`TrackingService.takenNow`): a phone that may not record is not off.
    * Episodes of employees no longer checked in are closed.
    */
-  async offlineAlerts(tx: Tx, tenantId: string, day: IsoDay, hhmm: string, now: Date): Promise<Record<string, number>> {
+  async offlineAlerts(
+    tx: Tx,
+    tenantId: string,
+    day: IsoDay,
+    _hhmm: string,
+    now: Date,
+  ): Promise<Record<string, number>> {
     const people = await tx.$queryRaw<
       {
         id: string;
@@ -858,9 +942,14 @@ export class TrackingAdminService implements OnModuleInit {
         permission: string | null;
         lat: number | null;
         lng: number | null;
+        date: Date;
+        started: Date | null;
+        source: string;
+        flags: string[];
       }[]
     >`
       SELECT u.id::text, u.full_name AS name, u.reports_to_user_id::text AS manager, d.check_in_at AS check_in,
+             d.date, d.field_work_started_at AS started, d.source, d.flags,
              l.recorded_at AS last_at, l.lat, l.lng,
              (SELECT dv.location_permission FROM devices dv WHERE dv.user_id = u.id AND dv.revoked_at IS NULL
                ORDER BY dv.last_seen_at DESC NULLS LAST LIMIT 1) AS permission
@@ -890,17 +979,29 @@ export class TrackingAdminService implements OnModuleInit {
         })
       ).map((a) => `${a.userId}|${a.kind}`),
     );
+    const tz = await this.att.tz(tx, tenantId);
+    const taken = await this.tracking.takenNow(
+      tx,
+      tz,
+      now,
+      people.map((x) => ({
+        userId: x.id,
+        p: policies.get(x.id)!,
+        row: { ...x, checkInAt: x.check_in, checkOutAt: null, fieldWorkStartedAt: x.started },
+      })),
+    );
     for (const x of people) {
       const p = policies.get(x.id)!;
-      if (p.mode === 'DISABLED' || (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd))) continue;
+      if (p.mode === 'DISABLED' || !taken.has(x.id)) continue;
+      const from = expectedFrom(p, x.check_in, x.started, now, tz);
       const kind = permissionOff(x.permission)
         ? 'GPS_OFF'
-        : liveStatus(p, true, true, x.last_at, null, x.check_in, now) === 'OFFLINE'
+        : liveStatus(p, true, true, x.last_at, null, from, now) === 'OFFLINE'
           ? 'OFFLINE'
           : null;
       if (!kind) continue;
       if (openKeys.has(`${x.id}|${kind}`)) continue;
-      const since = x.last_at && x.last_at > x.check_in ? x.last_at : x.check_in;
+      const since = x.last_at && x.last_at > from ? x.last_at : from;
       const minutes = Math.round((now.getTime() - since.getTime()) / 60_000);
       const alert = await tx.trackingAlert.create({
         data: {

@@ -11,6 +11,7 @@ import { TenantConfigService } from '../tenants/tenant-config.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import {
   cleanPolicy,
+  crossFieldIssues,
   layerEnabled,
   orgLayer,
   type OverrideLayer,
@@ -259,6 +260,10 @@ export class PolicyService {
     });
     if (t.policyVersion !== input.version) throw conflict(t.policyVersion);
     const before = orgLayer(fields, t.policyDefaults);
+    // §4.2d: rules between fields of the organization, on what is in effect before and after
+    const effective = (org: unknown) => resolvePolicy(fields, { org: org, roles: [], user: {} }).effective;
+    const cross = crossFieldIssues(effective(before), effective(policy));
+    if (cross.length) throw new AppError('VALIDATION_FAILED', 'Invalid policy', cross);
     const raw = (t.policyDefaults && typeof t.policyDefaults === 'object' ? t.policyDefaults : {}) as Record<
       string,
       unknown

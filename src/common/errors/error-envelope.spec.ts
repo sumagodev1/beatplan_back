@@ -101,6 +101,36 @@ describe('standard success envelope', () => {
     }
   });
 
+  it('a NUL character the database cannot store (22021, 22P05) → 400 VALIDATION_FAILED, naming no value', () => {
+    for (const e of [
+      Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00 secret-value'), { code: '22021' }),
+      Object.assign(new Error('driver error'), { meta: { driverAdapterError: { cause: { originalCode: '22P05' } } } }),
+      Object.assign(new Error('driver error'), { meta: { code: '22021' } }),
+      new Error('wrapped', { cause: Object.assign(new Error('unsupported Unicode escape sequence'), {}) }),
+    ]) {
+      const m = toErrorEnvelope(e, 'r');
+      expect(m).toMatchObject({
+        status: 400,
+        unexpected: false,
+        body: { error: { code: 'VALIDATION_FAILED', details: { reason: 'INVALID_CHARACTER' } } },
+      });
+      expect(JSON.stringify(m)).not.toContain('secret-value');
+    }
+    // another data error stays a server error
+    expect(toErrorEnvelope(Object.assign(new Error('x'), { code: '22003' }), 'r').status).toBe(500);
+  });
+
+  it('a NUL character after a part of the request was saved is no "nothing happened" 400 (P11-B207)', () => {
+    const nul = Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00 secret-value'), {
+      code: '22021',
+    });
+    const m = toErrorEnvelope(nul, 'r', { saved: true });
+    expect([m.status, m.body.error.code, m.unexpected]).toEqual([500, 'INTERNAL_ERROR', true]);
+    expect(JSON.stringify(m)).not.toContain('secret-value');
+    // before anything was saved it stays the 400
+    expect(toErrorEnvelope(nul, 'r', { saved: false }).status).toBe(400);
+  });
+
   it('busy database → 503 with Retry-After; a transaction used after its end stays an unexpected 500', () => {
     const e = (o: object) => toErrorEnvelope(Object.assign(new Error((o as { m?: string }).m ?? 'x'), o), 'r');
     for (const busy of [
@@ -122,6 +152,9 @@ describe('standard success envelope', () => {
           },
         },
       },
+      // the limit fell between two statements; or the server speaks another language
+      { code: 'P2010', cause: { code: '57014' }, m: 'canceling statement due to user request' },
+      { code: 'P2010', cause: { code: '57014' }, m: 'storniere Anfrage wegen Zeitüberschreitung der Anfrage' },
       { m: 'Connection terminated unexpectedly' },
       { m: 'Client has encountered a connection error and is not queryable' },
     ]) {
@@ -136,8 +169,6 @@ describe('standard success envelope', () => {
     for (const bug of [
       { code: 'P2028', m: 'Transaction already closed: Could not perform operation.' },
       { code: 'P2010', cause: { kind: 'postgres', code: '42601' } },
-      // somebody cancelled the statement: not the limit
-      { code: 'P2010', cause: { code: '57014' }, m: 'canceling statement due to user request' },
       {},
     ])
       expect(e(bug).status, JSON.stringify(bug)).toBe(500);

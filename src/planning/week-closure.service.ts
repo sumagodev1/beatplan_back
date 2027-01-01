@@ -1,13 +1,13 @@
 import { seesAll } from '../rbac/scope.service.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, type IsoDay } from '../common/dates.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
-import { retryOnSerializationFailure } from '../common/prisma-errors.js';
+import { dbErrorCode, retryOnSerializationFailure } from '../common/prisma-errors.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WeekCloseRequest, WeekClosuresQuery, WeekSummaryQuery } from '../contracts/planning.js';
 import { Prisma, type PlanningPeriod, type WeekClosure } from '../generated/prisma/client.js';
@@ -15,12 +15,14 @@ import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { FactsService } from '../insights/facts/facts.service.js';
+import { FactsService, SET_ASIDE } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
-import { MEASURES } from '../insights/kpi/catalogue.js';
+import { type KpiDirection, MEASURES } from '../insights/kpi/catalogue.js';
+import { readMeta } from '../insights/kpi/definitions.js';
 import { FiguresService } from '../insights/kpi/figures.service.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { countedItemSql, KpiEngine, livePlanKeys } from './kpi-engine.js';
+import { achievementOf, achievementSql } from './target-rules.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
@@ -55,7 +57,12 @@ export const FROZEN_DAY = MEASURES.filter((m) => m.frozen && m.grain === 'DAY').
 export const FROZEN_PERIOD = MEASURES.filter((m) => m.frozen && m.grain === 'PERIOD').map((m) => m.key);
 const cols = (list: readonly string[], alias = '') => Prisma.raw(list.map((k) => `${alias}"${k}"`).join(', '));
 
-/** Derived week figures (percentages, achievement, gap) from summed counts. */
+/** The KPI that the target of a week summary is measured with */
+const SUMMARY_KPI = 'completed_visits';
+/** Less is better for this KPI, by the definition of the organization (a statement about many rows). */
+const lowerIsBetter = (kpi: Prisma.Sql) =>
+  Prisma.sql`(SELECT d.definition ->> 'direction' = 'DOWN' FROM kpi_definitions d WHERE d.code = ${kpi})`;
+
 /** Shortest transition path from `from` to any DONE state (BFS over the workflow graph); null when none. */
 export function pathToDone(
   transitions: readonly { from: string; to: string; action: string }[],
@@ -81,7 +88,8 @@ export function pathToDone(
   return null;
 }
 
-export function weekFigures(t: Record<string, number | null | string>) {
+/** Derived week figures (percentages, achievement, gap) from summed counts; `direction` = that of the KPI of the target. */
+export function weekFigures(t: Record<string, number | null | string>, direction: KpiDirection) {
   const g = (k: string) => num(t[k]);
   const target = t.target == null ? null : num(t.target);
   return {
@@ -105,8 +113,7 @@ export function weekFigures(t: Record<string, number | null | string>) {
       t.plannedToDate == null ? g('planned') : g('plannedToDate'),
     ),
     target,
-    achievementPct: target != null ? pct(g('completed'), target) : null,
-    gap: target != null ? r2(target - g('completed')) : null,
+    ...achievementOf(target, g('completed'), direction),
   };
 }
 
@@ -125,6 +132,8 @@ export function weekFigures(t: Record<string, number | null | string>) {
  */
 @Injectable()
 export class WeekClosureService implements OnModuleInit {
+  private readonly log = new Logger(WeekClosureService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly store: PlanStore,
@@ -257,18 +266,25 @@ export class WeekClosureService implements OnModuleInit {
     };
     // §2.6 / §2.7: the organization EXCLUSIVE — no facts job, request or refresh writes while the week is frozen
     await this.facts.lockOrganization(tx, tenantId);
+    // §2.4 `planned_to_date`: in a closure all days of the week count as past, also when it closes on its last day (the
+    // night job after weekCloseTime, an early closing by hand): the frozen facts are calculated as of the day after it
+    // (P11-B198). The period facts (coverage) go by the real day: their inputs are kept for good only once the week is
+    // over. The plan and visit measures of the live row of that last day are written again with the real day after
+    // the closed copy
+    const asOf = today > to ? today : addDays(to, 1);
     // 1. still planned → PENDING exceptions (bulk)
     const pending = await step('pending', () => this.exceptions.flagPendingBulk(tx, tenantId, from, to));
     // 2. the facts of the week from the sources, now, for everybody (never up to 5 minutes old); kept as they are
     //    before work is carried forward (§2.7 step 4)
-    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, today));
+    const pairs = await step('facts', () => this.writeWeekFacts(tx, tenantId, period, asOf, today));
     // 3. open missed / pending / absence work of the week → next week (system carry-forward)
     const carried = await step('carryForward', () =>
       this.exceptions.carryForwardBulk(tx, tenantId, from, to, actorId, 7, today),
     );
     // 4. the CLOSED copy: the facts of step 2, carried forward = moved during the week + what this closure carried
     //    (the same rule as the live count, read after the carry); then the summary and the people's snapshots from it
-    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, today, pairs));
+    const copied = await step('closedCopy', () => this.closedCopy(tx, tenantId, period, asOf, pairs));
+    if (asOf !== today) await step('lastDay', () => this.lastDayLive(tx, tenantId, today, pairs));
     const employees = await step('freeze', () => this.freeze(tx, tenantId, closure.id, period, 'CLOSED'));
     // 5. running plans of the week → DONE (workflow transitions from an IN_PROGRESS to a DONE state)
     const completed = await step('completePlans', () => this.completePlans(tx, tenantId, periodId, from, to, actorId));
@@ -386,7 +402,35 @@ export class WeekClosureService implements OnModuleInit {
    * organization, from the plans, visits, forms and customers (attendance, tasks, tracking and claims are not frozen),
    * in one statement per source; kept in temporary tables as they are before work is carried forward.
    */
-  private async writeWeekFacts(tx: Tx, tenantId: string, period: PlanningPeriod, today: IsoDay) {
+  /**
+   * P11-B198 (review): the live rows of the running last day were written as if the day were over; their plan and visit
+   * measures (the only ones the closure writes) are written again with the real day, in one statement per slice, without
+   * marks and without calculating the day in full. A failure here does not stop the closure: the day's marks are set
+   * aside (`failed:closure`), so step 7 leaves them and the facts job calculates the day later (its rollover).
+   */
+  private async lastDayLive(tx: Tx, tenantId: string, today: IsoDay, pairs: { userIds: string[]; days: IsoDay[] }) {
+    const userIds = pairs.userIds.filter((_, i) => pairs.days[i] === today);
+    if (!userIds.length) return 0;
+    await tx.$executeRawUnsafe('SAVEPOINT closure_last_day');
+    try {
+      const n = await this.facts.writeSources(tx, await this.facts.context(tx, tenantId, today), {
+        userIds,
+        days: userIds.map(() => today),
+      });
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT closure_last_day');
+      return n;
+    } catch (e) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT closure_last_day');
+      this.log.warn(`closure: the live facts of ${today} were left to the facts job (${dbErrorCode(e)})`);
+      await tx.$executeRaw`
+        INSERT INTO kpi_dirty_marks (tenant_id, user_id, date, reason)
+        SELECT f.tenant_id, f.user_id, f.date, ${`${SET_ASIDE}closure`} FROM kpi_daily_facts f
+         WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date = ${today}::date`;
+      return 0;
+    }
+  }
+
+  private async writeWeekFacts(tx: Tx, tenantId: string, period: PlanningPeriod, asOf: IsoDay, today: IsoDay) {
     const from = dateToDay(period.startDate);
     const to = dateToDay(period.endDate);
     const days: IsoDay[] = [];
@@ -398,7 +442,7 @@ export class WeekClosureService implements OnModuleInit {
       userIds: people.flatMap((u) => days.map(() => u.id)),
       days: people.flatMap(() => days),
     };
-    const c = await this.facts.context(tx, tenantId, today);
+    const c = await this.facts.context(tx, tenantId, asOf);
     // slice by slice, then every pair marked since the first slice once more in one statement (P11-B112): a change of
     // the week counts for every person it touches or, committed after that statement, for none of them (its mark makes
     // the live value differ: changed since the closure)
@@ -412,6 +456,7 @@ export class WeekClosureService implements OnModuleInit {
        WHERE f.tenant_id = ${tenantId}::uuid AND f.edition = 'LIVE' AND f.date BETWEEN ${from}::date AND ${to}::date
          AND (f.working_day IS NULL OR f.tasks_due IS NULL OR f.approvals_decided IS NULL OR f.distance_km IS NULL
               OR f.expense_approved IS NULL)`;
+    // the real day (P11-B198 review): on the running last day the coverage inputs are not kept for good yet
     await this.periodFacts.writePeriod(
       (fn) => fn(tx),
       tenantId,
@@ -494,7 +539,7 @@ export class WeekClosureService implements OnModuleInit {
       return d?.source === 'VISIT_FORM_FIELD' && typeof d.field === 'string' ? `field:${d.field}` : '';
     };
     const types = await this.targetTypes(tx);
-    const visitTypes = types.filter((t) => t.kpiKey === 'completed_visits').map((t) => t.code);
+    const visitTypes = types.filter((t) => t.kpiKey === SUMMARY_KPI).map((t) => t.code);
     // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
     // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
     const liveKeys = await livePlanKeys(tx);
@@ -565,7 +610,7 @@ export class WeekClosureService implements OnModuleInit {
              CASE WHEN COALESCE(f.planned_to_date, 0) > 0
                   THEN round(100.0 * f.completed_planned / f.planned_to_date, 2) END,
              tgt.target,
-             CASE WHEN tgt.target > 0 THEN round(100.0 * COALESCE(f.completed, 0) / tgt.target, 2) END,
+             ${achievementSql(Prisma.sql`tgt.target`, Prisma.sql`COALESCE(f.completed, 0)`, lowerIsBetter(Prisma.sql`${SUMMARY_KPI}`))},
              CASE WHEN tgt.target IS NOT NULL THEN tgt.target - COALESCE(f.completed, 0) END
         FROM emp LEFT JOIN items it ON it.user_id = emp.user_id LEFT JOIN f ON f.user_id = emp.user_id
         LEFT JOIN cov ON cov.user_id = emp.user_id LEFT JOIN tgt ON tgt.user_id = emp.user_id
@@ -589,7 +634,7 @@ export class WeekClosureService implements OnModuleInit {
                                  gap, achievement_pct, computed_at, frozen)
       SELECT gen_random_uuid(), s.tenant_id, s.period_id, 'USER', s.user_id, k.code, round(k.v, 2), tv.v,
              CASE WHEN tv.v IS NOT NULL AND k.v IS NOT NULL THEN round(tv.v - round(k.v, 2), 2) END,
-             CASE WHEN tv.v > 0 AND k.v IS NOT NULL THEN round(100 * round(k.v, 2) / tv.v, 2) END, now(), TRUE
+             ${achievementSql(Prisma.sql`tv.v`, Prisma.sql`round(k.v, 2)`, lowerIsBetter(Prisma.sql`k.code`))}, now(), TRUE
         FROM week_summaries s CROSS JOIN LATERAL (VALUES ${values}) AS k(code, v)
         LEFT JOIN m ON m.kpi = k.code LEFT JOIN tv ON tv.user_id = s.user_id AND tv.type_code = m.type
        WHERE s.closure_id = ${closureId}::uuid
@@ -654,7 +699,7 @@ export class WeekClosureService implements OnModuleInit {
                                  gap, achievement_pct, computed_at, frozen)
       SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'NODE', x.node, x.code, round(x.a, 2), x.t,
              CASE WHEN x.t IS NOT NULL AND x.a IS NOT NULL THEN round(x.t - round(x.a, 2), 2) END,
-             CASE WHEN x.t > 0 AND x.a IS NOT NULL THEN round(100 * round(x.a, 2) / x.t, 2) END, now(), TRUE
+             ${achievementSql(Prisma.sql`x.t`, Prisma.sql`round(x.a, 2)`, lowerIsBetter(Prisma.sql`x.code`))}, now(), TRUE
         FROM unnest(${list.map((r) => r.node)}::uuid[], ${list.map((r) => r.code)}::text[],
                     ${list.map((r) => r.actual)}::numeric[], ${list.map((r) => r.target)}::numeric[]) AS x(node, code, a, t)
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
@@ -687,8 +732,13 @@ export class WeekClosureService implements OnModuleInit {
     // no `finally`: after an error the transaction is aborted, a DROP there would fail with 25P02 and hide the real cause;
     // the rollback removes the temporary tables anyway
     if (people.length) {
-      const c = await this.facts.context(tx, tenantId, today);
-      // in slices and as one whole, as the closure (P11-B112)
+      // what a closure now would freeze: on the last day all days of the week count as past (P11-B198)
+      const c = await this.facts.context(tx, tenantId, today === to ? addDays(to, 1) : today);
+      // in slices and as one whole, as the closure (P11-B112). Without the organization lock: SHARED, as requests take
+      // it, would not keep the job out (it takes SHARED too), and EXCLUSIVE would stop the job and every figure request
+      // of the organization while a manager looks at a preview. So the job can delete a new mark between the slices and
+      // the last statement, and this one preview can count a hand-over made meanwhile twice or not at all; nothing of it
+      // is kept, and the next preview is right.
       await this.facts.writeSourcesSteady(
         tx,
         c,
@@ -836,7 +886,9 @@ export class WeekClosureService implements OnModuleInit {
           sum(target)::float8 AS target`;
         const [tot] = await tx.$queryRaw<Record<string, number | null>[]>`
           SELECT ${cols} FROM (${source}) s WHERE ${userFilter}`;
-        const totals = weekFigures(tot ?? {});
+        const kpi = await tx.kpiDefinition.findFirst({ where: { code: SUMMARY_KPI }, select: { definition: true } });
+        const { direction } = readMeta(kpi?.definition);
+        const totals = weekFigures(tot ?? {}, direction);
         // child nodes of the requested node (default: root's children)
         const parent =
           q.nodeId ??
@@ -879,30 +931,33 @@ export class WeekClosureService implements OnModuleInit {
           frozen: closure?.status === 'DONE',
           closure: closure ? await this.row(tx, closure) : null,
           totals,
-          nodes: children.map((r) => ({ nodeId: r.node_id, nodeName: r.name, ...weekFigures(r) })),
+          nodes: children.map((r) => ({ nodeId: r.node_id, nodeName: r.name, ...weekFigures(r, direction) })),
           employees: rows.map((r) => ({
             userId: r.user_id,
             userName: r.user_name ?? '',
             nodeId: r.node_id,
             nodeName: r.node_name,
-            ...weekFigures({
-              employees: 1,
-              planned: num(r.planned),
-              plannedToDate: num(r.planned_to_date ?? r.planned),
-              completed: num(r.completed),
-              missed: num(r.missed),
-              pending: num(r.pending),
-              carriedForward: num(r.carried_forward),
-              rescheduled: num(r.rescheduled),
-              reassigned: num(r.reassigned),
-              unplanned: num(r.unplanned),
-              productive: num(r.productive),
-              sales: num(r.sales),
-              collection: num(r.collection),
-              customers: num(r.customers),
-              customersVisited: num(r.customers_visited),
-              target: r.target == null ? null : num(r.target),
-            }),
+            ...weekFigures(
+              {
+                employees: 1,
+                planned: num(r.planned),
+                plannedToDate: num(r.planned_to_date ?? r.planned),
+                completed: num(r.completed),
+                missed: num(r.missed),
+                pending: num(r.pending),
+                carriedForward: num(r.carried_forward),
+                rescheduled: num(r.rescheduled),
+                reassigned: num(r.reassigned),
+                unplanned: num(r.unplanned),
+                productive: num(r.productive),
+                sales: num(r.sales),
+                collection: num(r.collection),
+                customers: num(r.customers),
+                customersVisited: num(r.customers_visited),
+                target: r.target == null ? null : num(r.target),
+              },
+              direction,
+            ),
           })),
           total: cnt?.n ?? 0,
           page: q.page,

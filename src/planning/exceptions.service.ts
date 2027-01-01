@@ -55,6 +55,7 @@ import { PlanningMaintenanceJob, STEP_ORDER } from './planning-job.js';
 import { countedItemSql } from './kpi-engine.js';
 import { masterValues } from './planning-masters.js';
 import { LIVE_ITEM_STATES, PlansService } from './plans.service.js';
+import { orElse } from '../prisma/or-else.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ActionInput = Omit<In<typeof ExceptionActionRequest>, 'version'>;
@@ -439,7 +440,7 @@ export class ExceptionsService implements OnModuleInit {
              CASE WHEN e.plan_item_id IS NULL THEN w.superseded_by_id IS NULL
                   ELSE ${currentWorkSql(Prisma.sql`e.plan_item_id`)} END AS current
         FROM exception_events e ${waitedWorkSql}
-        JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id)
+        JOIN plan_items i ON i.id = ${orElse('e.plan_item_id', 'w.from_item_id')}
        WHERE e.id = ANY(${exceptionIds}::uuid[])`;
     return new Map(rows.map(({ id, ...r }) => [id, r]));
   }
@@ -788,6 +789,9 @@ export class ExceptionsService implements OnModuleInit {
     const remark = 'Week closure';
     const pol = await this.store.policyOf(tx, tenantId, null);
     const limit = escalateAfterOf(pol);
+    // In a step of its own, in the order of their ids: the statement below takes them in the order in which its plan finds
+    // them, and two such transactions could wait for each other. It looks at them again afterwards
+    await tx.$executeRaw`SELECT 1 FROM exception_events WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
     // One statement, driven by the week's open exceptions (rows with planner statistics) — never by rows written
     // earlier in this transaction: record ids and new item ids are generated up front, the new items go into the live
     // weekly plan of the target week (sequence appended per day; none → the record waits for that week's generation).
@@ -803,12 +807,13 @@ export class ExceptionsService implements OnModuleInit {
       WITH nd AS (SELECT * FROM unnest(${ids}::uuid[], ${dates}::date[]) AS nd(id, d)),
       ex AS (
         SELECT e.id, e.user_id, e.customer_id, e.plan_item_id, e.date, e.reason_code, e.visit_id, w.id AS waited_id,
-               COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date,
+               COALESCE(i.origin_item_id, i.id) AS root, p.period_id, nd.d AS new_date, p.id AS from_plan_id,
+               i.sequence AS from_sequence,
                (SELECT pp.id FROM planning_periods pp WHERE pp.tenant_id = ${tenantId}::uuid AND pp.kind = 'WEEK'
                    AND pp.start_date <= nd.d AND pp.end_date >= nd.d LIMIT 1) AS new_period_id,
                i.beat_id, i.purpose, i.priority, i.time_from, i.time_to, i.expected_outcome
           FROM exception_events e JOIN nd ON nd.id = e.id ${waitedWorkSql}
-          JOIN plan_items i ON i.id = COALESCE(e.plan_item_id, w.from_item_id) JOIN plans p ON p.id = i.plan_id
+          JOIN plan_items i ON i.id = ${orElse('e.plan_item_id', 'w.from_item_id')} JOIN plans p ON p.id = i.plan_id
          WHERE e.status = 'OPEN' AND e.approval_request_id IS NULL
          FOR UPDATE OF e),
       prior AS (
@@ -825,7 +830,11 @@ export class ExceptionsService implements OnModuleInit {
          ORDER BY ex.id, p.created_at DESC),
       tgt AS (
         SELECT plan.ex_id, plan.plan_id, gen_random_uuid() AS item_id,
-               row_number() OVER (PARTITION BY plan.plan_id, ex.new_date ORDER BY ex.date, ex.id) AS rn
+               -- the stops of a new day in their earlier order (day, stop; the plan only between two of the same day
+               -- and stop, the id last): own daily plans of several days keep the days' order; after the locks
+               -- above, which keep the order of the ids
+               row_number() OVER (PARTITION BY plan.plan_id, ex.new_date
+                                  ORDER BY ex.date, ex.from_sequence NULLS LAST, ex.from_plan_id, ex.id) AS rn
           FROM plan JOIN ex ON ex.id = plan.ex_id),
       newitems AS (
         INSERT INTO plan_items (id, tenant_id, plan_id, item_type, user_id, customer_id, beat_id, date, sequence,
@@ -2022,7 +2031,7 @@ export class ExceptionsService implements OnModuleInit {
              COALESCE(i.sequence, w.sequence, v.sequence) AS stop, COALESCE(i.time_from, w.time_from) AS time
         FROM visits v
         -- the weekly item may be cancelled (its week, after the day was published): the live daily item is still planned
-        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = COALESCE(i.source_item_id, i.id))
+        LEFT JOIN (plan_items i JOIN plan_items w ON w.id = ${orElse('i.source_item_id', 'i.id')})
                ON i.visit_id = v.id AND i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
        WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.status IN (${Prisma.join(open)})
          AND v.planned_date >= ${dayToDate(from)}
@@ -2321,7 +2330,7 @@ export class ExceptionsService implements OnModuleInit {
     // an item, the weekly item it copies and that item's other daily copies are the same work
     const sameWork = (linked: Prisma.Sql) => Prisma.sql`i.id IN (
       SELECT x.id FROM plan_items l JOIN plan_items x
-          ON x.id IN (l.id, l.source_item_id) OR x.source_item_id = COALESCE(l.source_item_id, l.id) WHERE ${linked})`;
+          ON x.id IN (l.id, l.source_item_id) OR x.source_item_id = ${orElse('l.source_item_id', 'l.id')} WHERE ${linked})`;
     const cancelled = await tx.$queryRaw<{ id: string; plan: string }[]>`
       UPDATE plan_items i SET state = 'CANCELLED', visit_id = NULL, version = i.version + 1, updated_at = now()
        WHERE i.deleted_at IS NULL AND i.state IN ('PLANNED', 'PENDING')
@@ -2706,10 +2715,21 @@ export class ExceptionsService implements OnModuleInit {
     const recs = await this.notBegun(tx, found);
     const items = await tx.planItem.findMany({
       where: { id: { in: recs.map((r) => r.fromItemId).filter((x): x is string => !!x) } },
-      select: { id: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
+      select: { id: true, sequence: true, purpose: true, priority: true, timeFrom: true, timeTo: true },
     });
     const im = new Map(items.map((i) => [i.id, i]));
-    return recs
+    // the records of one closure share their moment: their earlier order (day, stop) decides, the id only last
+    const stop = (r: CarryForwardRecord) =>
+      (r.fromItemId ? im.get(r.fromItemId)?.sequence : null) ?? Number.MAX_SAFE_INTEGER;
+    return [...recs]
+      .sort(
+        (x, y) =>
+          x.newDate.getTime() - y.newDate.getTime() ||
+          x.createdAt.getTime() - y.createdAt.getTime() ||
+          x.originalDate.getTime() - y.originalDate.getTime() ||
+          stop(x) - stop(y) ||
+          (x.id < y.id ? -1 : x.id > y.id ? 1 : 0),
+      )
       .filter((r) => r.customerId)
       .map((r, n) => ({
         customerId: r.customerId!,

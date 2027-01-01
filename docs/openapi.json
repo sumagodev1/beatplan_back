@@ -22457,7 +22457,17 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ExportCreateRequest"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ExportRequestBody"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExportViewRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ExportQueryRequest"
+                  }
+                ]
               }
             }
           }
@@ -36524,7 +36534,8 @@
                 "DISTANCE_VIEW",
                 "DAY_DETAIL",
                 "EXPORT",
-                "VISIT_DETAIL"
+                "VISIT_DETAIL",
+                "FORM_ANSWER"
               ]
             }
           },
@@ -40927,7 +40938,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41078,7 +41090,8 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
@@ -41823,6 +41836,807 @@
         ]
       }
     },
+    "/api/v1/reports/datasets": {
+      "get": {
+        "operationId": "BuilderController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BuilderDatasetList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Datasets I may build reports on, in the order to show",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/datasets/{key}": {
+      "get": {
+        "operationId": "BuilderController_describe",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BuilderDataset"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Fields of a dataset that I may use, with their operators, aggregates and sensitivity. 404: unknown; 403 FORBIDDEN or MODULE_NOT_ENABLED: a key or module of the dataset is missing",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/datasets/{key}/values": {
+      "get": {
+        "operationId": "BuilderController_values",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/BuilderValues"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Up to 50 values of one field, only of rows I may see. 400 UNKNOWN_FIELD; 403 FIELD_NOT_ALLOWED: a field without its permission",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/query": {
+      "post": {
+        "operationId": "BuilderController_query",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuilderQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ReportQueryResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Preview of a query: one page of rows, or of groups with subtotals per level and the totals. 400 VALIDATION_FAILED (UNKNOWN_FIELD, OPERATOR_NOT_ALLOWED, TOO_MANY_GROUPS, …); 403 FIELD_NOT_ALLOWED; 404: an id out of my scope; 503 REPORT_TIMEOUT; 429 RATE_LIMITED TOO_MANY_RUNNING",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/views": {
+      "get": {
+        "operationId": "ViewsController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewList"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "My views, system views and views shared with me, of what I may open",
+        "tags": [
+          "insights"
+        ]
+      },
+      "post": {
+        "operationId": "ViewsController_create",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedViewCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedView"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Save a view; checked as my own run. 409 DUPLICATE: a view of mine with this name; 400 TOO_MANY: 200 views; 403 without report.view.share when shared; 400 a role that is not an active role of the organization",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/views/share-roles": {
+      "get": {
+        "operationId": "ViewsController_shareRoles",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewShareRoles"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Roles a view may be shared with: active roles of the organization, id and name (report.view.share; P11-B201)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/views/{id}": {
+      "get": {
+        "operationId": "ViewsController_get",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedView"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "A view with its query; filter values I may not know are { restricted: true } or { hidden: true }. 404: not mine, not shared with me, or about something I may not open",
+        "tags": [
+          "insights"
+        ]
+      },
+      "patch": {
+        "operationId": "ViewsController_update",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedViewUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedView"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change name, query or sharing: the owner, or report.view.share with ORG scope for a shared view. 409 CONFLICT: another version; 403: a system view or not mine",
+        "tags": [
+          "insights"
+        ]
+      },
+      "delete": {
+        "operationId": "ViewsController_remove",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewDeleted"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Delete a view, or hide a system view (report.view.share with ORG scope)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/views/{id}/run": {
+      "post": {
+        "operationId": "ViewsController_run",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedViewRun"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Run a view with my own scope, rights and language: columns I may not see are left out (hiddenFields); a filter, group or sort on one is 403 FIELD_NOT_ALLOWED; a filter outside my access gives no rows (restricted)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
+    "/api/v1/reports/views/{id}/copy": {
+      "post": {
+        "operationId": "ViewsController_copy",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedViewCopy"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data",
+                    "meta"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/SavedViewCopied"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Idempotent-Replayed": {
+                "description": "Stored answer of an earlier request with the same Idempotency-Key; nothing was done now",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Standard error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Save a copy as my own private view, without the filter values I may not know (dropped)",
+        "tags": [
+          "insights"
+        ]
+      }
+    },
     "/api/v1/reports": {
       "get": {
         "operationId": "ReportsController_list",
@@ -41873,7 +42687,7 @@
             "bearer": []
           }
         ],
-        "summary": "Reports I may open, in the order to show, with their headings",
+        "summary": "Reports I may open, in the order to show, with their headings, and the shared and system views (B8)",
         "tags": [
           "insights"
         ]
@@ -46080,7 +46894,8 @@
               "EXPORT_NOT_READY",
               "EXPORT_EXPIRED",
               "EXPORT_SCOPE_CHANGED",
-              "REPORT_TIMEOUT"
+              "REPORT_TIMEOUT",
+              "REPORT_BUILDING"
             ]
           },
           "message": {
@@ -52927,6 +53742,29 @@
               "NOT_CHECKED_IN"
             ]
           },
+          "decidedBy": {
+            "nullable": true,
+            "description": "The date that decided at `serverTime`, and whether it is a tracking day. A shift counts as one day: with tracking hours over midnight it is the date on which the hours began, without hours the date of the open attendance day until that day closes by itself, else the calendar date. `inactiveReason` NOT_TRACKING_DAY always speaks of the calendar date of `serverTime`; a shift of a day off that runs into a tracking day is OUTSIDE_HOURS with `trackingDay` false. `until`: when the open attendance day that was looked at closes by itself; nothing after it counts for that shift (null: none is open at `serverTime`, or it is outside the tracking hours). Null with MODE_DISABLED. A server that does not send it judges every position by its own calendar date.",
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "trackingDay": {
+                "type": "boolean"
+              },
+              "until": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "trackingDay",
+              "until"
+            ]
+          },
           "consent": {
             "$ref": "#/components/schemas/TrackingConsentState"
           },
@@ -52962,6 +53800,7 @@
           "mockLocationAction",
           "active",
           "inactiveReason",
+          "decidedBy",
           "consent",
           "uploadEveryMinutes",
           "batchMaxSamples",
@@ -53217,6 +54056,29 @@
               "NOT_CHECKED_IN"
             ]
           },
+          "decidedBy": {
+            "nullable": true,
+            "description": "The date that decided at `serverTime`, and whether it is a tracking day. A shift counts as one day: with tracking hours over midnight it is the date on which the hours began, without hours the date of the open attendance day until that day closes by itself, else the calendar date. `inactiveReason` NOT_TRACKING_DAY always speaks of the calendar date of `serverTime`; a shift of a day off that runs into a tracking day is OUTSIDE_HOURS with `trackingDay` false. `until`: when the open attendance day that was looked at closes by itself; nothing after it counts for that shift (null: none is open at `serverTime`, or it is outside the tracking hours). Null with MODE_DISABLED. A server that does not send it judges every position by its own calendar date.",
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+              },
+              "trackingDay": {
+                "type": "boolean"
+              },
+              "until": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "trackingDay",
+              "until"
+            ]
+          },
           "serverTime": {
             "type": "string"
           }
@@ -53229,6 +54091,7 @@
           "geofenceEvents",
           "active",
           "inactiveReason",
+          "decidedBy",
           "serverTime"
         ]
       },
@@ -53959,7 +54822,8 @@
               "DISTANCE_VIEW",
               "DAY_DETAIL",
               "EXPORT",
-              "VISIT_DETAIL"
+              "VISIT_DETAIL",
+              "FORM_ANSWER"
             ]
           },
           "rangeFrom": {
@@ -67505,6 +68369,12 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "positionsHidden": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -72791,10 +73661,24 @@
                   "type": "string"
                 },
                 "downloadUrl": {
+                  "nullable": true,
                   "type": "string"
                 },
                 "expiresAt": {
+                  "nullable": true,
                   "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "POSITION_NOT_REMOVABLE"
+                  ]
+                },
+                "positionRemoved": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -74644,6 +75528,23 @@
           "hasMore"
         ]
       },
+      "ReportMetersCell": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "over": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
       "ReportCell": {
         "anyOf": [
           {
@@ -74699,6 +75600,81 @@
                 "type": "string"
               },
               "code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "level": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "inactive": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name",
+              "level"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "NODE",
+                  "USER"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "inactive": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "code",
+              "name"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
                 "nullable": true,
                 "type": "string"
               },
@@ -74722,6 +75698,29 @@
               "name",
               "node"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "code": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "code",
+              "name"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/ReportMetersCell"
           }
         ]
       },
@@ -74824,6 +75823,16 @@
               "label"
             ]
           },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD",
+              "NODE"
+            ]
+          },
           "columns": {
             "type": "array",
             "items": {
@@ -74850,7 +75859,11 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER",
+                    "METERS",
+                    "NODE",
+                    "SUBJECT"
                   ]
                 },
                 "sortable": {
@@ -74937,11 +75950,15 @@
                 "TERRITORY_NODE",
                 "TEAM",
                 "EMPLOYEE",
-                "CUSTOMER"
+                "CUSTOMER",
+                "BEAT"
               ]
             }
           },
           "includeInactive": {
+            "type": "boolean"
+          },
+          "exportNarrower": {
             "type": "boolean"
           },
           "filters": {
@@ -74981,6 +75998,12 @@
                     ]
                   }
                 },
+                "single": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
                 "min": {
                   "type": "integer",
                   "minimum": -9007199254740991,
@@ -75006,6 +76029,103 @@
               "minimum": -9007199254740991,
               "maximum": 9007199254740991
             }
+          },
+          "detail": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "TEXT",
+                        "COUNT",
+                        "NUMBER",
+                        "MONEY",
+                        "PERCENT",
+                        "DISTANCE",
+                        "DURATION",
+                        "DATE",
+                        "DATETIME",
+                        "BOOLEAN",
+                        "LABEL",
+                        "LABELS",
+                        "PERSON",
+                        "CUSTOMER",
+                        "METERS",
+                        "NODE",
+                        "SUBJECT"
+                      ]
+                    },
+                    "sortable": {
+                      "type": "boolean"
+                    },
+                    "total": {
+                      "type": "boolean"
+                    },
+                    "helpText": {
+                      "nullable": true,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "type",
+                    "sortable",
+                    "total",
+                    "helpText"
+                  ]
+                }
+              },
+              "defaultColumns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultSort": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "dir": {
+                    "type": "string",
+                    "enum": [
+                      "ASC",
+                      "DESC"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "dir"
+                ]
+              },
+              "hiddenFields": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "columns",
+              "defaultColumns",
+              "defaultSort",
+              "hiddenFields"
+            ]
           }
         },
         "required": [
@@ -75013,6 +76133,7 @@
           "title",
           "description",
           "group",
+          "subject",
           "columns",
           "defaultColumns",
           "hiddenFields",
@@ -75023,7 +76144,8 @@
           "pickers",
           "includeInactive",
           "filters",
-          "pageSizes"
+          "pageSizes",
+          "detail"
         ]
       },
       "ReportRunFilters": {
@@ -75052,6 +76174,16 @@
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "userId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "customerId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "beatId": {
             "type": "string",
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
@@ -75132,6 +76264,11 @@
             "minLength": 1,
             "maxLength": 80
           },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
           "page": {
             "default": 1,
             "type": "integer",
@@ -75172,6 +76309,16 @@
           },
           "title": {
             "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "PERSON",
+              "CUSTOMER",
+              "GROUP",
+              "RECORD",
+              "NODE"
+            ]
           },
           "period": {
             "type": "object",
@@ -75217,7 +76364,11 @@
                     "BOOLEAN",
                     "LABEL",
                     "LABELS",
-                    "PERSON"
+                    "PERSON",
+                    "CUSTOMER",
+                    "METERS",
+                    "NODE",
+                    "SUBJECT"
                   ]
                 },
                 "sortable": {
@@ -75263,9 +76414,18 @@
                       "SCOPE",
                       "BUILDING",
                       "RETENTION",
-                      "NO_BASE"
+                      "NO_BASE",
+                      "PARTIAL",
+                      "NOT_OPEN",
+                      "WHOLE_MONTHS"
                     ]
                   }
+                },
+                "changedSinceClosure": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
                 }
               },
               "required": [
@@ -75291,9 +76451,18 @@
                     "SCOPE",
                     "BUILDING",
                     "RETENTION",
-                    "NO_BASE"
+                    "NO_BASE",
+                    "PARTIAL",
+                    "NOT_OPEN",
+                    "WHOLE_MONTHS"
                   ]
                 }
+              },
+              "changedSinceClosure": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             },
             "required": [
@@ -75304,6 +76473,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/KpiValue"
+            }
+          },
+          "tilesIgnore": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "chart": {
@@ -75344,7 +76520,11 @@
                         "BOOLEAN",
                         "LABEL",
                         "LABELS",
-                        "PERSON"
+                        "PERSON",
+                        "CUSTOMER",
+                        "METERS",
+                        "NODE",
+                        "SUBJECT"
                       ]
                     }
                   },
@@ -75442,6 +76622,12 @@
               "type": "string"
             }
           },
+          "structureChangedSinceClosure": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "incomplete": {
             "type": "string",
             "enum": [
@@ -75453,6 +76639,7 @@
         "required": [
           "code",
           "title",
+          "subject",
           "period",
           "currency",
           "columns",
@@ -75582,19 +76769,72 @@
         }
       },
       "ExportSourceRef": {
-        "type": "object",
-        "properties": {
-          "list": {
-            "type": "string",
-            "enum": [
-              "CUSTOMERS"
-            ]
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMERS"
+                ]
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "report": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "report"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "view": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "view"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "object",
+                "properties": {
+                  "dataset": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "dataset"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "list"
-        ],
-        "additionalProperties": false
+        ]
       },
       "CustomerExportFilters": {
         "type": "object",
@@ -75676,7 +76916,19 @@
         "type": "object",
         "properties": {
           "source": {
-            "$ref": "#/components/schemas/ExportSourceRef"
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "string",
+                "enum": [
+                  "CUSTOMERS"
+                ]
+              }
+            },
+            "required": [
+              "list"
+            ],
+            "additionalProperties": false
           },
           "filters": {
             "default": {},
@@ -75708,6 +76960,144 @@
           "format"
         ],
         "additionalProperties": false
+      },
+      "ExportReportRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "object",
+            "properties": {
+              "report": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "report"
+            ],
+            "additionalProperties": false
+          },
+          "filters": {
+            "default": {},
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportRunFilters"
+              }
+            ]
+          },
+          "columns": {
+            "minItems": 1,
+            "maxItems": 60,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "sort": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "dir": {
+                "type": "string",
+                "enum": [
+                  "ASC",
+                  "DESC"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "dir"
+            ],
+            "additionalProperties": false
+          },
+          "q": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "groupKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "ExportViewRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "object",
+            "properties": {
+              "view": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "view"
+            ],
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "ExportRequestBody": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ExportCreateRequest"
+          },
+          {
+            "$ref": "#/components/schemas/ExportReportRequest"
+          }
+        ]
       },
       "ExportJob": {
         "type": "object",
@@ -75775,7 +77165,8 @@
             "nullable": true,
             "type": "string",
             "enum": [
-              "DATABASE_BUSY"
+              "DATABASE_BUSY",
+              "REPORT_BUILDING"
             ]
           },
           "rows": {
@@ -75883,6 +77274,15 @@
             "type": "boolean"
           },
           "lists": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "CUSTOMERS"
+              ]
+            }
+          },
+          "narrower": {
             "type": "array",
             "items": {
               "type": "string",
@@ -86938,6 +88338,12 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -87022,6 +88428,12 @@
           },
           "createdAt": {
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "formLabels": {
             "nullable": true,
@@ -87687,6 +89099,12 @@
             "items": {
               "$ref": "#/components/schemas/TransitionLogEntry"
             }
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -87999,6 +89417,12 @@
           },
           "expiresAt": {
             "type": "string"
+          },
+          "positionRemoved": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -88343,6 +89767,24 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "checkInAccuracyM": {
             "nullable": true,
             "type": "number"
@@ -88632,6 +90074,12 @@
           "leaveTypeCode": {
             "nullable": true,
             "type": "string"
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -90145,6 +91593,12 @@
               }
             ]
           },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "visits": {
             "type": "object",
             "properties": {
@@ -91014,6 +92468,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -94945,6 +96405,1434 @@
           "deleted"
         ]
       },
+      "BuilderField": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "number",
+              "money",
+              "date",
+              "datetime",
+              "time",
+              "status",
+              "master",
+              "boolean",
+              "percent",
+              "duration",
+              "km",
+              "meters",
+              "user",
+              "node",
+              "customer"
+            ]
+          },
+          "operators": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "eq",
+                "neq",
+                "in",
+                "notIn",
+                "contains",
+                "startsWith",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "between",
+                "isEmpty",
+                "isNotEmpty",
+                "lastDays",
+                "thisWeek",
+                "thisMonth"
+              ]
+            }
+          },
+          "groupable": {
+            "type": "boolean"
+          },
+          "aggregates": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "COUNT",
+                "COUNT_DISTINCT",
+                "SUM",
+                "AVG",
+                "MIN",
+                "MAX"
+              ]
+            }
+          },
+          "aggregatable": {
+            "type": "boolean"
+          },
+          "sortable": {
+            "type": "boolean"
+          },
+          "sensitivity": {
+            "type": "string",
+            "enum": [
+              "NONE",
+              "CONTACT",
+              "LOCATION",
+              "RESTRICTED"
+            ]
+          },
+          "permission": {
+            "nullable": true,
+            "type": "string"
+          },
+          "dateField": {
+            "type": "boolean"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "label"
+              ]
+            }
+          },
+          "custom": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "type",
+          "operators",
+          "groupable",
+          "aggregates",
+          "aggregatable",
+          "sortable",
+          "sensitivity",
+          "permission",
+          "dateField",
+          "custom"
+        ]
+      },
+      "BuilderRelation": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "dataset": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuilderField"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "dataset",
+          "fields"
+        ]
+      },
+      "BuilderDatasetList": {
+        "type": "object",
+        "properties": {
+          "datasets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "CORE",
+                    "RECORD"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "label",
+                "kind"
+              ]
+            }
+          }
+        },
+        "required": [
+          "datasets"
+        ]
+      },
+      "BuilderDataset": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "CORE",
+              "RECORD"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuilderField"
+            }
+          },
+          "dateFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultDateField": {
+            "nullable": true,
+            "type": "string"
+          },
+          "defaultPeriod": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "TODAY",
+              "YESTERDAY",
+              "THIS_WEEK",
+              "LAST_WEEK",
+              "THIS_MONTH",
+              "LAST_MONTH",
+              "LAST_7_DAYS",
+              "LAST_30_DAYS"
+            ]
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuilderRelation"
+            }
+          },
+          "ageing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "fields",
+          "dateFields",
+          "defaultDateField",
+          "defaultPeriod",
+          "relations",
+          "ageing"
+        ]
+      },
+      "BuilderValuesQuery": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "additionalProperties": false
+      },
+      "BuilderValues": {
+        "type": "object",
+        "properties": {
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ]
+            }
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      "BuilderFilter": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "neq",
+              "in",
+              "notIn",
+              "contains",
+              "startsWith",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "between",
+              "isEmpty",
+              "isNotEmpty",
+              "lastDays",
+              "thisWeek",
+              "thisMonth"
+            ]
+          },
+          "value": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "op"
+        ],
+        "additionalProperties": false
+      },
+      "ReportQuery": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "period": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "preset": {
+                    "type": "string",
+                    "enum": [
+                      "TODAY",
+                      "YESTERDAY",
+                      "THIS_WEEK",
+                      "LAST_WEEK",
+                      "THIS_MONTH",
+                      "LAST_MONTH",
+                      "LAST_7_DAYS",
+                      "LAST_30_DAYS"
+                    ]
+                  }
+                },
+                "required": [
+                  "preset"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "dateField": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "columns": {
+            "default": [],
+            "maxItems": 40,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              },
+              "required": [
+                "field"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "filters": {
+            "default": [],
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuilderFilter"
+            }
+          },
+          "groupBy": {
+            "default": [],
+            "maxItems": 3,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "bucket": {
+                  "type": "string",
+                  "enum": [
+                    "DAY",
+                    "WEEK",
+                    "MONTH"
+                  ]
+                }
+              },
+              "required": [
+                "field"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "aggregates": {
+            "default": [],
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "fn": {
+                  "type": "string",
+                  "enum": [
+                    "COUNT",
+                    "COUNT_DISTINCT",
+                    "SUM",
+                    "AVG",
+                    "MIN",
+                    "MAX"
+                  ]
+                },
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              },
+              "required": [
+                "fn"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rollups": {
+            "default": [],
+            "maxItems": 3,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "relation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "fn": {
+                  "type": "string",
+                  "enum": [
+                    "COUNT",
+                    "COUNT_DISTINCT",
+                    "SUM",
+                    "AVG",
+                    "MIN",
+                    "MAX"
+                  ]
+                },
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "filters": {
+                  "maxItems": 5,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BuilderFilter"
+                  }
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              },
+              "required": [
+                "relation",
+                "fn"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "sort": {
+            "default": [],
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "by": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "dir": {
+                  "type": "string",
+                  "enum": [
+                    "ASC",
+                    "DESC"
+                  ]
+                }
+              },
+              "required": [
+                "by",
+                "dir"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "chart": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "BAR",
+                  "LINE",
+                  "PIE"
+                ]
+              },
+              "x": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "y": {
+                "minItems": 1,
+                "maxItems": 5,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "x",
+              "y"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "dataset"
+        ],
+        "additionalProperties": false
+      },
+      "BuilderQueryRequest": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "$ref": "#/components/schemas/ReportQuery"
+          },
+          "page": {
+            "default": 1,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "pageSize": {
+            "default": 50,
+            "anyOf": [
+              {
+                "type": "number",
+                "enum": [
+                  25
+                ]
+              },
+              {
+                "type": "number",
+                "enum": [
+                  50
+                ]
+              },
+              {
+                "type": "number",
+                "enum": [
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "BuilderMeters": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "over": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "BuilderCell": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              null
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "label"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/BuilderMeters"
+          }
+        ]
+      },
+      "ReportQueryResult": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "number",
+                    "money",
+                    "date",
+                    "datetime",
+                    "time",
+                    "status",
+                    "master",
+                    "boolean",
+                    "percent",
+                    "duration",
+                    "km",
+                    "meters",
+                    "user",
+                    "node",
+                    "customer"
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "FIELD",
+                    "GROUP",
+                    "AGGREGATE",
+                    "ROLLUP"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "label",
+                "type",
+                "kind"
+              ]
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "cells": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/BuilderCell"
+                  }
+                },
+                "level": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "cells"
+              ]
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "page": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "totals": {
+            "nullable": true,
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BuilderCell"
+            }
+          },
+          "hiddenFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limited": {
+            "type": "boolean"
+          },
+          "restricted": {
+            "type": "boolean"
+          },
+          "period": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ]
+          },
+          "chart": {
+            "nullable": true,
+            "type": "object",
+            "properties": {
+              "series": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label"
+                  ]
+                }
+              },
+              "points": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "$ref": "#/components/schemas/BuilderCell"
+                    },
+                    "y": {
+                      "type": "array",
+                      "items": {
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "series",
+              "points"
+            ]
+          }
+        },
+        "required": [
+          "columns",
+          "rows",
+          "total",
+          "page",
+          "pageSize",
+          "totals",
+          "hiddenFields",
+          "limited",
+          "restricted",
+          "period",
+          "chart"
+        ]
+      },
+      "SavedViewWrite": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "enum": [
+                  "BUILDER"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "query": {
+                "$ref": "#/components/schemas/ReportQuery"
+              }
+            },
+            "required": [
+              "source",
+              "name",
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "enum": [
+                  "STANDARD"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "report": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "query": {
+                "type": "object",
+                "properties": {
+                  "columns": {
+                    "maxItems": 60,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "filters": {
+                    "default": {},
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/ReportRunFilters"
+                      }
+                    ]
+                  },
+                  "sort": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "maxLength": 64
+                      },
+                      "dir": {
+                        "type": "string",
+                        "enum": [
+                          "ASC",
+                          "DESC"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "dir"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "source",
+              "name",
+              "report",
+              "query"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "SavedViewCreate": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "$ref": "#/components/schemas/SavedViewWrite"
+          },
+          "share": {
+            "type": "object",
+            "properties": {
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "PRIVATE",
+                  "SHARED"
+                ]
+              },
+              "roleIds": {
+                "default": [],
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              }
+            },
+            "required": [
+              "visibility"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "additionalProperties": false
+      },
+      "SavedViewUpdate": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "query": {},
+          "share": {
+            "type": "object",
+            "properties": {
+              "visibility": {
+                "type": "string",
+                "enum": [
+                  "PRIVATE",
+                  "SHARED"
+                ]
+              },
+              "roleIds": {
+                "default": [],
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              }
+            },
+            "required": [
+              "visibility"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "SavedViewCopy": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "additionalProperties": false
+      },
+      "SavedViewRun": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "default": 1,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "pageSize": {
+            "default": 50,
+            "anyOf": [
+              {
+                "type": "number",
+                "enum": [
+                  25
+                ]
+              },
+              {
+                "type": "number",
+                "enum": [
+                  50
+                ]
+              },
+              {
+                "type": "number",
+                "enum": [
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SavedView": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "STANDARD",
+              "BUILDER"
+            ]
+          },
+          "report": {
+            "nullable": true,
+            "type": "string"
+          },
+          "query": {},
+          "withheld": {
+            "type": "boolean"
+          },
+          "owner": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "nullable": true,
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "PRIVATE",
+              "SHARED"
+            ]
+          },
+          "roleIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "system": {
+            "type": "boolean"
+          },
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canShare": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "report",
+          "query",
+          "withheld",
+          "owner",
+          "mine",
+          "visibility",
+          "roleIds",
+          "system",
+          "canEdit",
+          "canShare",
+          "version",
+          "updatedAt"
+        ]
+      },
+      "SavedViewList": {
+        "type": "object",
+        "properties": {
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SavedView"
+            }
+          }
+        },
+        "required": [
+          "views"
+        ]
+      },
+      "SavedViewShareRoles": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "roles"
+        ]
+      },
+      "SavedViewCopied": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "$ref": "#/components/schemas/SavedView"
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "view",
+          "dropped"
+        ]
+      },
+      "SavedViewResult": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "STANDARD",
+                  "BUILDER"
+                ]
+              },
+              "report": {
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "source",
+              "report"
+            ]
+          },
+          "builder": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportQueryResult"
+              }
+            ]
+          },
+          "report": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReportResult"
+              }
+            ]
+          },
+          "restricted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "view",
+          "builder",
+          "report",
+          "restricted"
+        ]
+      },
+      "SavedViewDeleted": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "deleted"
+        ]
+      },
+      "ExportQueryRequest": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "$ref": "#/components/schemas/ReportQuery"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "CSV",
+              "XLSX",
+              "PDF"
+            ]
+          },
+          "locale": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "mr"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "format"
+        ],
+        "additionalProperties": false
+      },
       "LeaveRequestCreate": {
         "type": "object",
         "properties": {
@@ -96232,6 +99120,18 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "flags": {
             "type": "array",
             "items": {
@@ -96767,6 +99667,18 @@
             "nullable": true,
             "type": "number"
           },
+          "checkInDistanceRounded": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "checkInDistanceOver": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
           "flags": {
             "type": "array",
             "items": {
@@ -96799,6 +99711,12 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "notes": {
             "nullable": true,
@@ -98009,6 +100927,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           }
         },
         "required": [
@@ -98190,6 +101114,12 @@
           "customData": {
             "type": "object",
             "additionalProperties": {}
+          },
+          "positionsHidden": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
           },
           "history": {
             "type": "array",

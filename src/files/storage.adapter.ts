@@ -161,7 +161,16 @@ export class LocalDiskStorageAdapter extends FileStorageAdapter {
   async put(key: string, body: Buffer): Promise<void> {
     const f = this.file(key);
     await mkdir(path.dirname(f), { recursive: true });
-    await writeFile(f, body);
+    // written beside it and renamed: a crash never leaves half an object under the final name, and two writers of the
+    // same key each write their own part (review of B6d)
+    const part = `${f}.${randomBytes(6).toString('hex')}.part`;
+    try {
+      await writeFile(part, body);
+      await rename(part, f);
+    } catch (e) {
+      await rm(part, { force: true });
+      throw e;
+    }
   }
 
   async putFile(key: string, file: string): Promise<void> {

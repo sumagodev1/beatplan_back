@@ -60,6 +60,7 @@ import {
   type PlanWithPeriod,
   versionConflict,
 } from './plan-store.js';
+import { orElse } from '../prisma/or-else.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 type ItemIn = In<typeof PlanItemInput>;
@@ -73,6 +74,16 @@ const lab = (j: unknown): Record<string, string> =>
 const day = (d: Date | null) => (d ? dateToDay(d) : null);
 const itemHasVisit = (itemIds: string[], message = 'These items have a visit; act on the visit instead') =>
   new AppError('CONFLICT', message, { reason: 'ITEM_HAS_VISIT', itemIds });
+/**
+ * Order of a plan's history, newest first: entries of the same moment (one transaction) by the plan's version they were
+ * written at, which every change raises; the id only last (entries of the same version and moment).
+ */
+const HISTORY_ORDER = [
+  { createdAt: 'desc' },
+  { version: 'desc' },
+  { id: 'desc' },
+] as const satisfies Prisma.PlanVersionOrderByWithRelationInput[];
+
 /** Work handed over to somebody else stays in the first person's plan as history: nobody changes or removes it. */
 export const workHandedOver = (itemIds: string[]) =>
   new AppError('CONFLICT', 'This work was handed over to someone else and can no longer be changed here', {
@@ -487,7 +498,7 @@ export class PlansService implements OnModuleInit {
   }
 
   async versionEntries(tx: Tx, planId: string) {
-    const rows = await tx.planVersion.findMany({ where: { planId }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    const rows = await tx.planVersion.findMany({ where: { planId }, orderBy: HISTORY_ORDER });
     const users = await tx.user.findMany({
       where: { id: { in: [...new Set(rows.map((r) => r.actorUserId).filter((x): x is string => !!x))] } },
       select: { id: true, name: true },
@@ -1050,7 +1061,7 @@ export class PlansService implements OnModuleInit {
                            AND (b.actor_user_id IS NOT NULL OR b.decision = 'REASSIGN')
                          ORDER BY b.chain_count DESC, b.created_at DESC LIMIT 1),
                        (SELECT o.created_by <> p.owner_user_id AND o.created_by <> ALL(${own}::uuid[])
-                          FROM plan_items o WHERE o.id = COALESCE(r.origin_item_id, r.from_item_id)))
+                          FROM plan_items o WHERE o.id = ${orElse('r.origin_item_id', 'r.from_item_id')}))
                   WHEN r.decision = 'REASSIGN' THEN r.actor_user_id IS DISTINCT FROM p.owner_user_id
                   WHEN r.decision IS NOT NULL THEN r.actor_user_id <> p.owner_user_id
                   WHEN root.source = 'REASSIGNED' THEN root.created_by IS DISTINCT FROM p.owner_user_id
@@ -1060,7 +1071,7 @@ export class PlansService implements OnModuleInit {
                              FROM carry_forward_records x
                             WHERE x.new_user_id = p.owner_user_id AND x.to_item_id = root.id
                             ORDER BY x.created_at DESC, x.chain_count DESC LIMIT 1) r ON TRUE
-       WHERE root.id = COALESCE(i.source_item_id, i.id)), FALSE)`;
+       WHERE root.id = ${orElse('i.source_item_id', 'i.id')}), FALSE)`;
   }
 
   /**
@@ -2100,13 +2111,13 @@ export class PlansService implements OnModuleInit {
         FROM plans p JOIN planning_periods pp ON pp.id = p.period_id
         JOIN workflow_definitions wd ON wd.key = 'plan' AND wd.version = p.workflow_version
         LEFT JOIN LATERAL (SELECT x.action, x.reason, x.actor_user_id, x.created_at FROM plan_versions x
-                            WHERE x.plan_id = p.id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) v ON TRUE
+                            WHERE x.plan_id = p.id ORDER BY x.created_at DESC, x.version DESC, x.id DESC LIMIT 1) v ON TRUE
         -- decided through the approval inbox: the history row has no person (the engine moved the plan), the request does
         LEFT JOIN LATERAL (SELECT x.actor_user_id FROM approval_requests r JOIN approval_actions x ON x.request_id = r.id
                             WHERE r.entity_key = 'plan' AND r.record_id = p.id AND r.status <> 'PENDING'
                               AND x.action IN ('APPROVE', 'REJECT', 'RETURN', 'CANCEL') AND x.actor_user_id IS NOT NULL
                             ORDER BY x.created_at DESC, x.id DESC LIMIT 1) a ON v.actor_user_id IS NULL
-        LEFT JOIN users u ON u.id = COALESCE(v.actor_user_id, a.actor_user_id)
+        LEFT JOIN users u ON u.id = ${orElse('v.actor_user_id', 'a.actor_user_id')}
        WHERE p.owner_user_id = ${ownerUserId}::uuid AND p.kind = ${kind} AND p.deleted_at IS NULL
          AND pp.start_date <= ${d}::date AND pp.end_date >= ${d}::date
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(wd.definition -> 'states') s
@@ -2238,7 +2249,7 @@ export class PlansService implements OnModuleInit {
     const [rows, items, versions, policies] = await Promise.all([
       this.rows(tx, c, plans),
       this.itemViews(tx, ids),
-      tx.planVersion.findMany({ where: { planId: { in: ids } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
+      tx.planVersion.findMany({ where: { planId: { in: ids } }, orderBy: HISTORY_ORDER }),
       this.policyViews(tx, c.tenantId, plans),
     ]);
     const changes = (await this.changeRows(tx, { planIds: ids })) as { planId: string }[];

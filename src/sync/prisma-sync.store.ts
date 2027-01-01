@@ -35,8 +35,9 @@ import type {
   VisitPatch,
   VisitRow,
 } from './sync.types.js';
-import { SyncUnitOfWork } from './sync.types.js';
+import { type PositionEntity, SyncUnitOfWork } from './sync.types.js';
 import { SyncHandlerRegistry } from './sync-handlers.js';
+import { limitRecord, PositionAccess } from '../rbac/position-access.js';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const day = (d: Date) => d.toISOString().slice(0, 10);
@@ -184,8 +185,29 @@ export class PrismaSyncStore implements SyncStore {
     private readonly scope?: ScopeService,
     private readonly visitEvents?: VisitEventsHub,
     private readonly handlers?: SyncHandlerRegistry,
+    private readonly positions?: PositionAccess,
   ) {
     if (writer) this.customerRules = this.rules(writer);
+  }
+
+  async limitPositions(entity: PositionEntity, record: Record<string, unknown>) {
+    if (!this.positions || typeof record.id !== 'string') return record;
+    const id = record.id;
+    const [row] = await {
+      visit: () => this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM visits WHERE id = ${id}::uuid`,
+      attendance: () =>
+        this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM attendance_days WHERE id = ${id}::uuid`,
+      // P11-B179: the places of a task's or a claim's custom fields are its owner's
+      task: () =>
+        this.tx.$queryRaw<
+          { user_id: string }[]
+        >`SELECT assignee_user_id::text AS user_id FROM tasks WHERE id = ${id}::uuid`,
+      expense_claim: () =>
+        this.tx.$queryRaw<{ user_id: string }[]>`SELECT user_id::text FROM expense_claims WHERE id = ${id}::uuid`,
+    }[entity]();
+    const owner = row?.user_id ?? null;
+    const pos = await this.positions.viewFor(this.tx, this.tenantId, this.actorUserId, [owner]);
+    return limitRecord(record, owner, pos, entity);
   }
 
   handler(entity: string) {
@@ -579,6 +601,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
     private readonly scope: ScopeService,
     @Optional() private readonly visitEvents?: VisitEventsHub,
     @Optional() private readonly handlers?: SyncHandlerRegistry,
+    @Optional() private readonly positions?: PositionAccess,
   ) {
     super();
   }
@@ -598,6 +621,7 @@ export class PrismaSyncUnitOfWork extends SyncUnitOfWork {
           this.scope,
           this.visitEvents,
           this.handlers,
+          this.positions,
         ),
       ),
     );

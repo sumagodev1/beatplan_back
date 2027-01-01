@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { seedDemoPlanning } from '../../prisma/seed-demo-planning.js';
+import { seedUuid } from '../../prisma/seed-catalogue.js';
 import { DEMO, seedDemo } from '../../prisma/seed-demo.js';
+import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { PlanningMaintenanceJob } from '../../src/planning/planning-job.js';
 import {
   createHarness,
@@ -374,5 +377,53 @@ describeDb('Phase 8 simulator fixes — B1 owner routing + mobile submit, B2 pla
     const r = await h.app.get(PlanningMaintenanceJob).runTenant(t.id);
     expect(r.stepsFailed ?? 0).toBe(0);
     expect(await h.owner.carryForwardRecord.count({ where: { tenantId: t.id, toItemId: null } })).toBe(0);
+  });
+
+  it('DEMO seed: seeded on any weekday, the daily plan has every outlet once, each stop with a visit of its own', async () => {
+    await seedDemo(h.owner);
+    const t = await h.owner.tenant.findFirstOrThrow({ where: { code: DEMO.orgCode } });
+    const user = (mobile: string) => h.owner.user.findFirstOrThrow({ where: { tenantId: t.id, mobile } });
+    const rahul = await user(DEMO.mobile);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: t.timezone }).format(new Date());
+    const monday = shift(today, 15 - (D(today).getUTCDay() || 7));
+    const seen: [number, number, number, number][] = [];
+    for (let i = 0; i < 7; i++) {
+      // every second week, so each one starts without a plan of the week before; nothing is kept
+      const day = shift(monday, i * 14 + i);
+      const undo = new Error('undo');
+      await h.owner
+        .$transaction(
+          async (tx) => {
+            const k = (s: string) => seedUuid(`${t.code}:any-weekday:${s}`);
+            const manager = rahul.reportsToUserId!;
+            const demo = {
+              tenantId: t.id,
+              userId: rahul.id,
+              managerId: manager,
+              adminId: manager,
+              today: day,
+              nodeIds: {},
+            };
+            const r = await seedDemoPlanning(tx as unknown as PrismaClient, demo, k);
+            const stops = await tx.planItem.findMany({ where: { planId: r.dayPlanId!, deletedAt: null } });
+            const visits = await tx.visit.count({
+              where: { tenantId: t.id, userId: rahul.id, plannedDate: D(day), deletedAt: null },
+            });
+            const chain = await tx.planItem.count({
+              where: { planId: r.weekPlanId, source: 'CARRY_FORWARD', state: 'PLANNED', date: { gte: D(day) } },
+            });
+            expect(new Set(stops.map((x) => x.visitId)).size).toBe(visits);
+            seen.push([i + 1, stops.length, new Set(stops.map((x) => x.customerId)).size, chain]);
+            throw undo;
+          },
+          { timeout: 30_000 },
+        )
+        .catch((e: unknown) => {
+          if (e !== undo) throw e;
+        });
+    }
+    // weekday, stops, outlets, carried visit still ahead (a Sunday has no beat: only the carried visit)
+    expect(seen.map(([d, stops, outlets]) => [d, stops - outlets])).toEqual([1, 2, 3, 4, 5, 6, 7].map((d) => [d, 0]));
+    expect(seen.every(([, , , chain]) => chain === 1)).toBe(true);
   });
 });

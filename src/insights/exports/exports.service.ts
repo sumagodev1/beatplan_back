@@ -8,8 +8,10 @@ import {
   type EXPORT_LISTS,
   type ExportCreateRequest,
   type ExportListQuery,
-  type ExportSourceRef,
+  type ExportReportRequest,
+  type ExportViewRequest,
 } from '../../contracts/insights.js';
+import type { ExportQueryRequest } from '../../contracts/builder.js';
 import { FilesService } from '../../files/files.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { ORG_SETTINGS_DEFAULTS } from '../../org-setup/org-defaults.js';
@@ -24,6 +26,10 @@ import { EXPORT_FORMATS, EXPORT_WRITERS, maxRowsOf } from './writers.js';
 type List = (typeof EXPORT_LISTS)[number];
 /** Lists a screen can export → their registered source. */
 export const LIST_SOURCES: Record<List, string> = { CUSTOMERS: 'list.customers' };
+/** Every standard report is one source; the code is part of what is stored (RPT-08 and later come by themselves). */
+export const REPORT_SOURCE = 'report';
+/** Saved views and queries of the builder: one source (B8); a view of a standard report is read as that report */
+export const BUILDER_SOURCE = 'builder';
 const FILE_DAYS = 7;
 
 /** The routes of the exports (PHASE11_CONTRACT §13.B7b) on top of the queue. */
@@ -48,6 +54,32 @@ export class ExportsService {
         source: { ...input.source, filters: source },
         format: input.format,
         locale,
+      }),
+    );
+  }
+
+  /** A report as a file: the request of its run, the period fixed to days by the source. */
+  async report(auth: AuthContext, input: z.output<typeof ExportReportRequest>) {
+    const { format, locale, ...asked } = input;
+    return answer(
+      await this.queue.request(auth, {
+        kind: REPORT_SOURCE,
+        source: asked,
+        format,
+        locale: locale ?? (await this.language(auth)),
+      }),
+    );
+  }
+
+  /** A saved view or a query of the builder as a file (§6.1): the source checks the view and the query. */
+  async builder(auth: AuthContext, input: z.output<typeof ExportViewRequest> | z.output<typeof ExportQueryRequest>) {
+    const { format, locale, ...asked } = input;
+    return answer(
+      await this.queue.request(auth, {
+        kind: BUILDER_SOURCE,
+        source: asked,
+        format,
+        locale: locale ?? (await this.language(auth)),
       }),
     );
   }
@@ -79,14 +111,20 @@ export class ExportsService {
       const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId } });
       const plan = await this.entitlements.snapshot(tenant);
       const lists: List[] = [];
+      const narrower: List[] = [];
       for (const [list, key] of Object.entries(LIST_SOURCES) as [List, string][]) {
         const s = this.sources.get(key);
-        if (s && (await this.access.check(tx, auth.userId, auth.tenantId, s, { filters: {} })).allowed)
-          lists.push(list);
+        const definition = { filters: {} };
+        const c = s && (await this.access.check(tx, auth.userId, auth.tenantId, s, definition));
+        if (!s || !c?.allowed) continue;
+        lists.push(list);
+        if (await this.access.as(c.viewer, async () => s.narrower(tx, c.viewer, definition))) narrower.push(list);
       }
       return {
         available: plan.entitlements.features[DATA_EXPORT] === true,
         lists,
+        // only when it applies (§6.1): the dialog says that the file can hold fewer records than the screen
+        ...(narrower.length ? { narrower } : {}),
         formats: EXPORT_FORMATS.flatMap((format) => {
           const w = EXPORT_WRITERS[format];
           return w ? [{ format, maxRows: maxRowsOf(w, this.config) }] : [];
@@ -112,8 +150,16 @@ export class ExportsService {
   }
 }
 
-/** The stored request holds the source and its filters together; the answer shows them apart, without the source key. */
+/**
+ * The stored request holds the source and its filters together; the answer shows them apart, without the source key.
+ * Of a report only its code is the source; columns, order and search are part of the stored request, not of the answer.
+ */
 function answer({ kind: _kind, source, ...job }: ExportJobView) {
-  const { filters, ...ref } = source as { filters?: Record<string, unknown> } & z.output<typeof ExportSourceRef>;
-  return { ...job, source: ref, filters: filters ?? {} };
+  const s = source as {
+    filters?: Record<string, unknown>;
+    list?: List;
+    source?: { report: string } | { view: string } | { query: { dataset: string } };
+  };
+  const ref = s.source ?? { list: s.list! };
+  return { ...job, source: ref, filters: s.filters ?? {} };
 }

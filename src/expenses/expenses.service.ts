@@ -1,7 +1,7 @@
 import { assertChangedDatesInRange } from '../common/date-range.js';
 import { randomUUID } from 'node:crypto';
 import { money } from '../notifications/notification-format.js';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import type { z } from 'zod';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -31,6 +31,7 @@ import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { conflictWith, reject } from '../sync/sync-outcome.js';
 import { PullProviders } from '../sync/visit-events.js';
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { TrackingAdminService } from '../tracking/tracking-admin.service.js';
 import { resolvePolicy, suggestedAmount, violationsOf, type PolicyLike, type Violation } from './expense-rules.js';
 
@@ -86,6 +87,7 @@ export class ExpensesService implements OnModuleInit {
     private readonly pull: PullProviders,
     private readonly policy: PolicyService,
     private readonly tracking: TrackingAdminService,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -469,12 +471,16 @@ export class ExpensesService implements OnModuleInit {
         distanceKm: it.distanceKm ?? null,
         customerId: it.customerId ?? null,
         visitId: it.visitId ?? null,
-        customData: (it.customData ?? {}) as Prisma.InputJsonValue,
         sortOrder: i,
         updatedAt: new Date(),
       };
+      // an item's own fields have no form to check them by: nothing is taken from the request (no 400 either, so a
+      // waiting claim never gets stuck); an item keeps what it has, a new one has none
       if (mine.has(id)) await tx.expenseItem.update({ where: { id }, data });
-      else await tx.expenseItem.create({ data: { ...data, id, tenantId: actor.tenantId, claimId: claim.id } });
+      else
+        await tx.expenseItem.create({
+          data: { ...data, customData: {}, id, tenantId: actor.tenantId, claimId: claim.id },
+        });
       if (it.receiptFileIds) {
         await tx.fileMetadata.updateMany({
           where: { parentType: 'expense_item', parentId: id, id: { notIn: it.receiptFileIds } },
@@ -1210,35 +1216,90 @@ export class ExpensesService implements OnModuleInit {
         })
       ).map((r) => r.id),
     );
-    return list.map((c, i) => {
+    // §4.2d (P11-B179): places in the custom fields of a claim and its items are the claim's person's (no author per
+    // value); whoever does not follow that person sees that there is a place, not which (an approver too)
+    const others = caller ? list.filter((c) => c.userId !== caller.userId) : [];
+    const pos =
+      this.positions && caller && others.length
+        ? await this.positions.viewFor(
+            tx,
+            list[0]!.tenantId,
+            caller.userId,
+            others.map((c) => c.userId),
+          )
+        : null;
+    const exactOthers = new Set<string>();
+    const out = list.map((c, i) => {
       const own = !caller || c.userId === caller.userId;
-      const perms = caller?.permissions ?? new Set([PERM.expClaimSubmit]);
-      const waiting = !!c.approvalRequestId && pending.has(c.approvalRequestId);
-      const actions = wf.definition.transitions
-        .filter((t: Tr) => t.from === c.status)
-        .filter((t) => (OWNER_ACTIONS.has(t.action) ? own : !own && !waiting))
-        .filter((t) => !t.permissions?.length || t.permissions.some((p) => perms.has(p)))
-        .map((t) => ({
-          action: t.action,
-          to: t.to,
-          labels: t.labels ?? {},
-          reasonRequired: !!t.reasonRequired,
-          allowsItemAdjustments: allowsItemAdjustments(t),
-        }));
+      const view = this.claimView(c, i, rows, items, files, caller, own, pending, wf);
+      if (own || !pos) return view;
+      // each document by itself: custom data of only a latitude and a longitude stays an object (clients read its fields)
+      const head = hidePositions(view.customData);
+      const lines = view.items.map((x) => hidePositions(x.customData));
+      const cut = {
+        hidden: head.hidden || lines.some((x) => x.hidden),
+        value: { customData: head.value, items: lines.map((x) => x.value) },
+      };
+      if (!cut.hidden) return view;
+      if (pos.exact(c.userId)) {
+        exactOthers.add(c.userId);
+        return view;
+      }
       return {
-        ...rows[i]!,
-        items: items
-          .filter((it) => it.claimId === c.id)
-          .map((it) =>
-            this.itemView(
-              it,
-              files.filter((f) => f.parentId === it.id).map((f) => f.id),
-            ),
-          ),
-        actions,
-        customData: obj(c.customData),
+        ...view,
+        customData: cut.value.customData,
+        items: view.items.map((x, j) => ({ ...x, customData: cut.value.items[j]! })),
+        positionsHidden: true as const,
       };
     });
+    // exact places of other people shown: the location access log, like form answers (P11-B179)
+    if (caller && exactOthers.size && this.positions)
+      await this.positions.logShown(
+        tx,
+        { tenantId: list[0]!.tenantId, userId: caller.userId } as AuthContext,
+        'FORM_ANSWER',
+        exactOthers,
+      );
+    return out;
+  }
+
+  private claimView(
+    c: ExpenseClaim,
+    i: number,
+    rows: Awaited<ReturnType<ExpensesService['rowsOf']>>,
+    items: ExpenseItem[],
+    files: { id: string; parentId: string | null }[],
+    caller: { userId: string; permissions: ReadonlySet<string> } | null,
+    own: boolean,
+    pending: ReadonlySet<string>,
+    wf: Wf,
+  ) {
+    const perms = caller?.permissions ?? new Set([PERM.expClaimSubmit]);
+    const waiting = !!c.approvalRequestId && pending.has(c.approvalRequestId);
+    const actions = wf.definition.transitions
+      .filter((t: Tr) => t.from === c.status)
+      .filter((t) => (OWNER_ACTIONS.has(t.action) ? own : !own && !waiting))
+      .filter((t) => !t.permissions?.length || t.permissions.some((p) => perms.has(p)))
+      .map((t) => ({
+        action: t.action,
+        to: t.to,
+        labels: t.labels ?? {},
+        reasonRequired: !!t.reasonRequired,
+        allowsItemAdjustments: allowsItemAdjustments(t),
+      }));
+    return {
+      ...rows[i]!,
+      items: items
+        .filter((it) => it.claimId === c.id)
+        .map((it) =>
+          this.itemView(
+            it,
+            files.filter((f) => f.parentId === it.id).map((f) => f.id),
+          ),
+        ),
+      actions,
+      customData: obj(c.customData),
+    };
   }
 
   private itemView(it: ExpenseItem, receiptFileIds: string[]) {

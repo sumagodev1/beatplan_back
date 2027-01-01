@@ -16,6 +16,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * Review of the H1 fix (PHASE10_CODE_REVIEW3.md "H1 fix", server items 2, 3, 4, 5, 8 and the route question of 6):
@@ -37,6 +38,8 @@ const near = { checkInLat: 19.9976, checkInLng: 73.7899 };
 describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections, uncharged days', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  /** the weekly off of the organization, never today (`weeklyOffAfter`): leave is asked for today */
+  let isOff: (day: string) => boolean;
   let admin: WebSession;
   let mgr: WebSession;
   let n = 0;
@@ -208,6 +211,7 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'H1R');
+    isOff = await weeklyOffAfter(h, A.tenantId, A.today);
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgr = await webLogin(h, A.code, '9876543211');
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
@@ -440,13 +444,13 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   it('#8 a weekly off inside a leave period that the leave does not charge is WEEKLY_OFF when worked, not LEAVE', async () => {
     const ctx = h.app.get(AttendanceContext);
     const prisma = h.app.get(PrismaService);
-    // the last Sunday before today (seeded weekly off of the default calendar)
+    // the last weekly off before today (`sun`), the day before it (`sat`)
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const p = await person();
     const cls0 = await prisma.withTenant(A.tenantId, (tx) => ctx.classify(tx, sun, [p.id]));
     expect(cls0.get(p.id)!.nonWorking?.kind).toBe('WEEKLY_OFF');
-    // Saturday → Monday, charged Saturday and Monday only (the Sunday is not leave)
+    // the day before → the day after, only these two charged (the weekly off is not leave)
     await h.owner.leaveRequest.create({
       data: {
         id: randomUUID(),
@@ -468,9 +472,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
       sat: (await ctx.classify(tx, addDays(sun, -1), [p.id])).get(p.id)!.leave,
       sun: (await ctx.classify(tx, sun, [p.id])).get(p.id)!.leave,
     }));
-    // before the fix: the Sunday was FULL leave (the request's range)
+    // before the fix: the weekly off was FULL leave (the request's range)
     expect(cls).toEqual({ sat: { part: 'FULL', typeCode: 'CASUAL' }, sun: null });
-    // worked anyway: a late offline check-in of that Sunday
+    // worked anyway: a late offline check-in of that day
     const [r] = await push(p.s, [checkIn(sun, localTimeIn(sun, '10:00', TZ))]);
     expect(r!.status, JSON.stringify(r)).toBe('ACCEPTED');
     const d = (await live(p.id, sun))[0]!;
@@ -564,6 +568,22 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     });
     const withStatus = rows.filter(([codes]) => codes.length).length;
     expect(t.attended! + t.absent! + t.leave! + t.weeklyOff! + t.holiday!).toBe(withStatus);
+    // P11-B199: the export has the absence in days as its last column, day by day as the totals count it
+    const ex = (await web('post', '/admin/attendance/exports', { from, to: day(17) }).expect(200)).body.data;
+    const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
+    const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
+    expect(csv[0]!.split(',').slice(-2)).toEqual(['leave_days', 'absent_days']);
+    const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
+    const absent = new Map(
+      csv.filter((l) => l.startsWith(`${code},`)).map((l) => [l.split(',')[3], l.split(',').at(-1)] as const),
+    );
+    expect([absent.get(day(5)), absent.get(day(6)), absent.get(day(7)), absent.get(day(0))]).toEqual([
+      '1',
+      '1',
+      '',
+      '',
+    ]);
+    expect([...absent.values()].reduce((n, v) => n + Number(v || 0), 0)).toBe(t.absentDays);
   });
 
   it('Phase 11: a half-day leave without a check-in is half a leave day in the totals and the export', async () => {
@@ -608,23 +628,30 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
     const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
     const head = csv[0]!.split(',');
-    expect(head[head.length - 1]).toBe('leave_days');
+    // leave_days, then absent_days (P11-B199) at the end
+    expect(head.slice(-2)).toEqual(['leave_days', 'absent_days']);
     const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
     const byDate = new Map(
       csv
         .filter((l) => l.startsWith(`${code},`))
         .map((l) => {
           const c = l.split(',');
-          return [c[3], c[c.length - 1]] as const;
+          return [c[3], `${c[c.length - 2]}|${c[c.length - 1]}`] as const;
         }),
     );
-    expect(Object.fromEntries(byDate)).toEqual({ [day(0)]: '1', [day(1)]: '0.5', [day(2)]: '0.5', [day(3)]: '' });
+    // leave | absence: the other half of each unworked half-day leave is absent
+    expect(Object.fromEntries(byDate)).toEqual({
+      [day(0)]: '1|',
+      [day(1)]: '0.5|0.5',
+      [day(2)]: '0.5|0.5',
+      [day(3)]: '|',
+    });
   });
   // ───────────── Phase 11 review of B0 (#3 / #6) ─────────────
-  /** the next working day (not Sunday, the seeded weekly off) at least `ahead` days from today */
+  /** the next working day (not the weekly off) at least `ahead` days from today */
   const workingDay = (ahead: number) => {
     let d = addDays(A.today, ahead);
-    while (new Date(`${d}T00:00:00Z`).getUTCDay() === 0) d = addDays(d, 1);
+    while (isOff(d)) d = addDays(d, 1);
     return d;
   };
   const apply = (p: Person, body: Record<string, unknown>) =>
@@ -648,6 +675,79 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     const res = await approveCall(id);
     expect([200, 201], JSON.stringify(res.body)).toContain(res.status);
   };
+
+  it('P11-B199 review: leave and absence of ABSENT days in the file as in the register; each day in one column at most', async () => {
+    const p = await person();
+    const ctx = h.app.get(AttendanceContext);
+    const off = async (d: string) =>
+      !!(await h.app.get(PrismaService).withTenant(A.tenantId, (tx) => ctx.classify(tx, d, [p.id]))).get(p.id)
+        ?.nonWorking;
+    const days: string[] = [];
+    for (let i = 1; days.length < 6; i++) if (!(await off(addDays(A.today, -i)))) days.push(addDays(A.today, -i));
+    const rows: [string, string, string[], object, 'HALF' | 'FULL' | null][] = [
+      ['absent, half-day leave beside it, no check-in', days[0]!, ['ABSENT'], { source: 'JOB' }, 'HALF'],
+      [
+        'worked too few hours, closed absent, half-day leave',
+        days[1]!,
+        ['ABSENT', 'LEAVE'],
+        { source: 'SYNC', checkInAt: localTimeIn(days[1]!, '09:30', TZ) },
+        'HALF',
+      ],
+      ['absent, full-day leave approved', days[2]!, ['ABSENT'], { source: 'JOB' }, 'FULL'],
+      [
+        'half-day leave not worked',
+        days[3]!,
+        ['LEAVE'],
+        { source: 'LEAVE', note: 'HALF_DAY', leaveTypeCode: 'CASUAL' },
+        'HALF',
+      ],
+      ['absent', days[4]!, ['ABSENT'], { source: 'JOB' }, null],
+      [
+        'half-day leave worked',
+        days[5]!,
+        ['PRESENT', 'LEAVE'],
+        { source: 'SYNC', checkInAt: localTimeIn(days[5]!, '09:30', TZ), workedMinutes: 240 },
+        'HALF',
+      ],
+    ];
+    for (const [, d, codes, x, part] of rows) {
+      await h.owner.attendanceDay.create({
+        data: {
+          id: randomUUID(),
+          tenantId: A.tenantId,
+          userId: p.id,
+          date: dayToDate(d),
+          source: 'SYNC',
+          statusCode: codes[0]!,
+          statusCodes: codes,
+          ...x,
+        },
+      });
+      if (part) await approvedRow(p.id, d, part);
+    }
+    const from = addDays(A.today, -20);
+    const reg = await web('get', `/admin/attendance/register?from=${from}&to=${A.today}&userId=${p.id}`);
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    const t = reg.body.data[0].totals as Record<string, number>;
+    const ex = (await web('post', '/admin/attendance/exports', { from, to: A.today }).expect(200)).body.data;
+    const meta = await h.owner.fileMetadata.findUniqueOrThrow({ where: { id: ex.fileId } });
+    const csv = (await h.app.get(FileStorageAdapter).read(meta.storageKey))!.toString('utf8').split('\n');
+    const code = (await h.owner.user.findUniqueOrThrow({ where: { id: p.id } })).employeeCode;
+    const mine = csv.filter((l) => l.startsWith(`${code},`)).map((l) => l.split(','));
+    const cell = (d: string) => {
+      const c = mine.find((x) => x[3] === d)!;
+      return `${c.at(-2)}|${c.at(-1)}`;
+    };
+    const sum = (i: number) => mine.reduce((n, c) => n + Number(c.at(i) || 0), 0);
+    // the file adds up to the register's totals (before: leave 1.5 in the file, 2.5 in the register)
+    expect([sum(-2), sum(-1)]).toEqual([t.leaveDays, t.absentDays]);
+    // a full-day leave closed ABSENT: leave only; absent without leave: absence only; a worked day: neither
+    expect([cell(days[2]!), cell(days[4]!), cell(days[5]!)]).toEqual(['1|', '|1', '|']);
+    // half a day of each: leave and absence beside each other
+    for (const d of [days[0]!, days[1]!, days[3]!]) expect(cell(d)).toBe('0.5|0.5');
+    // nowhere a 0
+    for (const c of mine) expect([c.at(-2), c.at(-1)]).not.toContain('0');
+  });
 
   it('#3 a second half-day leave for the same half of a date is refused (pending or approved); the other half is fine', async () => {
     const p = await person();
@@ -731,9 +831,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   it('#6 totals: a half-day leave on a holiday or a weekly off is that day, not leave; morning + afternoon is one leave day', async () => {
     const p = await person();
     await nextYear(p);
-    // the last Sunday before today (seeded weekly off) and the Saturday before it as a holiday row
+    // the last weekly off before today and the day before it as a holiday row
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const hol = addDays(sun, -1);
     for (const [day, code] of [
       [hol, 'HOLIDAY'],
@@ -778,9 +878,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
 
   it('Phase 11 B4b (§2.9): closed ABSENT is absent only, ABSENT on a day off is in no total, half-day leave is half absent; leavePart', async () => {
     const p = await person();
-    // four working days and the last Sunday (seeded weekly off) before today
+    // four working days and the last weekly off before today
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const ctx = h.app.get(AttendanceContext);
     const work: string[] = [];
     for (let d = addDays(sun, -1); work.length < 3; d = addDays(d, -1))

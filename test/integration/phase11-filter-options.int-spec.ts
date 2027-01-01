@@ -264,7 +264,7 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       for (const kind of Object.keys(KINDS) as Kind[]) {
         const id =
           kind === 'EMPLOYEE'
-            ? (await h.owner.user.findFirstOrThrow({ where: { name: `Viewer ${who}` } })).id
+            ? (await h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, name: `Viewer ${who}` } })).id
             : o.p.Tina!;
         expect(await options(who, kind, { ids: `${id},${o.p.Tina}` }), `${who} ${kind}`).toMatchObject({
           available: false,
@@ -276,7 +276,8 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
   });
 
   it('P11-B9-10 the calendar names its subject: the same caller is offered exactly themselves there, KPI still nothing', async () => {
-    const me = (await h.owner.user.findFirstOrThrow({ where: { name: 'Viewer own' } })).id;
+    // by tenant: other specs of the same database have their own 'Viewer own' (phase11-reports-work)
+    const me = (await h.owner.user.findFirstOrThrow({ where: { tenantId: o.tenantId, name: 'Viewer own' } })).id;
     const calendar = async (kind: Kind, q: Record<string, string> = {}) => {
       const r = await h
         .http()
@@ -349,7 +350,6 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       expect([v.status, v.body.data?.items ?? []], who).toEqual([who === 'noScreen' ? 403 : 200, []]);
     }
     const bad: [Record<string, string>, string][] = [
-      [{ kind: 'NODE', for: 'DATASET' }, 'for'],
       [{ kind: 'NODE', key: 'no_such_kpi' }, 'key'],
       [{ kind: 'NODE', key: Array.from({ length: 31 }, (_, i) => `k${i}`).join(',') }, 'key'],
       [{ kind: 'NODE', pageSize: '51' }, 'pageSize'],
@@ -360,6 +360,8 @@ describeDb('Phase 11 B4a — filter options (§8.2b)', () => {
       const r = await get('admin', q);
       expect([r.status, r.body.error?.details?.[0]?.path], path).toEqual([400, path]);
     }
+    // B8 built the DATASET surface: a key that is no dataset is the address of nothing (phase11-builder tests the rest)
+    expect((await get('admin', { kind: 'NODE', for: 'DATASET' })).status).toBe(404);
     expect(await options('admin', 'NODE', { kind: 'CUSTOMER' })).toMatchObject({ available: false, items: [] });
   });
 });

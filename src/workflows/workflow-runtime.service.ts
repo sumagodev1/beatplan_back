@@ -22,6 +22,7 @@ import type { EntityRecord, Prisma, WorkflowTransitionLog } from '../generated/p
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PermissionCatalogueService } from '../rbac/catalogue.service.js';
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { permissionAllowsChannel } from '../rbac/channel.js';
 import {
   initialStateOf,
@@ -81,6 +82,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
     private readonly clientRequests: ClientRequests,
     @Optional() private readonly files?: FilesService,
     @Optional() private readonly sla?: SlaTimersService,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -174,7 +176,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  logView(l: WorkflowTransitionLog, names: Map<string, string>) {
+  /** `evidence`: the evidence as this caller may see it (`view`); left out: as stored (the caller's own step) */
+  logView(l: WorkflowTransitionLog, names: Map<string, string>, evidence?: Record<string, unknown>) {
     return {
       id: l.id,
       action: l.action,
@@ -184,7 +187,7 @@ export class WorkflowRuntimeService implements OnModuleInit {
       actorUserId: l.actorUserId,
       actorName: l.actorUserId ? (names.get(l.actorUserId) ?? null) : null,
       comment: l.comment,
-      evidence: (l.evidence ?? {}) as Record<string, unknown>,
+      evidence: evidence ?? ((l.evidence ?? {}) as Record<string, unknown>),
       submissionId: l.submissionId,
       approvalRequestId: l.approvalRequestId,
       workflowVersion: l.workflowVersion,
@@ -205,6 +208,31 @@ export class WorkflowRuntimeService implements OnModuleInit {
         tx,
         history.map((h) => h.actorUserId),
       );
+      // §4.2d (P11-B192): the place in the evidence of a step is its actor's. Exact for the actor and whoever follows
+      // them with gps.timeline.view, null for others (`positionsHidden`); an exact place of somebody else is logged
+      const pos = this.positions
+        ? await this.positions.view(
+            tx,
+            auth,
+            history.map((h) => h.actorUserId),
+          )
+        : null;
+      const exactOthers = new Set<string>();
+      let positionsHidden = false;
+      const shown = history.map((h) => {
+        const stored = (h.evidence ?? {}) as Record<string, unknown>;
+        if (!pos) return this.logView(h, names);
+        const cut = hidePositions(stored);
+        if (!cut.hidden) return this.logView(h, names);
+        if (h.actorUserId && pos.exact(h.actorUserId)) {
+          if (h.actorUserId !== auth.userId) exactOthers.add(h.actorUserId);
+          return this.logView(h, names);
+        }
+        positionsHidden = true;
+        return this.logView(h, names, cut.value);
+      });
+      if (exactOthers.size && this.positions) await this.positions.logShown(tx, auth, 'FORM_ANSWER', exactOthers);
+      const hidden = positionsHidden ? { positionsHidden: true as const } : {};
       if (!r.workflowKey || !r.workflowVersion) {
         return {
           workflowKey: null,
@@ -212,7 +240,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
           state: null,
           pendingApprovalRequestId: r.pendingApprovalRequestId,
           available: [],
-          history: history.map((h) => this.logView(h, names)),
+          history: shown,
+          ...hidden,
         };
       }
       const spec = await this.spec(tx, r.workflowKey, r.workflowVersion);
@@ -248,7 +277,8 @@ export class WorkflowRuntimeService implements OnModuleInit {
         state: st ? { code: st.code, labels: labels(st.labels), category: st.category, color: st.color ?? null } : null,
         pendingApprovalRequestId: r.pendingApprovalRequestId,
         available,
-        history: history.map((h) => this.logView(h, names)),
+        history: shown,
+        ...hidden,
       };
     });
   }

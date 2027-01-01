@@ -6,6 +6,7 @@ import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { masterValues } from './planning-masters.js';
 import { visitFormValueSql } from './visit-form-value.js';
+import { orElse } from '../prisma/or-else.js';
 
 export type Subject = { kind: 'NODE' | 'USER'; id: string };
 export type KpiDef = {
@@ -64,7 +65,7 @@ export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql, liveKeys: readonly 
   return Prisma.sql`(${i}.state IN ('PLANNED', 'EXECUTED', 'MISSED', 'PENDING')
     OR (${i}.state IN ('CARRIED_FORWARD', 'RESCHEDULED', 'REASSIGNED')
         AND NOT EXISTS (
-         SELECT 1 FROM plan_items f WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id)
+         SELECT 1 FROM plan_items f WHERE f.origin_item_id = ${orElse(`${i.sql}.origin_item_id`, `${i.sql}.id`)}
             AND f.plan_id = ${i}.plan_id AND f.id <> ${i}.id AND f.deleted_at IS NULL
             AND f.created_at >= ${i}.created_at)
         AND NOT (${p}.kind = 'DAY' AND EXISTS (
@@ -75,7 +76,7 @@ export function plannedOnceSql(i: Prisma.Sql, p: Prisma.Sql, liveKeys: readonly 
                 AND (fw.workflow_version || ':' || fw.status) = ANY(${liveKeys}::text[])
            JOIN planning_periods fwp ON fwp.id = fw.period_id
                 AND fwp.start_date <= ${i}.date AND fwp.end_date >= ${i}.date
-          WHERE f.origin_item_id = COALESCE(${i}.origin_item_id, ${i}.id) AND f.id <> ${i}.id
+          WHERE f.origin_item_id = ${orElse(`${i.sql}.origin_item_id`, `${i.sql}.id`)} AND f.id <> ${i}.id
             AND f.deleted_at IS NULL AND f.source_item_id IS NULL AND f.created_at >= ${i}.created_at))))`;
 }
 

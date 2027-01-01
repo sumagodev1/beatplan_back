@@ -3,6 +3,7 @@ import { OwnDayPlansService } from '../../src/planning/own-day-plans.service.js'
 import { PeriodsService } from '../../src/planning/periods.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { createHarness, describeDb, type Harness, login, seedTestTenant } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * SEC10-2 L9 (PHASE10_CONTRACT §11.9.6): the own-plan expiry step works through several hundred waiting own plans —
@@ -74,6 +75,8 @@ describeDb('Phase 10 — own plan expiry under load (L9)', () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P10L');
     B = await seedTestTenant(h, 'P10K');
+    // the API refuses an own plan on a weekly off: in 30 days (the weekday after next) is a working day on every weekday
+    for (const t of [A, B]) await weeklyOffAfter(h, t.tenantId, t.today);
     await seedPlans(A, ['DRAFT', 'SUBMITTED']);
     await seedPlans(B, ['DRAFT']);
   }, 300_000);

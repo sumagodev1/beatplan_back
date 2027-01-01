@@ -24,7 +24,7 @@ const prisma = new PrismaService(config);
 const entitlements = new EntitlementService(prisma);
 const authz = new AuthzService(prisma, new PermissionCatalogueService(prisma), entitlements);
 const storage = new LocalDiskStorageAdapter(path.resolve(config.STORAGE_LOCAL_DIR), fileSecret(config), () => '');
-const files = new FilesService(prisma, storage, new MockScanAdapter(), null!, null!, entitlements, config);
+const files = new FilesService(prisma, storage, new MockScanAdapter(), null!, null!, entitlements, config, null!);
 const sources = new ExportSources();
 sources.register(numbersSource());
 let lastTxMs = 0;

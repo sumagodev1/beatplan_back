@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import type { z } from 'zod';
-import { AttendanceContext, attPolicy } from '../attendance/attendance-context.js';
+import { AttendanceContext, attPolicy, type AttPolicy, autoCheckoutAt } from '../attendance/attendance-context.js';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
-import { addDays, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
+import { addDays, dateToDay, dayToDate, todayIn, type IsoDay } from '../common/dates.js';
 import { deviceClockAudit } from '../common/device-moment.js';
 import { AppError, invalid } from '../common/errors/app-error.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
@@ -25,12 +25,13 @@ import { fieldWorkOpenedAt } from '../attendance/attendance-rules.js';
 import { TrackingLive, type LivePush } from './tracking-live.js';
 import {
   CHECKIN_ONLY_TRIGGERS,
-  inHours,
   isTrackingDay,
   localParts,
+  type OpenShift,
   policyHash,
   trackPolicyOf,
   type TrackPolicy,
+  trackVerdict,
   uploadEveryMinutes,
   consentIssues,
 } from './tracking-policy.js';
@@ -46,7 +47,6 @@ const SKEW_IGNORE_MS = 2 * 60_000;
 /** A mock-location alert episode ends after this long without a mock sample. */
 const MOCK_EPISODE_MS = 60 * 60_000;
 
-type Interval = { from: number; to: number };
 type Candidate = {
   t: Date;
   /** the phone's own recordedAt (dedupe key, review M8) */
@@ -220,6 +220,7 @@ export class TrackingService {
   /**
    * Attendance intervals of a user overlapping [from, to] (open day → until `openUntil`). With the start-field-work step
    * each interval opens at `fieldWorkOpenedAt` (review M2: past / corrected days without a start fall back to check-in).
+   * `closesAt`: when the day closes by itself at the latest (`autoCheckoutAt`), whether the job has run yet or not.
    */
   private async intervals(
     tx: Tx,
@@ -227,9 +228,11 @@ export class TrackingService {
     from: Date,
     to: Date,
     openUntil: Date,
+    a: AttPolicy,
     fieldWorkStep: boolean,
+    tz: string,
     today: IsoDay,
-  ): Promise<Interval[]> {
+  ): Promise<OpenShift[]> {
     const days = await tx.attendanceDay.findMany({
       where: {
         userId,
@@ -237,39 +240,144 @@ export class TrackingService {
         checkInAt: { not: null, lte: to },
         OR: [{ checkOutAt: null }, { checkOutAt: { gte: from } }],
       },
-      select: { date: true, checkInAt: true, checkOutAt: true, fieldWorkStartedAt: true, source: true, flags: true },
+      select: {
+        date: true,
+        checkInAt: true,
+        checkOutAt: true,
+        expectedEnd: true,
+        fieldWorkStartedAt: true,
+        source: true,
+        flags: true,
+      },
+      orderBy: { date: 'desc' },
     });
     return days.flatMap((d) => {
       const opened = fieldWorkOpenedAt(d, fieldWorkStep, today);
-      return opened && opened <= to ? [{ from: opened.getTime(), to: (d.checkOutAt ?? openUntil).getTime() }] : [];
+      if (!opened || opened > to) return [];
+      return [
+        {
+          from: opened.getTime(),
+          to: (d.checkOutAt ?? openUntil).getTime(),
+          day: dateToDay(d.date),
+          closesAt: autoCheckoutAt(d, a, tz).at.getTime(),
+          checkIn: d.checkInAt!.getTime(),
+          checkInDay: localParts(d.checkInAt!, tz).day,
+          expectedEnd: d.expectedEnd?.getTime() ?? null,
+        },
+      ];
     });
   }
 
-  /** Is tracking on right now for this employee, and if not, why. */
-  async activeNow(tx: Tx, tenantId: string, userId: string, p: TrackPolicy, consentOk: boolean, now: Date) {
+  /** Is a date a tracking day of this person? Each date is asked once. */
+  private trackingDays(tx: Tx, userId: string, p: TrackPolicy) {
+    const known = new Map<IsoDay, Promise<boolean>>();
+    return (day: IsoDay): Promise<boolean> => {
+      let is = known.get(day);
+      if (!is)
+        known.set(
+          day,
+          (is = this.att
+            .classify(tx, day, [userId])
+            .then((c) => isTrackingDay(p.trackingDays, day, !!c.get(userId)?.nonWorking))),
+        );
+      return is;
+    };
+  }
+
+  /**
+   * With tracking hours over midnight: until which clock time of these days nothing is taken, because the hours began
+   * on a day off (P11-B182). Key `${userId}|${day}`; a day that is not in the answer has no such time.
+   */
+  async closedMornings(
+    tx: Tx,
+    pairs: readonly { userId: string; day: IsoDay; p: TrackPolicy }[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const byDay = new Map<IsoDay, { userId: string; p: TrackPolicy }[]>();
+    for (const { userId, day, p } of pairs)
+      if (p.mode !== 'DISABLED' && p.workWindowOnly && p.trackingStart > p.trackingEnd)
+        byDay.set(day, [...(byDay.get(day) ?? []), { userId, p }]);
+    for (const [day, people] of byDay) {
+      const began = addDays(day, -1);
+      const cls = await this.att.classify(
+        tx,
+        began,
+        people.map((x) => x.userId),
+      );
+      for (const { userId, p } of people)
+        if (!isTrackingDay(p.trackingDays, began, !!cls.get(userId)?.nonWorking))
+          out.set(`${userId}|${day}`, p.trackingEnd);
+    }
+    return out;
+  }
+
+  /** Which of these people, checked in on `day` and not out yet, have their positions taken at `now` (`trackVerdict`). */
+  async takenNow(
+    tx: Tx,
+    tz: string,
+    now: Date,
+    people: readonly {
+      userId: string;
+      p: TrackPolicy;
+      row: Parameters<typeof fieldWorkOpenedAt>[0] & { checkInAt: Date };
+    }[],
+  ): Promise<Set<string>> {
+    const at = { t: now.getTime(), ...localParts(now, tz) };
+    const ids = people.map((x) => x.userId);
+    const days = new Map<IsoDay, ReturnType<AttendanceContext['classify']>>();
+    const classOf = (day: IsoDay) => {
+      if (!days.has(day)) days.set(day, this.att.classify(tx, day, ids));
+      return days.get(day)!;
+    };
+    const taken = new Set<string>();
+    for (const { userId, p, row } of people) {
+      const opened = fieldWorkOpenedAt(row, p.fieldWorkStep, at.day);
+      if (!opened) continue;
+      const shift: OpenShift = {
+        from: opened.getTime(),
+        to: Infinity,
+        day: dateToDay(row.date),
+        // a day of today is not limited by its closing: the job closes it
+        closesAt: Infinity,
+        checkIn: row.checkInAt.getTime(),
+        checkInDay: localParts(row.checkInAt, tz).day,
+        expectedEnd: null,
+      };
+      const isDay = async (d: IsoDay) => isTrackingDay(p.trackingDays, d, !!(await classOf(d)).get(userId)?.nonWorking);
+      if (!(await trackVerdict(p, at, [shift], isDay)).reason) taken.add(userId);
+    }
+    return taken;
+  }
+
+  /** Is tracking on right now for this employee, if not, why, and the date that decided it (`trackVerdict`). */
+  async activeNow(
+    tx: Tx,
+    tenantId: string,
+    userId: string,
+    { p, a }: { p: TrackPolicy; a: AttPolicy },
+    consentOk: boolean,
+    now: Date,
+  ) {
     const tz = await this.att.tz(tx, tenantId);
     const { day, hhmm } = localParts(now, tz);
-    let reason: Reason | null = null;
-    if (p.mode === 'DISABLED') reason = 'MODE_DISABLED';
-    else if (!consentOk) reason = 'CONSENT_REQUIRED';
-    else {
-      const cls = (await this.att.classify(tx, day, [userId])).get(userId);
-      if (!isTrackingDay(p.trackingDays, day, !!cls?.nonWorking)) reason = 'NOT_TRACKING_DAY';
-      else if (p.workWindowOnly && !inHours(hhmm, p.trackingStart, p.trackingEnd)) reason = 'OUTSIDE_HOURS';
-      else if (
-        !(await this.intervals(tx, userId, now, now, now, p.fieldWorkStep, day)).some(
-          (i) => i.from <= now.getTime() && i.to >= now.getTime(),
-        )
-      )
-        reason = 'NOT_CHECKED_IN';
-    }
-    return { active: reason === null, inactiveReason: reason };
+    if (p.mode === 'DISABLED')
+      return { active: false, inactiveReason: 'MODE_DISABLED' as Reason | null, decidedBy: null };
+    const shifts = await this.intervals(tx, userId, now, now, now, a, p.fieldWorkStep, tz, day);
+    const v = await trackVerdict(p, { t: now.getTime(), day, hhmm }, shifts, this.trackingDays(tx, userId, p));
+    const reason: Reason | null = consentOk ? v.reason : 'CONSENT_REQUIRED';
+    const until = v.closesAt === null ? null : new Date(v.closesAt).toISOString();
+    return {
+      active: reason === null,
+      inactiveReason: reason,
+      decidedBy: { date: v.date, trackingDay: v.trackingDay, until },
+    };
   }
 
   async configIn(tx: Tx, tenantId: string, userId: string, now = new Date()): Promise<In<typeof TrackingConfig>> {
-    const { p } = await this.policyOf(tx, tenantId, userId);
+    const { p, effective } = await this.policyOf(tx, tenantId, userId);
     const consent = await this.consentState(tx, userId, p);
-    const a = await this.activeNow(tx, tenantId, userId, p, !consent.required || consent.accepted, now);
+    const rules = { p, a: attPolicy(effective) };
+    const a = await this.activeNow(tx, tenantId, userId, rules, !consent.required || consent.accepted, now);
     return {
       mode: p.mode,
       periodicMinutes: p.periodicMinutes,
@@ -332,7 +440,8 @@ export class TrackingService {
     const oldest = now.getTime() - p.rawRetentionDays * 86_400_000;
     const times = batch.samples.map((s) => Date.parse(s.recordedAt) - shift);
     const span = { from: new Date(Math.min(...times)), to: new Date(Math.max(...times)) };
-    const intervals = await this.intervals(
+    const rules = { p, a: attPolicy(effective) };
+    const shifts = await this.intervals(
       tx,
       auth.userId,
       span.from,
@@ -340,10 +449,12 @@ export class TrackingService {
       // P11-C88: a phone clock slightly ahead (below SKEW_IGNORE_MS it is not corrected) must not lose its newest
       // samples: an open day takes what FUTURE_MS lets through
       new Date(now.getTime() + FUTURE_MS),
+      rules.a,
       p.fieldWorkStep,
-      localParts(now, await this.att.tz(tx, auth.tenantId)).day,
+      tz,
+      localParts(now, tz).day,
     );
-    const dayOk = new Map<IsoDay, boolean>();
+    const isDay = this.trackingDays(tx, auth.userId, p);
     const cands: Candidate[] = [];
     const seen = new Set<number>();
     let mockBlocked: Candidate | null = null;
@@ -364,15 +475,7 @@ export class TrackingService {
       }
       const at = new Date(t);
       const { day, hhmm } = localParts(at, tz);
-      if (!dayOk.has(day)) {
-        const cls = (await this.att.classify(tx, day, [auth.userId])).get(auth.userId);
-        dayOk.set(day, isTrackingDay(p.trackingDays, day, !!cls?.nonWorking));
-      }
-      const inWindow =
-        intervals.some((i) => i.from <= t && i.to >= t) &&
-        dayOk.get(day)! &&
-        (!p.workWindowOnly || inHours(hhmm, p.trackingStart, p.trackingEnd));
-      if (!inWindow) {
+      if ((await trackVerdict(p, { t, day, hhmm }, shifts, isDay)).reason) {
         dropped.outsideWorkWindow++;
         continue;
       }
@@ -491,7 +594,7 @@ export class TrackingService {
     }
     const mock = mockBlocked ?? [...stored].reverse().find((c) => c.mock) ?? null;
     if (mock) await this.mockAlert(tx, auth, mock, p.mockLocationAction, now);
-    const a = await this.activeNow(tx, auth.tenantId, auth.userId, p, true, now);
+    const a = await this.activeNow(tx, auth.tenantId, auth.userId, rules, true, now);
     // Phase 10 (§7.4, D-9): batch receipt with the phone's own drop count + provider (a replayed batchId keeps the first).
     // Its span is that of the samples really STORED (B3c comparison): its trigger marks the KPI days and asks for their
     // summaries again, and a sample dropped as too old (positions past the retention) must reach neither; a batch that

@@ -43,6 +43,7 @@ import {
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 import { versionAtClosure } from './closed-weeks.js';
 import { FigureTargets, type TargetRows, type TargetType, targetTypeOf } from './figure-targets.js';
+import { unitSourceOf } from './target-unit.js';
 
 type Values = z.output<typeof KpiValues>;
 export type KpiValueView = Values['items'][number];
@@ -58,7 +59,7 @@ const REFRESH_PEOPLE = 200;
 /** The caller of a calculation that nobody asked for */
 const NOBODY = '00000000-0000-0000-0000-000000000000';
 /** The closure itself turns pending work into carried work: a difference is no late data (§2.7). */
-const SETTLED_BY_CLOSURE = 'pending_visits';
+export const SETTLED_BY_CLOSURE = 'pending_visits';
 
 /**
  * A narrower view of the figures for one caller (the calendar's layers, §7.1): only these view keys as surfaces, and
@@ -86,7 +87,20 @@ export type FigureContext = FigureClock & {
   surfaces: string[];
   /** Keys every figure needs besides its own (`FigureOptions.alsoKeys`); empty for the screens */
   alsoKeys: string[];
+  /** Only inside a report whose rows are figures (RPT-14, 16, 17, 23), never from a request */
+  report?: ReportKeys;
 };
+/**
+ * What the opening of a report means for its figures (§4.1, P11-B204). `viewKeys`: a figure opened by its own keys needs
+ * those of the report as well. `standIn`: a complete set of keys (`report.standard.view`, `report.data.view`) that opens
+ * a figure in place of all of them, in its own scope; null when the report or the caller has none. Location data keeps
+ * its own key in any case (`NEVER_STOOD_IN`).
+ */
+export type ReportKeys = { viewKeys: readonly string[]; standIn: readonly string[] | null };
+/** Keys that nothing takes the place of */
+export const NEVER_STOOD_IN: readonly string[] = [PERM.gpsTimelineView];
+/** The keys of one figure: its own (null = the caller lacks one), and the set that stands in for them (null = none) */
+export type FigureWays = { own: readonly string[] | null; standIn: readonly string[] | null };
 export type ClosedWeek = { periodId: string; closedAt: Date | null; copied: boolean };
 /** One range of a request with the week it is, when that week is closed. */
 type Spot = { days: Days; closed: ClosedWeek | null; formulas?: ReadonlyMap<string, KpiFormula | null> };
@@ -133,8 +147,15 @@ export type PlanOptions = {
   /**
    * The people of the answer were checked by the caller (rows of a report): used instead of an opening of the subject.
    * No key is looked at again here, so whoever hands it in must have opened it with ALL keys of the figure and the answer.
+   * As a function: the opening of all rows for these keys of a figure (`FigureAccess.openMany`), null = closed to them.
    */
-  opening?: Opening;
+  opening?: Opening | ((ways: FigureWays) => Opening | null);
+  /**
+   * A report whose rows are figures, never from a request: its own openings, and the tree of its rows (null = people).
+   * When no asked figure is open where the report is, the report keeps its subject and every figure says SCOPE: the
+   * scope of one figure's key never turns the rows into a refusal, or into another tree.
+   */
+  rows?: { open: readonly Visible[]; tree: string | null };
 };
 
 const spotKey = (d: Days) => `${d.from}|${d.to}`;
@@ -359,7 +380,15 @@ export class FiguresService {
           // a person's figures take no filter: with one, myself is only tried when nothing else can be
           (s, _i, all) => s.kind !== 'ME' || (o.card !== 'PARTS' && !(filtered && all.length > 1)),
         );
-    for (const s of wanted) {
+    const { rows } = o;
+    const tries = !rows
+      ? wanted.map((s) => ({ s, bare: false }))
+      : [
+          ...wanted.filter((s) => s.kind !== 'ME').map((s) => ({ s, bare: false })),
+          ...wanted.filter((s) => s.kind !== 'ME').map((s) => ({ s, bare: true })),
+          ...wanted.filter((s) => s.kind === 'ME').map((s) => ({ s, bare: false })),
+        ];
+    for (const { s, bare } of tries) {
       // before the id is looked up: without a key nobody learns whether it exists
       const own = s.kind === 'ME' || (s.kind === 'USER' && s.id === c.auth.userId);
       if (!own && !c.surfaces.length)
@@ -368,9 +397,16 @@ export class FiguresService {
           anyOf: SURFACE_KEYS,
         });
       const subject = await this.access.subject(tx, c.auth, s);
+      const at = subject.subject;
+      if (rows?.tree && at.kind === 'NODE' && at.treeKey !== rows.tree) continue;
       const chosen = o.card && subject.own ? undefined : input.filters;
       const { filters, error } = this.access.filters(chosen, subject);
-      const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types });
+      if (bare) {
+        let open = false;
+        for (const v of rows!.open) open ||= await this.access.covers(tx, v, at, filters, c.today);
+        if (!open) continue;
+      }
+      const r = await this.itemsFor(tx, c, input, o, { subject, filters, spots, types, bare });
       if (r && error) throw error;
       if (r) return { c, days, asked, closed, subject, filters, ...r };
     }
@@ -388,7 +424,15 @@ export class FiguresService {
       filters,
       spots,
       types,
-    }: { subject: NamedSubject; filters: Filters; spots: Spots; types: ReadonlyMap<string, MasterEntry> },
+      bare,
+    }: {
+      subject: NamedSubject;
+      filters: Filters;
+      spots: Spots;
+      types: ReadonlyMap<string, MasterEntry>;
+      /** The subject is open by the report (`PlanOptions.rows`), also when none of the figures is */
+      bare: boolean;
+    },
   ): Promise<{ items: Planned[]; omitted: Omitted[] } | null> {
     const byCode = new Map(c.kpis.map((k) => [k.code, k]));
     const { main, trend } = spots;
@@ -414,7 +458,11 @@ export class FiguresService {
         if (!input.targetType)
           broken ??= invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
         const found = types.get(input.targetType ?? '');
-        if (found) type = targetTypeOf(found, types.values(), (code) => byCode.get(code)?.unit);
+        const directionOf = (code: string) => {
+          const k = byCode.get(code);
+          return k && this.versionFor(c, k, main)?.direction;
+        };
+        if (found) type = targetTypeOf(found, types.values(), (code) => unitSourceOf(byCode.get(code)), directionOf);
         else
           broken ??= invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },
@@ -441,12 +489,19 @@ export class FiguresService {
         const of = typeKpi && on.get(typeKpi.code);
         if (of) used.push({ formula: of, formulas: on });
       }
-      const refused = used
-        .map((u) => kpiAccess(u.formula, u.formulas, { ...c.viewer, own: subject.own }))
-        .flatMap((a) => (a.allowed ? [] : [a.reason]));
-      // a key the caller does not hold would count as OWN in the opening: refused instead, own figures too
-      if (c.alsoKeys.some((k) => !c.viewer.permissions.has(k))) refused.push('PERMISSION');
-      if (refused.length) {
+      const holds = (k: string) => c.viewer.permissions.has(k);
+      const refusedTo = (has: (key: string) => boolean, more: readonly string[]) => [
+        ...used
+          .map((u) => kpiAccess(u.formula, u.formulas, { ...c.viewer, permissions: { has }, own: subject.own }))
+          .flatMap((a) => (a.allowed ? [] : [a.reason])),
+        // a key the caller does not hold would count as OWN in the opening: refused instead, own figures too
+        ...(more.every(holds) ? [] : ['PERMISSION' as const]),
+      ];
+      const refused = refusedTo(holds, [...c.alsoKeys, ...(subject.own ? [] : (c.report?.viewKeys ?? []))]);
+      const stands = subject.own ? null : (c.report?.standIn ?? null);
+      const stood =
+        stands && !refusedTo((k) => !NEVER_STOOD_IN.includes(k) || holds(k), [...c.alsoKeys, ...stands]).length;
+      if (refused.length && !stood) {
         omitted.push({ code, reason: refused.includes('MODULE') ? 'MODULE' : 'PERMISSION' });
         continue;
       }
@@ -458,14 +513,24 @@ export class FiguresService {
               ? this.scoreKeys(c, u.formula, u.formulas)
               : derive(u.formula, u.formulas).requires,
           ),
+          ...(c.report?.viewKeys ?? []),
           ...c.alsoKeys,
         ]),
       ].sort();
+      const kept = [...(o.also ?? []), ...c.alsoKeys, ...requires.filter((k) => NEVER_STOOD_IN.includes(k))];
+      const ways: FigureWays = {
+        own: refused.length ? null : requires,
+        standIn: stood ? [...new Set([...stands, ...kept])].sort() : null,
+      };
       asked++;
-      const key = requires.join(' ');
+      const key = JSON.stringify(ways);
       let opening = openings.get(key);
       if (opening === undefined) {
-        opening = o.opening ?? (await this.access.open(tx, c.auth, c.surfaces, requires, subject, filters, c.today));
+        opening =
+          typeof o.opening === 'function'
+            ? o.opening(ways)
+            : (o.opening ??
+              (await this.access.open(tx, c.auth, c.surfaces, ways.own, subject, filters, c.today, ways.standIn)));
         openings.set(key, opening);
       }
       if (!opening) {
@@ -485,17 +550,14 @@ export class FiguresService {
       });
     }
     // nothing of it is in the caller's scope, or nothing could be asked and the subject itself is not
-    const seen = asked
-      ? items.length > 0
-      : (await this.access.open(
-          tx,
-          c.auth,
-          c.surfaces,
-          [...(o.also ?? []), ...c.alsoKeys],
-          subject,
-          filters,
-          c.today,
-        )) !== null;
+    const least = [...(o.also ?? []), ...c.alsoKeys];
+    const seen = bare
+      ? true
+      : asked
+        ? items.length > 0
+        : (typeof o.opening === 'function'
+            ? o.opening({ own: least, standIn: null })
+            : await this.access.open(tx, c.auth, c.surfaces, least, subject, filters, c.today)) !== null;
     if (seen && broken) throw broken;
     return seen ? { items, omitted } : null;
   }

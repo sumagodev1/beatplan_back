@@ -26,7 +26,7 @@ import { applyLogic } from '../form-engine/index.js';
 import { orderedEffects } from '../workflows/workflow-spec.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import type { AttendanceRow, CustomerRow, ProcessedOp, SyncStore, VisitRow } from './sync.types.js';
-import { SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
+import { POSITION_ENTITIES, type PositionEntity, SyncUnitOfWork, type SyncHandlerRow } from './sync.types.js';
 import { blocked, OpOutcome, reject } from './sync-outcome.js';
 import { HandedOverOutcome, type VisitHookCtx } from './visit-hooks.js';
 
@@ -264,10 +264,14 @@ export class SyncPushService {
 
     try {
       return await this.uow.run(actor.tenantId, actor.userId, async (store) =>
-        this.withCustomerName(
+        this.withoutPositions(
           store,
           op.entity,
-          await this.guardRecord(store, actor, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+          await this.withCustomerName(
+            store,
+            op.entity,
+            await this.guardRecord(store, actor, op.entity, await this.process(store, actor, op, now, policy, skewMs)),
+          ),
         ),
       );
     } catch (e) {
@@ -278,7 +282,9 @@ export class SyncPushService {
           const dup = await this.uow.run(actor.tenantId, actor.userId, async (store) => {
             const prior = await store.findProcessed(op.operationId);
             if (prior && foreign(prior, actor.userId)) return foreignDuplicate(op.operationId);
-            return prior ? this.duplicate(store, prior, { op, actor, policy }) : null;
+            return prior
+              ? this.withoutPositions(store, prior.entity, await this.duplicate(store, prior, { op, actor, policy }))
+              : null;
           });
           if (dup) return dup;
         } catch {
@@ -438,6 +444,16 @@ export class SyncPushService {
     if (entity !== 'visit' || !rec || !store.customerName || 'customerName' in rec) return res;
     if (typeof rec.customerId !== 'string') return res;
     return { ...res, serverRecord: { ...rec, customerName: await store.customerName(rec.customerId) } };
+  }
+
+  /**
+   * §4.2d (B6d): every answer's visit or attendance record as the caller may see it — accepted, conflict, duplicate,
+   * joining a visit — so a joint participant never gets the owner's place.
+   */
+  private async withoutPositions(store: SyncStore, entity: string, res: SyncPushResult): Promise<SyncPushResult> {
+    if (!res.serverRecord || !store.limitPositions) return res;
+    if (!(POSITION_ENTITIES as readonly string[]).includes(entity)) return res;
+    return { ...res, serverRecord: await store.limitPositions(entity as PositionEntity, res.serverRecord) };
   }
 
   /** Security audit 3 V1: the record of a built-in entity, readable by the caller now (scope of its pull dataset)? */

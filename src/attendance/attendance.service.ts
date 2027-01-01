@@ -28,6 +28,7 @@ import {
   AttendanceContext,
   ATTENDANCE_MODULE,
   attPolicy,
+  autoCheckoutAt,
   type AttMasters,
   type AttPolicy,
   type DayClass,
@@ -350,9 +351,43 @@ export class AttendanceService implements OnModuleInit {
         recordedDate: recordedDay,
         recordedAt: t.at.toISOString(),
       });
+    // P11-B183: the day close runs in the evening, before an overnight shift begins or soon after. Its ABSENT row is
+    // replaced by a check-in recorded before that shift's end, as it is the same evening; one made without a network may
+    // arrive until the end of the calendar day on which the shift ended (a day shift has the hours until midnight). A
+    // leave, weekly off or holiday is not replaced: what was granted changes only on the day itself.
+    const shift = cls?.shift;
+    const nightEnd =
+      shift && isOvernight(shift.start, shift.end) ? localInstant(addDays(p.date, 1), shift.end, b.tz) : null;
+    const ofTheNight = !!nightEnd && t.at < nightEnd && todayIn(b.tz, now) <= addDays(p.date, 1);
+    // One row per shift: a phone that does not know this rule dated the same night the next day. That day is locked too
+    // (always the earlier date first), so two phones with the two dates at the same moment are not both taken.
+    if (recordedDay !== p.date) await this.ctx.lockDay(tx, actor.userId, recordedDay);
+    const sameNight =
+      nightEnd &&
+      recordedDay !== p.date &&
+      (await tx.attendanceDay.findFirst({
+        where: {
+          userId: actor.userId,
+          date: dayToDate(recordedDay),
+          deletedAt: null,
+          checkInAt: { not: null, lt: nightEnd },
+        },
+        select: { id: true },
+      }));
+    if (sameNight)
+      throw reject('DUPLICATE', 'Attendance already marked for this shift', {
+        reason: 'ALREADY_CHECKED_IN',
+        date: recordedDay,
+        dayId: sameNight.id,
+      });
     // A day already closed by the server (day close ABSENT / WEEKLY_OFF / HOLIDAY, approved leave) is never replaced
     // for a past day: past days change only through an attendance correction.
-    if (existing && p.date < todayIn(b.tz, now) && ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source))
+    if (
+      existing &&
+      p.date < todayIn(b.tz, now) &&
+      ['JOB', 'CALENDAR', 'LEAVE'].includes(existing.source) &&
+      !(ofTheNight && existing.source === 'JOB')
+    )
       throw reject('INVALID_TRANSITION', 'This day is already closed. Request an attendance correction instead.', {
         reason: 'DAY_CLOSED',
         dayId: existing.id,
@@ -826,25 +861,9 @@ export class AttendanceService implements OnModuleInit {
     return r?.t && r.t < def ? r.t : def;
   }
 
-  /**
-   * Instant of the automatic check-out of an open day (review L11): the policy clock time on the day; a shift that ends
-   * after it closes at its end + grace; a check-in after the clock time closes after a full day (policy hours).
-   * `capped` = not the plain policy time (flag AUTO_CHECKOUT_CAPPED).
-   */
-  autoCheckoutAt(
-    row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>,
-    policy: AttPolicy,
-    tz: string,
-  ): { at: Date; capped: boolean } {
-    const at = localInstant(dateToDay(row.date), policy.autoCheckoutTime, tz);
-    if (row.expectedEnd && row.expectedEnd > at && row.expectedEnd > row.checkInAt!)
-      return { at: new Date(row.expectedEnd.getTime() + policy.lateGraceMin * 60_000), capped: true };
-    if (at <= row.checkInAt!)
-      return {
-        at: new Date(row.checkInAt!.getTime() + Math.max(1, policy.fullDayMinHours) * 3_600_000),
-        capped: true,
-      };
-    return { at, capped: false };
+  /** {@link autoCheckoutAt} */
+  autoCheckoutAt(row: Pick<AttendanceDay, 'date' | 'checkInAt' | 'expectedEnd'>, policy: AttPolicy, tz: string) {
+    return autoCheckoutAt(row, policy, tz);
   }
 
   /**

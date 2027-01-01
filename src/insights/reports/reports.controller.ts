@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth, type AuthContext } from '../../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel, SkipDevice } from '../../common/decorators/route-flags.js';
 import type { GuardedRequest } from '../../common/guards/guard-utils.js';
-import { parseOrThrow } from '../../common/validation/parse.js';
+import { PlainParam, parseOrThrow } from '../../common/validation/parse.js';
 import { ReportRunRequest, ReportSettingsRequest } from '../../contracts/insights.js';
 import { ApiEnvelope, ApiZodBody } from '../../openapi/api-docs.js';
 import { authzOf } from '../../rbac/assert-permission.js';
@@ -12,6 +12,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { REPORTS_MODULE } from '../kpi/kpi.controller.js';
+import { ViewsService } from '../builder/views.service.js';
 import { ReportSettingsService } from './report-settings.service.js';
 import { ReportsService } from './reports.service.js';
 
@@ -27,13 +28,18 @@ export class ReportsController {
   constructor(
     private readonly reports: ReportsService,
     private readonly entitlements: EntitlementService,
+    private readonly views: ViewsService,
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'Reports I may open, in the order to show, with their headings' })
+  @ApiOperation({
+    summary: 'Reports I may open, in the order to show, with their headings, and the shared and system views (B8)',
+  })
   @ApiEnvelope('ReportList')
   async list(@Auth() auth: AuthContext, @Req() req: GuardedRequest) {
-    return this.reports.list(auth, authzOf(req), await this.modules(req));
+    const modules = await this.modules(req);
+    const list = await this.reports.list(auth, authzOf(req), modules);
+    return { ...list, views: await this.views.catalogue(auth, authzOf(req), modules) };
   }
 
   @Get(':code')
@@ -43,7 +49,7 @@ export class ReportsController {
       'organization; 403 FORBIDDEN or MODULE_NOT_ENABLED: a key or module is missing',
   })
   @ApiEnvelope('ReportDefinition')
-  async definition(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code') code: string) {
+  async definition(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code', PlainParam) code: string) {
     return this.reports.definition(auth, authzOf(req), await this.modules(req), code);
   }
 
@@ -56,7 +62,12 @@ export class ReportsController {
   })
   @ApiZodBody('ReportRunRequest')
   @ApiEnvelope('ReportResult')
-  async run(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Param('code') code: string, @Body() body: unknown) {
+  async run(
+    @Auth() auth: AuthContext,
+    @Req() req: GuardedRequest,
+    @Param('code', PlainParam) code: string,
+    @Body() body: unknown,
+  ) {
     const input = parseOrThrow(ReportRunRequest, body);
     return this.reports.run(auth, authzOf(req), await this.modules(req), code, input);
   }
@@ -92,7 +103,7 @@ export class ReportSettingsController {
   })
   @ApiZodBody('ReportSettingsRequest')
   @ApiEnvelope('ReportSettings')
-  update(@Auth() auth: AuthContext, @Param('code') code: string, @Body() body: unknown) {
+  update(@Auth() auth: AuthContext, @Param('code', PlainParam) code: string, @Body() body: unknown) {
     return this.settings.update(auth, code, parseOrThrow(ReportSettingsRequest, body));
   }
 }

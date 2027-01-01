@@ -142,15 +142,15 @@ export class FigureAccess {
     tx: Tx,
     auth: AuthContext,
     surfaces: readonly string[],
-    requires: readonly string[],
+    requires: readonly string[] | null,
     s: NamedSubject,
     filters: Filters,
     today: IsoDay,
+    standIn: readonly string[] | null = null,
   ): Promise<Opening | null> {
     if (s.own) return { visible: { actorId: auth.userId, grants: [{ scope: 'OWN', maxDepth: null }] }, limit: null };
     let best: Opening | null = null;
-    for (const surface of surfaces) {
-      const visible = this.scope.visible(auth, [surface, ...requires], 'all');
+    for (const visible of this.ways(auth, surfaces, requires, standIn)) {
       if (!(await this.covers(tx, visible, s.subject, filters, today))) continue;
       const limit = this.limitOf(visible, s.subject);
       if (!limit) return { visible, limit };
@@ -159,13 +159,70 @@ export class FigureAccess {
     return best;
   }
 
+  /**
+   * The ways in: each surface with every key of the figure (`requires`, null = the caller lacks one of them), and the
+   * complete set `standIn` that a report allows in their place, each in its own scope. With both, one that sees the
+   * whole organization comes first.
+   */
+  private ways(
+    auth: AuthContext,
+    surfaces: readonly string[],
+    requires: readonly string[] | null,
+    standIn: readonly string[] | null,
+  ): Visible[] {
+    const own = requires ? surfaces.map((surface) => this.scope.visible(auth, [surface, ...requires], 'all')) : [];
+    if (!standIn) return own;
+    const all = [...own, this.scope.visible(auth, standIn, 'all')];
+    return [...all.filter(seesAll), ...all.filter((v) => !seesAll(v))];
+  }
+
+  /**
+   * `open` for many people, or many nodes of one tree, at once: the same opening for each id as one by one (without
+   * filters). An id that does not exist, or a removed node, is open to nobody. The caller's own figures (`own`) follow
+   * another rule and are not asked for here.
+   */
+  async openMany(
+    tx: Tx,
+    auth: AuthContext,
+    surfaces: readonly string[],
+    requires: readonly string[] | null,
+    of: { kind: 'USER' } | { kind: 'NODE'; treeKey: string },
+    ids: readonly string[],
+    today: IsoDay,
+    standIn: readonly string[] | null = null,
+  ): Promise<Map<string, Opening | null>> {
+    const out = new Map<string, Opening | null>(ids.map((id) => [id, null]));
+    const table = Prisma.raw(of.kind === 'NODE' ? 'hierarchy_nodes' : 'users');
+    const there =
+      of.kind === 'NODE' ? Prisma.sql`x.tree_key = ${of.treeKey} AND x.deleted_at IS NULL` : Prisma.sql`TRUE`;
+    for (const visible of this.ways(auth, surfaces, requires, standIn)) {
+      const id = Prisma.sql`x.id`;
+      const open =
+        of.kind === 'NODE'
+          ? this.scope.figureNodeSql(visible, of.treeKey, id, today)
+          : this.scope.figureUserSql(visible, id, today);
+      const rows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT x.id::text AS id FROM ${table} x
+         WHERE x.id = ANY(${[...out.keys()]}::uuid[]) AND ${there} AND (${open}) IS TRUE`;
+      const limit = this.limitOf(visible, of.kind === 'NODE' ? { ...of, id: '' } : { kind: 'USER', id: '' });
+      for (const r of rows) {
+        const best = out.get(r.id);
+        // as in `open`: the first way in without a depth, else the deepest
+        if (!best || (best.limit && (!limit || limit.maxDepth > best.limit.maxDepth)))
+          out.set(r.id, { visible, limit });
+      }
+    }
+    return out;
+  }
+
   private limitOf(v: Visible, s: Subject): DepthLimit | null {
     if (s.kind !== 'NODE') return null;
     const depths = v.grants.flatMap((g) => (isSubtree(g.scope) && g.maxDepth != null ? [g.maxDepth] : []));
     return depths.length ? { treeKey: s.treeKey, actorId: v.actorId, maxDepth: Math.min(...depths) } : null;
   }
 
-  private async covers(tx: Tx, v: Visible, s: Subject | null, f: Filters, today: IsoDay): Promise<boolean> {
+  /** Are the subject and every filter in this scope? */
+  async covers(tx: Tx, v: Visible, s: Subject | null, f: Filters, today: IsoDay): Promise<boolean> {
     const parts = this.filterParts(v, f, today);
     if (s?.kind === 'ORG') {
       if (!seesAll(v)) return false;

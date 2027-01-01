@@ -36,6 +36,17 @@ export const storedScope = (v: Visible): DataScope => (seesAll(v) ? 'ORG' : v.gr
 const allOf = (parts: Prisma.Sql[]): Prisma.Sql =>
   parts.length === 1 ? parts[0]! : Prisma.sql`(${Prisma.join(parts, ' AND ')})`;
 
+/** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
+export const treeOfScope = (scope: DataScope): string =>
+  scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
+
+/**
+ * Does an opening with these grants open nodes of this tree at all (figureNodeSql, PHASE11_CONTRACT §4.1)? Every grant
+ * must: ORG, or a subtree scope of this tree. One grant of the other tree, or OWN, opens no node of it.
+ */
+export const opensNodesOf = (v: Pick<Visible, 'grants'>, treeKey: string): boolean =>
+  v.grants.every((g) => g.scope === 'ORG' || (isSubtree(g.scope) && treeOfScope(g.scope) === treeKey));
+
 /**
  * Data-scope engine (PHASE4_CONTRACT §5), applied in the services (repository layer), never in controllers. The
  * caller's scopes come from TenantGuard (database, cached by authz version) — never from the client. Scope is resolved
@@ -80,7 +91,7 @@ export class ScopeService {
 
   /** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
   treeOf(scope: DataScope): string {
-    return scope === 'TERRITORY_SUBTREE' ? TERRITORY_TREE : REPORTING_TREE;
+    return treeOfScope(scope);
   }
 
   private users(actorId: string, g: ScopeGrant): Prisma.Sql {
@@ -117,7 +128,7 @@ export class ScopeService {
     return allOf(
       v.grants.map((g) => {
         if (g.scope === 'ORG') return Prisma.sql`TRUE`;
-        if (!isSubtree(g.scope) || this.treeOf(g.scope) !== treeKey) return Prisma.sql`FALSE`;
+        if (!opensNodesOf({ grants: [g] }, treeKey)) return Prisma.sql`FALSE`;
         return Prisma.sql`${column} IN (
           SELECT c.descendant_id FROM node_user_assignments a JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
            WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', today)}

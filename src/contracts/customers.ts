@@ -532,8 +532,15 @@ export const CustomerPhotoList = z
         contentType: z.string(),
         sizeBytes: z.number().int().nullable(),
         createdAt: z.string(),
-        downloadUrl: z.string(),
-        expiresAt: z.string(),
+        /**
+         * §4.2d (B6d): null when the photo holds the place of another person that the server can't remove for this
+         * caller (`reason: POSITION_NOT_REMOVABLE`); released apps skip such an entry
+         */
+        downloadUrl: z.string().nullable(),
+        expiresAt: z.string().nullable(),
+        reason: z.literal('POSITION_NOT_REMOVABLE').optional(),
+        /** The delivered copy has no position, so it differs from the stored original (only when true) */
+        positionRemoved: z.literal(true).optional(),
       }),
     ),
   })

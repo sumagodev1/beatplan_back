@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IsoDate, LanguageLabels, PageQuery } from './common.js';
+import { IsoDate, LanguageLabels, PageQuery, PlainText } from './common.js';
 import { CustomersQuery } from './customers.js';
 
 /** Phase 11 contracts (PHASE11_CONTRACT §8.2): KPI definitions and the measure catalogue. */
@@ -274,8 +274,8 @@ export const KpiBreakdownRequest = z
     by: z.enum(['CHILD_NODES', 'PEOPLE', 'DAY']),
     /** Only the organization by CHILD_NODES: whose top nodes; ORG_REPORTING when left out */
     tree: z.enum(['ORG_REPORTING', 'TERRITORY']).optional(),
-    /** Code or name of the row; not with DAY */
-    q: z.string().trim().min(1).max(80).optional(),
+    /** Code or name of the row; not with DAY. A NUL character is 400, never a failing statement */
+    q: PlainText.trim().min(1).max(80).optional(),
     /** VALUE needs `code`, one of `codes` */
     sort: z
       .object({ by: z.enum(['NAME', 'DATE', 'VALUE']), code: KpiCode.optional(), dir: z.enum(['ASC', 'DESC']) })
@@ -415,7 +415,7 @@ export const KpiPreviewRequest = z
 // ───────────────────────────── Filter options (§8.2b, B4a) ─────────────────────────────
 
 export const FILTER_FOR = ['KPI', 'DASHBOARD', 'REPORT', 'DATASET', 'CALENDAR', 'MAP'] as const;
-export const FILTER_KINDS = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER'] as const;
+export const FILTER_KINDS = ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE', 'CUSTOMER', 'BEAT'] as const;
 export type FilterKind = (typeof FILTER_KINDS)[number];
 export const FilterOptionsQuery = z.object({
   /** The screen; one that is not built yet answers 400 */
@@ -424,7 +424,7 @@ export const FilterOptionsQuery = z.object({
   key: z.string().min(1).max(2000).optional(),
   kind: z.enum(FILTER_KINDS),
   /** Only code and name are searched */
-  q: z.string().trim().min(1).max(80).optional(),
+  q: PlainText.trim().min(1).max(80).optional(),
   /** Names for a choice (at most 50 ids with commas), instead of q and page */
   ids: z
     .string()
@@ -463,7 +463,8 @@ export const FilterOptions = z
 export const ReportCode = z.string().regex(/^RPT-[0-9]{2}$/, 'a report code, e.g. "RPT-01"');
 /**
  * How to read a cell: TEXT string; NUMBER, MONEY, PERCENT, DISTANCE (km) a decimal string with two places; COUNT and
- * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON
+ * DURATION (minutes) a whole number as a string; DATE `YYYY-MM-DD`; DATETIME an instant; BOOLEAN; LABEL one coded value; LABELS several; PERSON; CUSTOMER;
+ * NODE a node of the hierarchy with its level; SUBJECT the node or person a target is set for (RPT-23)
  */
 export const REPORT_COLUMN_TYPES = [
   'TEXT',
@@ -479,9 +480,24 @@ export const REPORT_COLUMN_TYPES = [
   'LABEL',
   'LABELS',
   'PERSON',
+  'CUSTOMER',
+  /**
+   * §4.2d (B6d): a distance in metres that follows the viewer's right to exact places: exact, or rounded up to 100 m and
+   * at most the organization's limit (then `over`). Cell `ReportMetersCell` or null.
+   */
+  'METERS',
+  'NODE',
+  'SUBJECT',
 ] as const;
 const ReportColumnType = z.enum(REPORT_COLUMN_TYPES);
 const CodedValue = z.object({ code: z.string(), label: z.string() });
+/**
+ * §4.2d (B6d): a cell of a METERS column. `value`: metres as text, as every number of a report. `over`: the real distance
+ * is more than `value` (the organization's limit); sent only when true, for viewers without the right to exact places.
+ */
+export const ReportMetersCell = z
+  .object({ value: z.string(), over: z.literal(true).optional() })
+  .meta({ id: 'ReportMetersCell' });
 export const ReportCell = z
   .union([
     z.string(),
@@ -489,6 +505,23 @@ export const ReportCell = z
     z.null(),
     CodedValue,
     z.array(CodedValue),
+    // NODE and SUBJECT before PERSON and CUSTOMER: an object of a union keeps only the keys of its first match
+    /** NODE: a node that was removed is `inactive` and cannot be opened */
+    z.object({
+      id: z.string(),
+      code: z.string(),
+      name: z.string(),
+      level: CodedValue,
+      inactive: z.literal(true).optional(),
+    }),
+    /** SUBJECT of a target (RPT-23) */
+    z.object({
+      kind: z.enum(['NODE', 'USER']),
+      id: z.string(),
+      code: z.string().nullable(),
+      name: z.string(),
+      inactive: z.literal(true).optional(),
+    }),
     z.object({
       id: z.string(),
       code: z.string().nullable(),
@@ -497,6 +530,10 @@ export const ReportCell = z
       node: z.string().nullable(),
       inactive: z.literal(true).optional(),
     }),
+    /** CUSTOMER */
+    z.object({ id: z.string(), code: z.string().nullable(), name: z.string() }),
+    /** METERS */
+    ReportMetersCell,
   ])
   .meta({ id: 'ReportCell' });
 const ReportColumn = z.object({
@@ -517,6 +554,8 @@ const ReportFilterField = z.object({
   /** SELECT: some of `options` (an array); NUMBER: a whole number from `min` to `max`; BOOLEAN: true or false */
   kind: z.enum(['SELECT', 'NUMBER', 'BOOLEAN']),
   options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
+  /** SELECT: only one of `options` at a time */
+  single: z.literal(true).optional(),
   min: z.number().int().optional(),
   max: z.number().int().optional(),
 });
@@ -535,9 +574,15 @@ export const ReportList = z
     views: z.array(z.object({ id: z.string(), name: z.string(), report: z.string().nullable() })),
   })
   .meta({ id: 'ReportList' });
+/**
+ * What a row is: work of a person, a customer, a group of either, a record that belongs to nobody (no such cell), or a
+ * node of the hierarchy with its figures (RPT-16, 17) or a target (RPT-23)
+ */
+export const REPORT_SUBJECTS = ['PERSON', 'CUSTOMER', 'GROUP', 'RECORD', 'NODE'] as const;
 export const ReportDefinition = z
   .object({
     ...ReportHead,
+    subject: z.enum(REPORT_SUBJECTS),
     /** Only columns I may see; the others are in `hiddenFields` */
     columns: z.array(ReportColumn),
     defaultColumns: z.array(z.string()),
@@ -554,8 +599,22 @@ export const ReportDefinition = z
     pickers: z.array(z.enum(FILTER_KINDS)),
     /** May I ask for people who are not active any more? */
     includeInactive: z.boolean(),
+    /**
+     * Is the scope in which I may export this report narrower than the one in which I see it (P11-C84)? Then the file can
+     * hold less than the screen, and the dialog says so. Absent: by my keys there is no file of this report
+     */
+    exportNarrower: z.boolean().optional(),
     filters: z.array(ReportFilterField),
     pageSizes: z.array(z.number().int()),
+    /** The rows behind a row of this report: a run with `groupKey` = `key` of the row has these columns; null: none */
+    detail: z
+      .object({
+        columns: z.array(ReportColumn),
+        defaultColumns: z.array(z.string()),
+        defaultSort: z.object({ key: z.string(), dir: z.enum(['ASC', 'DESC']) }),
+        hiddenFields: z.array(z.string()),
+      })
+      .nullable(),
   })
   .meta({ id: 'ReportDefinition' });
 
@@ -570,6 +629,9 @@ export const ReportRunFilters = z
     /** Left out: the default period of the report */
     period: FigurePeriod.optional(),
     ...FigureFilters.shape,
+    /** Only where `pickers` has CUSTOMER / BEAT */
+    customerId: z.uuid().optional(),
+    beatId: z.uuid().optional(),
     includeInactive: z.boolean().optional(),
   })
   /** The own filters of the report, by their `key`; an unknown one answers 400 */
@@ -589,30 +651,46 @@ export const ReportRunRequest = z
       .object({ key: z.string().max(64), dir: z.enum(['ASC', 'DESC']) })
       .strict()
       .optional(),
-    /** Only names and codes are searched */
-    q: z.string().trim().min(1).max(80).optional(),
+    /** Only names and codes are searched; a NUL character is 400, never a failing statement */
+    q: PlainText.trim().min(1).max(80).optional(),
+    /** `key` of a row: the answer has the rows behind it, with the columns of `detail` */
+    groupKey: PlainText.min(1).max(80).optional(),
     page: z.number().int().min(1).max(100_000).default(1),
     pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
   })
   .strict()
   .meta({ id: 'ReportRunRequest' });
 export const HIDDEN_WHY = ['LEFT', 'NOT_VISIBLE'] as const;
-/** Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing */
-const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE']);
+/**
+ * Why a cell or a total is empty although the work may exist; an empty cell without a reason has simply nothing. For
+ * figures and targets also: PARTIAL (only a part of the team is open to me, the actual beside it is that part),
+ * NOT_OPEN (the target is open, the figures of its KPI are not), WHOLE_MONTHS (commitments are made for whole months)
+ */
+const NoCell = z.enum(['SCOPE', 'BUILDING', 'RETENTION', 'NO_BASE', 'PARTIAL', 'NOT_OPEN', 'WHOLE_MONTHS']);
 const ReportCells = z.record(z.string(), ReportCell);
+const ReportLine = {
+  cells: ReportCells,
+  reasons: z.record(z.string(), NoCell).optional(),
+  /** Of a closed week: a figure shown here was changed after the week was closed */
+  changedSinceClosure: z.literal(true).optional(),
+};
 export const ReportResult = z
   .object({
     code: z.string(),
     title: z.string(),
+    /** With `groupKey` that of the rows behind the row */
+    subject: z.enum(REPORT_SUBJECTS),
     period: Days,
     currency: z.string(),
     /** The columns of this answer, in the order asked for */
     columns: z.array(ReportColumn),
-    rows: z.array(z.object({ key: z.string(), cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() })),
+    rows: z.array(z.object({ key: z.string(), ...ReportLine })),
     /** Of all rows that match, not only of this page; only columns with `total` */
-    totals: z.object({ cells: ReportCells, reasons: z.record(z.string(), NoCell).optional() }),
-    /** Figures of the same people, period and filters, as POST /kpis/values gives them */
+    totals: z.object(ReportLine),
+    /** Figures of the same people and period, as POST /kpis/values gives them; none for the rows behind a row */
     tiles: z.array(KpiValue),
+    /** Filters of this run that the figures above do not use: say so beside them */
+    tilesIgnore: z.array(z.string()).min(1).optional(),
     chart: z
       .object({
         kind: z.enum(['BAR', 'LINE', 'SHARE']),
@@ -639,6 +717,11 @@ export const ReportResult = z
     hiddenPeopleWhy: z.array(z.enum(HIDDEN_WHY)).min(1).optional(),
     /** Labels of columns I asked for (or default ones) that I may not see */
     hiddenFields: z.array(z.string()).optional(),
+    /**
+     * One closed week by a node: the structure was corrected after the closure, so the node holds other people here than
+     * in the closed figures above, and the totals can differ from them (P11-C86)
+     */
+    structureChangedSinceClosure: z.literal(true).optional(),
     /**
      * Rows can be missing: some days of the period are still being calculated (BUILDING) or are older than what was
      * calculated (RETENTION)
@@ -682,10 +765,20 @@ export const ReportSettingsList = z.array(ReportSettings).meta({ id: 'ReportSett
 
 const ExportFormat = z.enum(['CSV', 'XLSX', 'PDF']);
 export const EXPORT_LISTS = ['CUSTOMERS'] as const;
-/** What is exported. Reports, views and builder queries are added here when they are sources (§6.1). */
+/** A list of the screens as a source (§6.9). */
+const ExportListRef = z.object({ list: z.enum(EXPORT_LISTS) }).strict();
+/** A standard report as a source (§6.1, B7b): its code, as in GET /reports/:code. */
+const ExportReportRef = z.object({ report: z.string().min(1).max(64) }).strict();
+/** A saved view as a source (§6.1, B8): its id, as in GET /reports/views/:id. */
+const ExportViewRef = z.object({ view: z.uuid() }).strict();
+/**
+ * A query of the builder as a source (§6.1, B8): the query of POST /reports/query (`ReportQuery`, checked by the route
+ * as there; here only as it is answered).
+ */
+const ExportQueryRef = z.object({ query: z.looseObject({ dataset: z.string() }) }).strict();
+/** What is exported: a list, a report, a saved view or a query of the builder. */
 export const ExportSourceRef = z
-  .object({ list: z.enum(EXPORT_LISTS) })
-  .strict()
+  .union([ExportListRef, ExportReportRef, ExportViewRef, ExportQueryRef])
   .meta({ id: 'ExportSourceRef' });
 
 /** The filters of GET /admin/customers, without page and sort: the file is in the order of the customer code. */
@@ -693,17 +786,48 @@ export const CustomerExportFilters = CustomersQuery.omit({ page: true, pageSize:
   .strict()
   .meta({ id: 'CustomerExportFilters' });
 
+export const ExportFile = {
+  /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
+  format: ExportFormat,
+  /** Language of the headings; left out: the language of the person */
+  locale: z.enum(['en', 'hi', 'mr']).optional(),
+};
+/** A list as a file (the customer list). */
 export const ExportCreateRequest = z
   .object({
-    source: ExportSourceRef,
+    source: ExportListRef,
     filters: CustomerExportFilters.default({}),
-    /** PDF: fewer rows than the others (`formats` of GET /reports/exports/options) */
-    format: ExportFormat,
-    /** Language of the headings; left out: the language of the person */
-    locale: z.enum(['en', 'hi', 'mr']).optional(),
+    ...ExportFile,
   })
   .strict()
   .meta({ id: 'ExportCreateRequest' });
+
+/**
+ * A report as a file (§6.1): the request of POST /reports/:code/run without page and page size. The period is fixed to
+ * days when the job is made, so a preset such as "this month" does not move while the file waits or an attempt is
+ * repeated; "Create it again" asks anew and takes the preset from that day.
+ */
+export const ExportReportRequest = z
+  .object({
+    source: ExportReportRef,
+    ...ReportRunRequest.omit({ page: true, pageSize: true }).shape,
+    ...ExportFile,
+  })
+  .strict()
+  .meta({ id: 'ExportReportRequest' });
+
+/**
+ * A saved view as a file (§5.4, §6.1): the question of the view as it is now, with the rights, scope and language of the
+ * person who asks (never those of its owner). A view of a standard report is a file of that report with the view's
+ * columns, filters and order.
+ */
+export const ExportViewRequest = z
+  .object({ source: ExportViewRef, ...ExportFile })
+  .strict()
+  .meta({ id: 'ExportViewRequest' });
+
+/** Body of POST /reports/exports: a list or a report, told apart by `source`. */
+export const ExportRequestBody = z.union([ExportCreateRequest, ExportReportRequest]).meta({ id: 'ExportRequestBody' });
 
 export const ExportListQuery = PageQuery;
 
@@ -720,8 +844,13 @@ export const ExportJob = z
     status: z.enum(['QUEUED', 'RUNNING', 'READY', 'FAILED', 'CANCELLED', 'EXPIRED']),
     /** Why a job is FAILED, CANCELLED or EXPIRED (§13.B7b) */
     reason: z.string().nullable(),
-    /** QUEUED or RUNNING, but paused or repeating a step because the database is slow; it goes on by itself */
-    waiting: z.enum(['DATABASE_BUSY']).nullable(),
+    /**
+     * QUEUED or RUNNING and going on by itself. DATABASE_BUSY: paused or repeating a step because the database is slow.
+     * REPORT_BUILDING: the data of the report is still being prepared; the whole file is made again every few minutes,
+     * and after EXPORT_REPORT_WAIT_HOURS (12) the job ends FAILED with reason REPORT_BUILDING (§13.B7b). A waiting job
+     * holds no place of the person's or the organization's running exports, and can be cancelled.
+     */
+    waiting: z.enum(['DATABASE_BUSY', 'REPORT_BUILDING']).nullable(),
     /** Written so far; READY and EXPIRED: rows of the file */
     rows: z.number().int(),
     totalRows: z.number().int(),
@@ -748,6 +877,11 @@ export const ExportOptions = z
     available: z.boolean(),
     /** Lists the caller may export now */
     lists: z.array(z.enum(EXPORT_LISTS)),
+    /**
+     * Lists whose file can hold fewer records than the screen shows, because the scope of the export keys is narrower
+     * than that of the view key (P11-C84); left out when there is none. Decided by scopes, not by counting.
+     */
+    narrower: z.array(z.enum(EXPORT_LISTS)).optional(),
     formats: z.array(z.object({ format: ExportFormat, maxRows: z.number().int() })),
     /** Up to this many rows a screen uses its direct export */
     syncMaxRows: z.number().int(),

@@ -826,17 +826,20 @@ export const NOTIFICATION_CATALOGUE: CatalogueEntry[] = [
   e(
     'target.shortfall',
     'TARGET_SHORTFALL',
-    ['metric', 'achieved', 'target'],
+    // `name` (B10 review): the person or node of somebody else's target, for their manager; empty in one's own notice
+    ['metric', 'achieved', 'target', 'name'],
     ['metric'],
-    L('Target shortfall', 'लक्ष्य में कमी', 'लक्ष्यातील तूट'),
+    // P11-B190: the organization's own word for a target (terminology `target`), in a form that fits any word
+    L('{{term.target}} shortfall', '{{term.target}}: प्रगति कम', '{{term.target}}: प्रगती कमी'),
     L(
-      '{{metric}}: {{achieved}} of {{target}} so far',
-      '{{metric}}: अब तक {{target}} में से {{achieved}}',
-      '{{metric}}: आतापर्यंत {{target}} पैकी {{achieved}}',
+      '{{name}} {{metric}}: {{achieved}} of {{target}} so far',
+      '{{name}} {{metric}}: अब तक {{target}} में से {{achieved}}',
+      // P11-B190 language review: "पैकी" does not follow a duration ("5 मिनिटे पैकी")
+      '{{name}} {{metric}}: आतापर्यंत {{achieved}}, {{term.target}} {{target}}',
     ),
     {
       link: { route: 'targets', params: {} },
-      hint: 'the owner of the target and their manager (Phase 11 shortfall job, policy targets.shortfall*)',
+      hint: 'the owner of the target and their manager, who is told whose (Phase 11 shortfall job, policy targets.shortfall*)',
     },
   ),
   // ── Phase 11 (PHASE11_CONTRACT §6.7, §8.1) ──

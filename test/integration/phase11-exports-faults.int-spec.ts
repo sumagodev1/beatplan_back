@@ -5,6 +5,7 @@ import path from 'node:path';
 import pg from 'pg';
 import { afterEach, vi } from 'vitest';
 import { AuditService } from '../../src/common/audit/audit.service.js';
+import { AppError } from '../../src/common/errors/app-error.js';
 import { RequestContext, type RequestContextStore } from '../../src/common/context/request-context.js';
 import { type AuthContext, systemActor } from '../../src/common/decorators/auth-context.js';
 import { logger } from '../../src/common/logging/logger.js';
@@ -16,6 +17,7 @@ import { ImportRunner } from '../../src/imports/import-runner.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
 import { ExportAccessService } from '../../src/insights/exports/export-access.js';
 import { ExportQueue } from '../../src/insights/exports/export-queue.service.js';
+import { RUNNING_PER_ORG } from '../../src/insights/exports/export-job.js';
 import { ExportRunner, exportTimes } from '../../src/insights/exports/export-runner.js';
 import { type ExportClosed, ExportSources } from '../../src/insights/exports/source.js';
 import { FilesMaintenanceJob } from '../../src/jobs/field-jobs.js';
@@ -174,7 +176,9 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
 
   it('ended because it cannot be taken: the person is told once, nothing collected for it stays', async () => {
     const j = await ask(5);
-    await h.owner.exportJobSubject.create({ data: { jobId: j.id, tenantId: A.tenantId, userIds: [a.userId] } });
+    await h.owner.exportJobSubject.create({
+      data: { jobId: j.id, tenantId: A.tenantId, userIds: [a.userId], openBits: [1] },
+    });
     const told: unknown[] = [];
     closed = (_tx, x) => {
       told.push([x.id, x.status, x.reason]);
@@ -410,6 +414,125 @@ describeDb('Phase 11 B7a — an export that goes wrong stays its own problem', (
     await leaseOver();
     await r.drain();
     expect(await job(j.id)).toMatchObject({ status: 'READY', attempt: 7 });
+    await r.onModuleDestroy();
+  });
+
+  // ───────────────────────────── REPORT_BUILDING (B7b) ─────────────────────────────
+
+  /** What a report answers while its data is still being prepared (503, retryable). */
+  const building = () => new AppError('REPORT_BUILDING', 'still being prepared');
+
+  it('data still being prepared: the job waits in the queue, without a place, and is made whole later', async () => {
+    const j = await ask(30);
+    let ready = false;
+    let seen = 0;
+    hooks.beforeBatch = () => {
+      if (!ready) throw building();
+      seen++;
+    };
+    const r = another();
+    await r.drain();
+    const waited = await job(j.id);
+    expect(waited).toMatchObject({ status: 'QUEUED', reason: null, buildingAttempts: 1, leaseUntil: null });
+    expect(waited.notBefore!.getTime() - Date.now()).toBeGreaterThan(exportTimes.buildingWaitMs - 60_000);
+    expect(waited.buildingSince).not.toBeNull();
+    expect(await queue.get(a, j.id)).toMatchObject({ status: 'QUEUED', waiting: 'REPORT_BUILDING' });
+    // not taken before its time, also when asked directly
+    await r.drain();
+    expect(await r.claim(A.tenantId, j.id)).toBeNull();
+    expect(await job(j.id)).toMatchObject({ status: 'QUEUED', attempt: 1 });
+    // the data is there: the whole file, every row once
+    ready = true;
+    await h.owner.exportJob.update({ where: { id: j.id }, data: { notBefore: new Date(Date.now() - 1000) } });
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'READY', rowCount: 30, attempt: 2 });
+    expect(seen).toBeGreaterThan(0);
+    expect(await queue.get(a, j.id)).toMatchObject({ status: 'READY', waiting: null, reason: null });
+    await r.onModuleDestroy();
+  });
+
+  it('still being prepared after the longest wait: FAILED REPORT_BUILDING; waiting costs none of the three attempts', async () => {
+    const j = await ask(5);
+    hooks.beforeBatch = () => {
+      throw building();
+    };
+    const r = another();
+    const again = () =>
+      h.owner.exportJob.update({ where: { id: j.id }, data: { notBefore: new Date(Date.now() - 1) } });
+    for (let i = 0; i < 4; i++) {
+      await r.drain();
+      expect(await job(j.id)).toMatchObject({ status: 'QUEUED', buildingAttempts: i + 1 });
+      await again();
+    }
+    // the first wait began longer ago than the longest wait, a platform setting of 12 hours
+    expect(h.app.get<AppConfig>(APP_CONFIG).EXPORT_REPORT_WAIT_HOURS).toBe(12);
+    await h.owner.exportJob.update({
+      where: { id: j.id },
+      data: { buildingSince: new Date(Date.now() - 11 * 3_600_000) },
+    });
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'QUEUED', buildingAttempts: 5 });
+    await again();
+    await h.owner.exportJob.update({
+      where: { id: j.id },
+      data: { buildingSince: new Date(Date.now() - 12 * 3_600_000 - 1000) },
+    });
+    await r.drain();
+    expect(await job(j.id)).toMatchObject({ status: 'FAILED', reason: 'REPORT_BUILDING', attempt: 6 });
+    expect(await queue.get(a, j.id)).toMatchObject({ status: 'FAILED', reason: 'REPORT_BUILDING', waiting: null });
+    await r.onModuleDestroy();
+  });
+
+  it("waiting jobs hold no place of the person's running exports", async () => {
+    let preparing = true;
+    hooks.beforeBatch = () => {
+      if (preparing) throw building();
+    };
+    const r = another();
+    const w = await ask(5);
+    await r.drain();
+    expect(await job(w.id)).toMatchObject({ status: 'QUEUED', buildingAttempts: 1 });
+    // one running export per person: the waiting one is not it, so the next one is made at once
+    preparing = false;
+    const next = await ask(4);
+    await r.drain();
+    expect(await job(next.id)).toMatchObject({ status: 'READY', rowCount: 4 });
+    await r.onModuleDestroy();
+  });
+
+  it("waiting jobs hold no place of the organization's running exports", async () => {
+    let preparing = true;
+    hooks.beforeBatch = () => {
+      if (preparing) throw building();
+    };
+    const r = another();
+    const waiting = [await ask(5), await ask(6)];
+    await r.drain();
+    for (const w of waiting) expect(await job(w.id)).toMatchObject({ status: 'QUEUED', buildingAttempts: 1 });
+    // as many waiting jobs as the organization may run at once, and a new one still gets its place at once
+    expect(waiting.length).toBeGreaterThanOrEqual(RUNNING_PER_ORG);
+    preparing = false;
+    const next = await ask(3);
+    await r.drain();
+    expect(await job(next.id)).toMatchObject({ status: 'READY', rowCount: 3 });
+    for (const w of waiting) expect(await job(w.id)).toMatchObject({ status: 'QUEUED' });
+    await r.onModuleDestroy();
+  });
+
+  it('a waiting job can be cancelled, and is not made afterwards', async () => {
+    hooks.beforeBatch = () => {
+      throw building();
+    };
+    const r = another();
+    const w = await ask(5);
+    await r.drain();
+    expect(await queue.get(a, w.id)).toMatchObject({ status: 'QUEUED', waiting: 'REPORT_BUILDING' });
+    await queue.cancel(a, w.id);
+    expect(await queue.get(a, w.id)).toMatchObject({ status: 'CANCELLED', reason: 'BY_USER', waiting: null });
+    delete hooks.beforeBatch;
+    await h.owner.exportJob.update({ where: { id: w.id }, data: { notBefore: new Date(Date.now() - 1000) } });
+    await r.drain();
+    expect(await job(w.id)).toMatchObject({ status: 'CANCELLED', attempt: 1, fileId: null });
     await r.onModuleDestroy();
   });
 

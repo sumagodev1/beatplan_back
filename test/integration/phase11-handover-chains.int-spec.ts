@@ -30,8 +30,9 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
     inTenant(f, (tx) => gen().generateDailyIn(tx, f.tenantId, d, [u], null));
   const publishDay = (f: HandoverFixture, u: string, d: string) =>
     inTenant(f, (tx) => gen().publishDailyIn(tx, f.tenantId, d, { ownerIds: [u] }, null));
-  const closeWeek = (f: HandoverFixture) =>
+  const closeWeek = (f: HandoverFixture, first?: (tx: Tx) => Promise<unknown>) =>
     inTenant(f, async (tx) => {
+      await first?.(tx);
       const exs = h.app.get(ExceptionsService);
       await exs.flagPendingBulk(tx, f.tenantId, f.mon, shift(f.mon, 6));
       return exs.carryForwardBulk(tx, f.tenantId, f.mon, shift(f.mon, 6), null, 7, f.A.today);
@@ -595,6 +596,49 @@ describeDb('Phase 11 — P11-C48 review 2: hand-over chains', () => {
 
   describe('review of 3032474', () => {
     const wait = (ms: number) => new Promise((z) => setTimeout(z, ms));
+    it('the week closure locks its exceptions in the order of their ids, as decisions about several of them do', async () => {
+      const f = await handoverFixture(h, 'HCLOCK', { customers: 8 });
+      const mine = await f.plan(f.first, 'WEEK', f.mon);
+      // the largest id is stored first and is the newest
+      const ids = Array.from({ length: 8 }, () => randomUUID()).sort();
+      for (const [k, id] of [...ids].reverse().entries()) {
+        const { itemId } = await f.work(mine, f.first, shift(f.mon, k % 5), f.customers[k]!);
+        await h.owner.planItem.update({ where: { id: itemId }, data: { state: 'MISSED' } });
+        const at = { date: day(shift(f.mon, k % 5)), createdAt: new Date(Date.now() - k * 1_000) };
+        await h.owner.exceptionEvent.create({
+          data: {
+            ...at,
+            ...{ id, tenantId: f.tenantId, kind: 'MISSED', userId: f.first, planItemId: itemId, source: 'SYNC' },
+            customerId: f.customers[k]!,
+          },
+        });
+      }
+      let closed: Promise<unknown> | undefined;
+      const free = await h.owner.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT 1 FROM exception_events WHERE id = ${ids[0]}::uuid FOR UPDATE`;
+          const [me] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+          // the plan of the statement decides in which order it takes the rows: here as they are stored
+          closed = closeWeek(f, async (own) => {
+            await own.$executeRaw`SET LOCAL enable_indexscan = off`;
+            await own.$executeRaw`SET LOCAL enable_bitmapscan = off`;
+          });
+          for (let i = 0; i < 200; i++) {
+            const [x] = await h.owner.$queryRaw<{ n: number }[]>`
+              SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${me!.pid}::int = ANY(pg_blocking_pids(pid))`;
+            if (x!.n) break;
+            await wait(50);
+          }
+          // while it waits for the first one it holds none of the others
+          return tx.$queryRaw<{ id: string }[]>`
+            SELECT id::text FROM exception_events WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE SKIP LOCKED`;
+        },
+        { timeout: 30_000 },
+      );
+      expect(free.map((x) => x.id)).toEqual(ids);
+      expect(await closed).toMatchObject({ carried: 8 });
+    });
+
     const reassign = async (f: HandoverFixture, date: string) => {
       const r = await h.owner.carryForwardRecord.findFirstOrThrow({ where: { tenantId: f.tenantId, closedAt: null } });
       return f.post(`/carry-forwards/${r.id}/reassign`, { userId: f.third, date, reason: 'Nearer' });

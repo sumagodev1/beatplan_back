@@ -1,3 +1,4 @@
+import { geoKeysOf, hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -231,6 +232,7 @@ export class ApprovalsService implements OnModuleInit {
     private readonly config: TenantConfigService,
     private readonly clientRequests: ClientRequests,
     @Optional() private readonly lifecycle?: UserLifecycleHooks,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -876,6 +878,20 @@ export class ApprovalsService implements OnModuleInit {
   }
 
   /**
+   * Texts of the request types (entity keys) of these requests' organization, as the inbox names them, by the newest
+   * request of each type (RPT-18, PHASE11_CONTRACT §4.2c). Only types that have requests.
+   */
+  async typeLabels(tx: Tx): Promise<Map<string, Record<string, string>>> {
+    const newest = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT ON (entity_key) id::text FROM approval_requests ORDER BY entity_key, created_at DESC`;
+    const reqs = newest.length
+      ? await tx.approvalRequest.findMany({ where: { id: { in: newest.map((r) => r.id) } } })
+      : [];
+    const labels = await this.labels(tx, reqs);
+    return new Map(reqs.map((r) => [r.entityKey, labels.get(r.id)?.entityLabels ?? {}]));
+  }
+
+  /**
    * Display labels of requests (Phase 7, carried-in GAPS): entity labels, the transition / states of the workflow
    * version the request was raised on (latest published when unknown), the rule labels. Missing → {}.
    */
@@ -1161,10 +1177,20 @@ export class ApprovalsService implements OnModuleInit {
           : dataSource === 'SNAPSHOT'
             ? ((snap?.data ?? {}) as Record<string, unknown>)
             : {};
+      // §4.2d: places in the record of somebody the caller may not follow are left out (null), also for an approver
+      const owner = r.ownerUserId ?? r.requesterUserId;
       const ev =
         dataSource === 'HIDDEN'
           ? null
           : await tx.dynamicEntityVersion.findFirst({ where: { entityKey: r.entityKey, version: shownVersion } });
+      const followed = !this.positions || (await this.positions.view(tx, auth, [owner])).exact(owner);
+      // the form of the record says which values are places, whatever else they hold
+      const geoKeys = geoKeysOf(ev ? asDefinition(ev.definition).schema : null);
+      const cutRecord = followed ? { value: shownData, hidden: false } : hidePositions(shownData, { geoKeys });
+      const shownRecordData = cutRecord.value;
+      // an exact place of somebody else was shown: the location access log, like form answers (P11-B179)
+      if (followed && this.positions && owner !== auth.userId && hidePositions(shownData, { geoKeys }).hidden)
+        await this.positions.logShown(tx, auth, 'FORM_ANSWER', [owner]);
       const names = await this.names(tx, [
         r.requesterUserId,
         r.ownerUserId,
@@ -1197,7 +1223,8 @@ export class ApprovalsService implements OnModuleInit {
           entityKey: r.entityKey,
           title: dataSource === 'LIVE' ? (record?.title ?? r.title) : (snap?.title ?? r.title),
           dataSource,
-          data: shownData,
+          data: shownRecordData,
+          ...(cutRecord.hidden ? { positionsHidden: true as const } : {}),
           stateKey: record?.stateKey ?? null,
           version: record?.version ?? 0,
           formKey: r.entityKey,

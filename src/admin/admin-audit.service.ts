@@ -1,3 +1,4 @@
+import { redactAudit } from '../common/audit/audit-redact.js';
 import { Inject, Injectable } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
@@ -66,6 +67,10 @@ export class AdminAuditService {
         : []
       ).map((u) => [u.id, u.name]),
     );
+    // settings of the policy are rules, never places: shown (review of B6d), by the paths of policy_fields
+    const settings = new Set(
+      rows.length ? (await tx.policyField.findMany({ select: { path: true } })).map((f) => f.path) : [],
+    );
     return rows.map((r) => ({
       id: r.id,
       action: r.action,
@@ -76,9 +81,10 @@ export class AdminAuditService {
       channel: r.channel,
       reason: r.reason,
       ip: r.ip,
-      before: r.before ?? null,
-      after: r.after ?? null,
-      metadata: r.metadata ?? null,
+      // P11-C83 (§4.2c): exact positions are never shown, on the screen and in the CSV, to anybody
+      before: redactAudit(r.before ?? null, { settings }),
+      after: redactAudit(r.after ?? null, { settings }),
+      metadata: redactAudit(r.metadata ?? null, { settings }),
       createdAt: r.createdAt.toISOString(),
     }));
   }

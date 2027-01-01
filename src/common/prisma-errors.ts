@@ -78,15 +78,13 @@ function signsOf(e: object): { codes: string[]; kinds: string[]; text: string } 
 
 const TX_OVER_TIME = /expired transaction|timeout for this transaction/i;
 
-/** PostgreSQL ended a statement that ran longer than `statement_timeout` (not one that somebody cancelled). */
+/**
+ * PostgreSQL ended a statement that ran longer than `statement_timeout`. By the code alone: the text is in the language
+ * of the server, and when the limit falls between two statements it says "due to user request". Nothing here cancels a
+ * statement by hand; when an administrator does, the request ran too long as well.
+ */
 export function isStatementTimeout(e: unknown): boolean {
-  if (typeof e !== 'object' || e === null) return false;
-  const { codes, text } = signsOf(e);
-  const x = e as { meta?: { driverAdapterError?: { cause?: { originalMessage?: unknown } } } };
-  const original = x.meta?.driverAdapterError?.cause?.originalMessage;
-  return (
-    codes.includes('57014') && /statement timeout/i.test(`${text} ${typeof original === 'string' ? original : ''}`)
-  );
+  return typeof e === 'object' && e !== null && signsOf(e).codes.includes('57014');
 }
 
 /**
@@ -205,4 +203,43 @@ export function isRetryableDbError(e: unknown): boolean {
       msg,
     )
   );
+}
+
+/**
+ * Text that PostgreSQL cannot store (P11-B197 review F2): a NUL character in a string (SQLSTATE 22021, invalid byte
+ * sequence) or in JSON (22P05, unsupported Unicode escape `\u0000`), also as a nested driver-adapter error or the
+ * cause of another error. A request answers 400 for it; nothing of the value goes into the answer or the log.
+ */
+export function isInvalidText(e: unknown, depth = 0): boolean {
+  if (typeof e !== 'object' || e === null || depth > 3) return false;
+  const codes = ['22021', '22P05'];
+  const code = (e as { code?: unknown }).code;
+  if (typeof code === 'string' && codes.includes(code)) return true;
+  const meta = (e as { meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  const adapterCode = meta?.driverAdapterError?.cause?.originalCode;
+  if (
+    (typeof meta?.code === 'string' && codes.includes(meta.code)) ||
+    (typeof adapterCode === 'string' && codes.includes(adapterCode))
+  )
+    return true;
+  const msg = (e as { message?: unknown }).message;
+  if (
+    typeof msg === 'string' &&
+    (msg.includes('invalid byte sequence for encoding "UTF8": 0x00') ||
+      msg.includes('unsupported Unicode escape sequence'))
+  )
+    return true;
+  return isInvalidText((e as { cause?: unknown }).cause, depth + 1);
+}
+
+/**
+ * The code of a database error for a log line (SQLSTATE, a Prisma code, else the error's name): never its message,
+ * which can hold values of the statement (G3 of the P11-B202 review).
+ */
+export function dbErrorCode(e: unknown): string {
+  if (typeof e !== 'object' || e === null) return 'UNKNOWN';
+  const meta = (e as { meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } } }).meta;
+  for (const c of [meta?.driverAdapterError?.cause?.originalCode, meta?.code, (e as { code?: unknown }).code])
+    if (typeof c === 'string' && c) return c;
+  return (e as { name?: unknown }).name === undefined ? 'UNKNOWN' : String((e as { name?: unknown }).name);
 }

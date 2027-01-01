@@ -13,6 +13,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 const api = '/api/v1';
 type Res = {
@@ -54,6 +55,8 @@ describeDb('Phase 9 module 7 — tasks (§7 / §11.7)', () => {
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'P9T');
+    // the week is generated with work due today: a working day on every weekday the suite runs
+    await weeklyOffAfter(h, A.tenantId, A.today);
     B = await seedTestTenant(h, 'P9U');
     field = await login(h, A.code);
     mgr = await webLogin(h, A.code, '9876543211');

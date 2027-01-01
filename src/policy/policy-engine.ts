@@ -19,7 +19,40 @@ export type PolicyFieldDef = {
 export type PolicyDoc = Record<string, Record<string, unknown>>;
 export type PolicySource = 'DEFAULT' | 'ORG' | 'USER' | `ROLE:${string}`;
 export type RoleLayer = { key: string; priority: number; policy: unknown };
-export type PolicyIssue = { path: string; message: string };
+export type PolicyIssue = { path: string; message: string; code?: string; params?: Record<string, number> };
+
+/**
+ * Rules between two fields of the organization layer (PHASE11_CONTRACT §4.2d): the distance shown to people without
+ * location access (`gps.checkInDistanceLimitM`, a full 100 counts) is never below the check-in radius (`visit.radiusM`).
+ * The field that was changed is named: a lower limit → `RANGE` with `{ min }`, a wider radius → `RANGE` with `{ max }`.
+ */
+export function crossFieldIssues(before: PolicyDoc, after: PolicyDoc): PolicyIssue[] {
+  const limit = valueAt(after, 'gps.checkInDistanceLimitM');
+  const radius = valueAt(after, 'visit.radiusM');
+  if (typeof limit !== 'number' || typeof radius !== 'number') return [];
+  // only a save that changes one of the two is checked: an organization that was already so (a radius stored under the
+  // old name visitRadiusMeters above the limit) can still save every other setting (review of B6d)
+  if (valueAt(before, 'gps.checkInDistanceLimitM') === limit && valueAt(before, 'visit.radiusM') === radius) return [];
+  const shown = Math.ceil(limit / 100) * 100;
+  if (shown >= radius) return [];
+  if (valueAt(before, 'gps.checkInDistanceLimitM') !== limit || valueAt(before, 'visit.radiusM') === radius)
+    return [
+      {
+        path: 'policy.gps.checkInDistanceLimitM',
+        message: `must be at least the check-in radius (${radius} m)`,
+        code: 'RANGE',
+        params: { min: radius },
+      },
+    ];
+  return [
+    {
+      path: 'policy.visit.radiusM',
+      message: `must be at most the distance shown without location access (${shown} m)`,
+      code: 'RANGE',
+      params: { max: shown },
+    },
+  ];
+}
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 

@@ -35,6 +35,7 @@ import { ScopeService } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { conflictWith, reject, syncDetails } from '../sync/sync-outcome.js';
 import { PullProviders } from '../sync/visit-events.js';
+import { hidePositions, PositionAccess } from '../rbac/position-access.js';
 import { PlanGenerationService } from '../planning/plan-generation.service.js';
 import type { Candidate } from '../planning/generation-rules.js';
 
@@ -99,6 +100,7 @@ export class TasksService implements OnModuleInit {
     private readonly clientRequests: ClientRequests,
     private readonly policy: PolicyService,
     @Optional() private readonly dispatcher?: OutboxDispatcher,
+    @Optional() private readonly positions?: PositionAccess,
   ) {}
 
   onModuleInit(): void {
@@ -560,7 +562,7 @@ export class TasksService implements OnModuleInit {
     const [row] = await this.rows(tx, [t], wf);
     const [history, attachments, cat] = await Promise.all([
       tx.taskHistory.findMany({ where: { taskId: t.id }, orderBy: [{ at: 'asc' }, { id: 'asc' }] }),
-      this.files.ofParent(tx, 'task', t.id),
+      this.files.ofParent(tx, 'task', t.id).then((m) => this.files.describedFor(tx, auth, m)),
       this.masterMeta(tx, 'task_category', t.categoryCode),
     ]);
     // batch attachments live on the first task of the batch
@@ -572,7 +574,9 @@ export class TasksService implements OnModuleInit {
               where: { batchId: t.batchId },
               orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
             });
-            return first && first.id !== t.id ? this.files.ofParent(tx, 'task', first.id) : [];
+            return first && first.id !== t.id
+              ? this.files.describedFor(tx, auth, await this.files.ofParent(tx, 'task', first.id))
+              : [];
           })();
     const names = new Map(
       (
@@ -592,6 +596,29 @@ export class TasksService implements OnModuleInit {
     );
     const comments = history.filter((h) => h.kind === 'COMMENT').map((h) => h.id);
     const clientIds = await this.clientRequests.idsOf(tx, 'TASK_COMMENT', comments);
+    // §4.2d (P11-B179): a place somebody filled in is that person's. The custom fields are filled in by the creator of
+    // the task (assignedBy; the assignee keeps the exact target it is given); the evidence of a step is its actor's
+    const pos = this.positions
+      ? await this.positions.view(tx, auth, [
+          t.assigneeUserId,
+          t.assignedByUserId,
+          ...history.map((h) => h.actorUserId),
+        ])
+      : null;
+    let positionsHidden = false;
+    const exactOthers = new Set<string>();
+    const shown = <T>(v: T, who: string | null): T => {
+      const person = who ?? t.assigneeUserId;
+      if (!pos) return v;
+      const r = hidePositions(v);
+      if (!r.hidden) return v;
+      if (pos.exact(person)) {
+        if (person !== auth.userId) exactOthers.add(person);
+        return v;
+      }
+      positionsHidden = true;
+      return r.value;
+    };
     const actions = wf.definition.transitions
       .filter((tr) => tr.from === t.status)
       .filter((tr) => this.allowed(auth, authz, t, tr))
@@ -602,7 +629,7 @@ export class TasksService implements OnModuleInit {
         reasonRequired: !!tr.reasonRequired,
         evidence: (tr.evidence as Record<string, unknown> | undefined) ?? null,
       }));
-    return {
+    const detail = {
       ...row!,
       description: t.description,
       actions,
@@ -613,7 +640,7 @@ export class TasksService implements OnModuleInit {
         fromState: h.fromState,
         toState: h.toState,
         comment: h.comment,
-        evidence: obj(h.evidence),
+        evidence: shown(obj(h.evidence), h.actorUserId),
         actorUserId: h.actorUserId,
         actorName: h.actorUserId ? (names.get(h.actorUserId) ?? null) : null,
         source: h.source,
@@ -625,8 +652,15 @@ export class TasksService implements OnModuleInit {
       })),
       attachments: [...shared, ...attachments],
       evidenceRule: evidenceRuleOf(cat),
-      customData: obj(t.customData),
+      customData:
+        t.assigneeUserId === auth.userId
+          ? obj(t.customData)
+          : shown(obj(t.customData), t.assignedByUserId ?? t.assigneeUserId),
+      ...(positionsHidden ? { positionsHidden: true as const } : {}),
     };
+    // exact places of other people shown: the location access log, like form answers (P11-B179)
+    if (exactOthers.size && this.positions) await this.positions.logShown(tx, auth, 'FORM_ANSWER', exactOthers);
+    return detail;
   }
 
   /** May the caller run this transition on the task (executor = assignee; others = scope, never on own task)? */

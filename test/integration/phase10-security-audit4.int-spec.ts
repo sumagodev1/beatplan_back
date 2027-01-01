@@ -14,6 +14,7 @@ import {
   webOtpLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * Phase 10 merge gate (docs/generated/PHASE10_SECURITY_AUDIT3.md, "After audit 3"): check-in in place on an existing row
@@ -103,6 +104,8 @@ describeDb('Phase 10 security audit 4 (merge gate)', () => {
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'G4A');
+    // a leave is asked for today: a working day on every weekday the suite runs
+    await weeklyOffAfter(h, A.tenantId, A.today);
     B = await seedTestTenant(h, 'G4B');
     mateId = await person('9876500078', 'Mate', 'FIELD_EMPLOYEE', A.managerId);
     for (const a of await h.owner.nodeUserAssignment.findMany({ where: { userId: A.userId, effectiveTo: null } }))

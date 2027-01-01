@@ -7,9 +7,12 @@ import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { GPS_COLUMNS } from '../../src/insights/facts/retention.js';
 import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
-import { TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
+import { nearSql, TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
+import { Prisma } from '../../src/generated/prisma/client.js';
+import { gapsSql, storedRuleSql } from '../../src/tracking/gaps.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
+import { reportFile } from '../support/report-file.js';
 
 type Row = { cells: Record<string, unknown>; reasons?: Record<string, string> };
 type Run = {
@@ -199,6 +202,53 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await gaps()).toEqual(before);
   });
 
+  /**
+   * What the statement asks of the index with `column` on a table, read as the application reads. Under row level security
+   * only a comparison with a finished value goes into an index, not one that still calculates. For the few rows here
+   * PostgreSQL takes any index and any way to join, so in this transaction, which is taken back, there is no other index
+   * and the table counts as a large one.
+   */
+  const indexConditions = async (sql: Prisma.Sql, table: string, column: string): Promise<string[]> => {
+    type Plan = { [k: string]: unknown; Plans?: Plan[] };
+    const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
+    let found: string[] = [];
+    const back = new Error('taken back');
+    const asked = h.owner.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE pg_index x SET indisvalid = FALSE FROM pg_class t
+        WHERE t.oid = x.indrelid AND t.relname LIKE ${`${table}%`} AND pg_get_indexdef(x.indexrelid) !~ ${`\\m${column}\\M`}`;
+      await tx.$executeRaw`UPDATE pg_class SET reltuples = 100000, relpages = 1 WHERE relkind = 'r' AND relname LIKE ${`${table}%`}`;
+      await tx.$executeRaw`SET LOCAL enable_seqscan = off`;
+      await tx.$executeRaw`SET LOCAL enable_bitmapscan = off`;
+      await tx.$executeRaw`SET LOCAL ROLE beatplan_app`;
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${org.tenantId}, true)`;
+      const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
+      const reads = nodes(x!['QUERY PLAN'][0]!.Plan).filter((n) => String(n['Relation Name']).startsWith(table));
+      found = reads.map((n) => String(n['Index Cond']));
+      throw back;
+    });
+    await expect(asked).rejects.toBe(back);
+    expect(found.length).toBeGreaterThan(0);
+    return found;
+  };
+
+  it('of a person only the positions of the asked day are read, not those of the whole month', async () => {
+    const pairs = Prisma.sql`SELECT t.user_id, t.date AS day, ${storedRuleSql('t')} FROM kpi_daily_facts t
+      WHERE t.edition = 'LIVE' AND t.date = ${RPT.before}::date`;
+    const sql = gapsSql({ timezone: 'Asia/Kolkata', now: new Date(FIX.now) }, pairs);
+    for (const x of await indexConditions(sql, 'location_samples', 'recorded_at')) {
+      expect(x).toMatch(/recorded_at >= /);
+      expect(x).toMatch(/recorded_at <= /);
+    }
+  });
+
+  it('RPT-06 looks for customers around a position, not through all of them', async () => {
+    const sql = nearSql([{ lat: 19.99, lng: 73.78 }], 150, Prisma.sql`TRUE`);
+    for (const x of await indexConditions(sql, 'customers', 'lat')) {
+      expect(x).toMatch(/lat >= /);
+      expect(x).toMatch(/lat <= /);
+    }
+  });
+
   it('today is calculated when it is asked for, up to now', async () => {
     await attend('P3', FIX.today, ist(FIX.today, '08:00'), null);
     await same('an open day');
@@ -206,6 +256,16 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     expect(await lines(FIX.today)).toEqual([`${FIX.today.slice(5)} P3 1 120 NO_DATA`]);
     expect(await lines(FIX.today, ['NO_DATA'])).toHaveLength(1);
     expect(await lines(FIX.today, ['OFFLINE'])).toEqual([]);
+    // also when more people than the limit worked today: nothing prepares today before it is over
+    const { limits } = h.app.get(TrackingReports);
+    const max = limits.liveGaps;
+    try {
+      limits.liveGaps = 0;
+      const r = await run({ period: { from: FIX.today, to: FIX.today }, reason: ['NO_DATA'] }, COLUMNS);
+      expect([r.rows.length, r.incomplete, r.totals.reasons]).toEqual([1, undefined, undefined]);
+    } finally {
+      limits.liveGaps = max;
+    }
   });
 
   it('an alert that ends before it begins, or begins after now, is no time without location and breaks nothing', async () => {
@@ -220,6 +280,17 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     const columns = ['day', 'person', 'gaps', 'gps_off'];
     const off = async (d = period) => {
       const r = await run({ period: d, userId: org.p.P3 }, columns);
+      const file = await reportFile(
+        h,
+        {
+          tenantId: org.tenantId,
+          userId: (await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } })).id,
+        },
+        'RPT-07',
+        { columns, filters: { nodeId: org.n.RX, period: d, userId: org.p.P3 } } as object,
+        5,
+      );
+      expect(file.rows).toEqual(r.rows);
       return r.rows.map((x) => x.cells.gps_off);
     };
     await night(['marks']);
@@ -299,6 +370,35 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     }
   });
 
+  it('a file is made when all its days are stored: until then it waits and never has holes', async () => {
+    const { id: userId } = await h.owner.user.findFirstOrThrow({ where: { email: org.f.T.adminEmail } });
+    const file = (period: object, reason?: string[]) => {
+      const input: object = { columns: COLUMNS, filters: { nodeId: org.n.RX, period, ...(reason ? { reason } : {}) } };
+      return reportFile(h, { tenantId: org.tenantId, userId }, 'RPT-07', input, 2);
+    };
+    const week = { from: RPT.from, to: RPT.to };
+    await night(['gaps']);
+    const screen = await run({ period: week, reason: ['NO_DATA'] }, COLUMNS);
+    const whole = await file(week, ['NO_DATA']);
+    expect(whole.rows).toEqual(screen.rows);
+    expect(whole.totals).toMatchObject({ count: screen.pagination.total, incomplete: null });
+    expect(whole.totals.cells.compliance).toBe(screen.totals.cells.compliance);
+    // one day of one person is enough, also where the screen would calculate it in time
+    await h.owner.$executeRaw`UPDATE kpi_daily_facts SET tracking_gaps = NULL WHERE tenant_id = ${org.tenantId}::uuid
+      AND user_id = ${org.p.P1!}::uuid AND date = ${RPT.mon}::date AND edition = 'LIVE'`;
+    expect((await run({ period: week, reason: ['NO_DATA'] }, COLUMNS)).rows).toEqual(screen.rows);
+    await expect(file(week, ['NO_DATA'])).rejects.toMatchObject({ code: 'REPORT_BUILDING' });
+    // without the filter no row depends on it, and other days do not wait for this one
+    expect((await file(week)).rows.length).toBeGreaterThan(whole.rows.length);
+    expect((await file({ from: RPT.to, to: RPT.to }, ['NO_DATA'])).rows).toEqual(
+      (await run({ period: { from: RPT.to, to: RPT.to }, reason: ['NO_DATA'] }, COLUMNS)).rows,
+    );
+    // today has no stored gaps before it is over
+    await file({ from: FIX.today, to: FIX.today }, ['NO_DATA']);
+    await night(['gaps']);
+    expect((await file(week, ['NO_DATA'])).rows).toEqual(whole.rows);
+  });
+
   it('the step fills the newest days first, goes on where it stopped, and has nothing to do afterwards', async () => {
     const fill = h.app.get(GapsFill);
     const was = { ...fill.limits };
@@ -325,6 +425,36 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       expect(await night(['gaps'])).not.toHaveProperty('gapDaysFilled');
     } finally {
       Object.assign(fill.limits, was);
+    }
+  });
+
+  it('a day that can never be calculated does not stop the days before it, and says so in every run', async () => {
+    const fill = h.app.get(GapsFill);
+    const was = { ...fill.limits };
+    const due = await facts({ expectedMinutes: { gt: 0 }, date: { lt: D(FIX.today) } });
+    const bad = due.reduce((x, y) => (y.date > x.date ? y : x));
+    const key = { tenantId: org.tenantId, userId: bad.userId, date: bad.date, edition: 'LIVE' };
+    const rule = (trackingRule: object) =>
+      h.owner.kpiDailyFact.updateMany({ where: key, data: { trackingRule: trackingRule as never } });
+    await forget();
+    try {
+      await rule({ ...(bad.trackingRule as object), intervalSec: 'often' });
+      // in one statement with the others, in statements of its own, and again after each transaction
+      for (const limits of [{}, { slice: 1 }, { chunk: 2, slice: 2, holdMs: 0 }]) {
+        await forget();
+        Object.assign(fill.limits, was, limits);
+        expect(await night(['gaps']), JSON.stringify(limits)).toMatchObject({
+          gapDaysFilled: due.length - 1,
+          gapDaysFailed: 1,
+        });
+        expect((await facts(key)).map((f) => f.trackingGaps)).toEqual([null]);
+      }
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFailed: 1 });
+      await rule(bad.trackingRule as object);
+      expect(await night(['gaps'])).toMatchObject({ gapDaysFilled: 1 });
+    } finally {
+      Object.assign(fill.limits, was);
+      await rule(bad.trackingRule as object);
     }
   });
 
