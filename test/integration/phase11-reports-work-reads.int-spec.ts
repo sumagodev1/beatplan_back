@@ -260,8 +260,8 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     return new Map(rows.map((r) => [r.t, r.n]));
   };
 
-  /** Without statistics these read a tree of 400 nodes again for each person (about a second for 2 100): times all rows */
-  const TREE_AGAIN: Partial<Record<string, number>> = { 'RPT-14': 5, 'RPT-23': 9 };
+  /** Without statistics this reads a tree of 400 nodes again for each person (about a second for 2 100): times all rows */
+  const TREE_AGAIN: Partial<Record<string, number>> = { 'RPT-14': 5 };
 
   /** Statistics of all tables gone, as after an import into a new database, and nobody makes new ones meanwhile */
   const forget = async () => {
