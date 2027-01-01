@@ -16,6 +16,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * Review of the H1 fix (PHASE10_CODE_REVIEW3.md "H1 fix", server items 2, 3, 4, 5, 8 and the route question of 6):
@@ -37,6 +38,8 @@ const near = { checkInLat: 19.9976, checkInLng: 73.7899 };
 describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections, uncharged days', () => {
   let h: Harness;
   let A: Awaited<ReturnType<typeof seedTestTenant>>;
+  /** the weekly off of the organization, never today (`weeklyOffAfter`): leave is asked for today */
+  let isOff: (day: string) => boolean;
   let admin: WebSession;
   let mgr: WebSession;
   let n = 0;
@@ -208,6 +211,7 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'H1R');
+    isOff = await weeklyOffAfter(h, A.tenantId, A.today);
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgr = await webLogin(h, A.code, '9876543211');
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
@@ -440,13 +444,13 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   it('#8 a weekly off inside a leave period that the leave does not charge is WEEKLY_OFF when worked, not LEAVE', async () => {
     const ctx = h.app.get(AttendanceContext);
     const prisma = h.app.get(PrismaService);
-    // the last Sunday before today (seeded weekly off of the default calendar)
+    // the last weekly off before today (`sun`), the day before it (`sat`)
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const p = await person();
     const cls0 = await prisma.withTenant(A.tenantId, (tx) => ctx.classify(tx, sun, [p.id]));
     expect(cls0.get(p.id)!.nonWorking?.kind).toBe('WEEKLY_OFF');
-    // Saturday → Monday, charged Saturday and Monday only (the Sunday is not leave)
+    // the day before → the day after, only these two charged (the weekly off is not leave)
     await h.owner.leaveRequest.create({
       data: {
         id: randomUUID(),
@@ -468,9 +472,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
       sat: (await ctx.classify(tx, addDays(sun, -1), [p.id])).get(p.id)!.leave,
       sun: (await ctx.classify(tx, sun, [p.id])).get(p.id)!.leave,
     }));
-    // before the fix: the Sunday was FULL leave (the request's range)
+    // before the fix: the weekly off was FULL leave (the request's range)
     expect(cls).toEqual({ sat: { part: 'FULL', typeCode: 'CASUAL' }, sun: null });
-    // worked anyway: a late offline check-in of that Sunday
+    // worked anyway: a late offline check-in of that day
     const [r] = await push(p.s, [checkIn(sun, localTimeIn(sun, '10:00', TZ))]);
     expect(r!.status, JSON.stringify(r)).toBe('ACCEPTED');
     const d = (await live(p.id, sun))[0]!;
@@ -644,10 +648,10 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
     });
   });
   // ───────────── Phase 11 review of B0 (#3 / #6) ─────────────
-  /** the next working day (not Sunday, the seeded weekly off) at least `ahead` days from today */
+  /** the next working day (not the weekly off) at least `ahead` days from today */
   const workingDay = (ahead: number) => {
     let d = addDays(A.today, ahead);
-    while (new Date(`${d}T00:00:00Z`).getUTCDay() === 0) d = addDays(d, 1);
+    while (isOff(d)) d = addDays(d, 1);
     return d;
   };
   const apply = (p: Person, body: Record<string, unknown>) =>
@@ -827,9 +831,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
   it('#6 totals: a half-day leave on a holiday or a weekly off is that day, not leave; morning + afternoon is one leave day', async () => {
     const p = await person();
     await nextYear(p);
-    // the last Sunday before today (seeded weekly off) and the Saturday before it as a holiday row
+    // the last weekly off before today and the day before it as a holiday row
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const hol = addDays(sun, -1);
     for (const [day, code] of [
       [hol, 'HOLIDAY'],
@@ -874,9 +878,9 @@ describeDb('Phase 10 — H1 review: totals, leave after work, races, corrections
 
   it('Phase 11 B4b (§2.9): closed ABSENT is absent only, ABSENT on a day off is in no total, half-day leave is half absent; leavePart', async () => {
     const p = await person();
-    // four working days and the last Sunday (seeded weekly off) before today
+    // four working days and the last weekly off before today
     let sun = addDays(A.today, -1);
-    while (new Date(`${sun}T00:00:00Z`).getUTCDay() !== 0) sun = addDays(sun, -1);
+    while (!isOff(sun)) sun = addDays(sun, -1);
     const ctx = h.app.get(AttendanceContext);
     const work: string[] = [];
     for (let d = addDays(sun, -1); work.length < 3; d = addDays(d, -1))

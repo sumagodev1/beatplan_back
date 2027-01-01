@@ -16,6 +16,7 @@ import {
   webLogin,
   type WebSession,
 } from '../support/harness.js';
+import { weeklyOffAfter } from '../support/weekly-off.js';
 
 /**
  * Re-check of the H1 fix (PHASE10_CODE_REVIEW3.md "H1 fix, re-check", S1–S6): a leave decision never turns the
@@ -152,6 +153,8 @@ describeDb('Phase 10 — H1 re-check S1–S6', () => {
   beforeAll(async () => {
     h = await createHarness();
     A = await seedTestTenant(h, 'H1S');
+    // leave is asked for today and in two days: both working days on every weekday the suite runs
+    await weeklyOffAfter(h, A.tenantId, A.today);
     admin = await webLogin(h, A.code, A.adminEmail, DEMO_PASSWORD);
     mgr = await webLogin(h, A.code, '9876543211');
     const t = await h.owner.tenant.findUniqueOrThrow({ where: { id: A.tenantId } });
