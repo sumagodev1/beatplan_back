@@ -630,7 +630,8 @@ describeDb('Phase 11 B4a — distance and tracked time of a team (§2.8b)', () =
           actual: '30.00',
           gap: null,
           achievement_pct: null,
-          frozen: true,
+          // the kept value is not the one shown (P11-B223)
+          frozen: false,
           reasons: { gap: 'PARTIAL', achievement_pct: 'PARTIAL' },
         });
         expect(file.totals.people).toHaveLength(2);

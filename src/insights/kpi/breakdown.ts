@@ -9,6 +9,7 @@ import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
+import { derive } from './catalogue.js';
 import { textIn } from './definitions.js';
 import { type FirstDay, measuresOf } from './figure-engine.js';
 import { andAll, compareDec } from './figure-math.js';
@@ -462,7 +463,8 @@ export class KpiBreakdownService {
 
   /**
    * People in scope today who had a place in the subject on a counted day, and with coverage those with a customer there.
-   * Somebody who is not active any more only with work in the period (§2.8a).
+   * Somebody who is not active any more only with work in the period (§2.8a); in a closed week the work it was closed with,
+   * also for targets, or late work of such a person would move the total.
    */
   private async people(
     tx: Tx,
@@ -477,7 +479,7 @@ export class KpiBreakdownService {
     const days = this.counted(p, d);
     const first = days ? this.reader.firstPlaced(scoped, days, c.today) : Prisma.sql`NULL::date`;
     const open = visible.user(Prisma.sql`u.id`, c.today);
-    const work = ids ? null : await this.working(tx, p, scoped, Prisma.sql`TRUE`);
+    const work = ids ? null : await this.working(tx, p, scoped, Prisma.sql`TRUE`, { closed: true });
     const rows = await tx.$queryRaw<(Row & { first: IsoDay | null })[]>`
       SELECT * FROM (
         SELECT u.id::text AS id, u.employee_code AS code, u.full_name AS name, u.status <> 'ACTIVE' AS inactive,
@@ -648,25 +650,37 @@ export class KpiBreakdownService {
 
   // ───────────────────────────── work of people ─────────────────────────────
 
-  /** What each figure counts for the subject: the closed copy where the answer shows it, else today's facts. */
-  private mainRanges(p: FigurePlan): { range: Range; measures: Set<string> }[] {
+  /**
+   * What each figure counts for the subject: the closed copy where the answer shows it, else today's facts. A target has
+   * closed values of its own, so its actual is asked live; with `closed` from the copy of the week, where there is one.
+   */
+  private mainRanges(p: FigurePlan, closed = false): { range: Range; measures: Set<string> }[] {
     const out = new Map<string, { range: Range; measures: Set<string> }>();
     for (const i of p.items) {
       const main = i.asks!.filter((a) => a.id.startsWith(`${i.kpi.code}|main|`));
       const a = main.find((x) => x.range.edition === 'CLOSED') ?? main[0];
       if (!a) continue;
-      const k = rangeKey(a.range);
-      const g = out.get(k) ?? { range: a.range, measures: new Set<string>() };
+      const d = derive(a.formula, a.formulas);
+      const copied = closed && !!i.type && !!i.main.closed?.copied && d.frozenAtClosure && !d.period;
+      const range: Range = copied ? { ...a.range, edition: 'CLOSED' } : a.range;
+      const k = rangeKey(range);
+      const g = out.get(k) ?? { range, measures: new Set<string>() };
       for (const m of measuresOf(a)) g.measures.add(m);
       out.set(k, g);
     }
     return [...out.values()];
   }
 
-  private async working(tx: Tx, p: FigurePlan, s: Scoped, who: Prisma.Sql, limit?: number): Promise<string[]> {
+  private async working(
+    tx: Tx,
+    p: FigurePlan,
+    s: Scoped,
+    who: Prisma.Sql,
+    o: { limit?: number; closed?: true } = {},
+  ): Promise<string[]> {
     const out = new Set<string>();
-    for (const { range, measures } of this.mainRanges(p))
-      for (const id of await this.reader.workers(tx, p.c, s, range, [...measures], who, limit)) out.add(id);
+    for (const { range, measures } of this.mainRanges(p, o.closed))
+      for (const id of await this.reader.workers(tx, p.c, s, range, [...measures], who, o.limit)) out.add(id);
     return [...out];
   }
 
@@ -687,7 +701,8 @@ export class KpiBreakdownService {
       const [one] = items;
       const open = this.figures.access.scope.figureUserSql(one!.opening.visible, Prisma.sql`u.id`, p.c.today);
       const others = Prisma.sql`(f.user_id IN (SELECT u.id FROM users u WHERE NOT ${open})) IS TRUE`;
-      if ((await this.working(tx, { ...p, items }, this.figures.scopedOf(p, one!), others, 1)).length) return true;
+      if ((await this.working(tx, { ...p, items }, this.figures.scopedOf(p, one!), others, { limit: 1 })).length)
+        return true;
     }
     return false;
   }
