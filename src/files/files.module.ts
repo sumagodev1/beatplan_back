@@ -2,12 +2,14 @@ import { Global, Module, type OnModuleInit } from '@nestjs/common';
 import path from 'node:path';
 import { APP_CONFIG } from '../config/config.module.js';
 import { RequestContext } from '../common/context/request-context.js';
+import { AppError } from '../common/errors/app-error.js';
 import { type AppConfig, filesPublicBase } from '../config/config.schema.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { FieldMaintenanceJob, FilesMaintenanceJob } from '../jobs/field-jobs.js';
 import type { Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService } from '../rbac/scope.service.js';
+import { ScopeService, seesAll } from '../rbac/scope.service.js';
+import { EntitlementService } from '../saas/entitlement.service.js';
 import { FileParents } from './file-parents.js';
 import { FileBlobController, FilesController } from './files.controller.js';
 import { fileSecret, FilesService } from './files.service.js';
@@ -19,6 +21,8 @@ import {
   S3StorageAdapter,
 } from './storage.adapter.js';
 
+/** The feature that every export needs */
+const DATA_EXPORT = 'data_export';
 /** An interrupted write this old belongs to nobody any more (the longest export job may run 24 hours). */
 const PART_MAX_AGE_MS = 48 * 3_600_000;
 
@@ -72,6 +76,7 @@ export class FilesModule implements OnModuleInit {
     private readonly field: FieldMaintenanceJob,
     private readonly maintenance: FilesMaintenanceJob,
     private readonly storage: FileStorageAdapter,
+    private readonly entitlements: EntitlementService,
   ) {}
 
   onModuleInit(): void {
@@ -117,6 +122,27 @@ export class FilesModule implements OnModuleInit {
             SELECT e.id::text FROM export_jobs e WHERE e.id = ANY(${list}::uuid[]) AND e.created_by = ${auth.userId}::uuid AND e.source IS NULL`,
         ),
       canAttach: () => Promise.resolve(false),
+      // the rule of the files of the export center (§6.6), P11-B215: right, modules and scope as they are now. That the
+      // organization operates and the person may sign in on this channel was asked by the guards of this request
+      stillOpen: async (tx, auth, id) => {
+        const job = await tx.exportJob.findFirst({
+          where: { id, createdBy: auth.userId, source: { equals: Prisma.DbNull } },
+          select: { kind: true },
+        });
+        const rule = job && this.parents.exports.get(job.kind);
+        const c = RequestContext.get();
+        // asked for and delivered on the web only, as the routes that make these files
+        if (c?.channel === 'MOBILE')
+          throw new AppError('CHANNEL_NOT_ALLOWED', 'This function is available on WEB only', {
+            channel: c.channel,
+            required: 'WEB',
+          });
+        if (!rule || !c?.scopes?.has(rule.permission)) return false;
+        for (const key of [DATA_EXPORT, rule.module])
+          if (!(await this.entitlements.checkEntitlement(auth.tenantId, key)).allowed) return false;
+        const v = this.scope.visible(auth, rule.permission);
+        return seesAll(v) || rule.covers(tx, v, id);
+      },
     });
 
     this.field.addStep({

@@ -79,7 +79,8 @@ export class TargetReports implements OnModuleInit {
     if (!period) return [];
     const pairs = await this.pairs(tx, run, period.id, codes(run.own.target_type), o.q, sort.dir);
     const nodes = unique(pairs).flatMap((p) => (p.kind === 'NODE' ? [p.id] : []));
-    if (run.filters.nodeId) nodes.push(run.filters.nodeId);
+    if (run.filters.nodeId && !run.filters.userId) nodes.push(run.filters.nodeId);
+    if (!nodes.length) return [];
     const open = this.access.person(run.open, Prisma.sql`u.id`, run.c.today);
     const who = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE ${open})`;
     return this.reader.peopleBelow(tx, REPORTING_TREE, [...new Set(nodes)], run.days, who);
@@ -108,8 +109,9 @@ export class TargetReports implements OnModuleInit {
     const shown = pairs.slice(start, start + o.pageSize);
     const end = start + shown.length;
     const subjects = unique(shown.map((p) => ({ kind: p.kind, id: p.id })));
-    const node = run.filters.nodeId;
-    // with a chosen node the totals are that node's own figures (§4.2c), never the sum of the rows; one unit only
+    // with a chosen node the totals are that node's own figures (§4.2c), never the sum of the rows; one unit only. With a
+    // chosen person there are none: the row says it all, and the node's figures are not that person's
+    const node = run.filters.userId ? undefined : run.filters.nodeId;
     const one = new Set(pairs.map((p) => p.type)).size === 1 ? pairs[0]!.type : null;
     const whose: Subject | null = node && one ? { kind: 'NODE', id: node } : null;
     const asked =
@@ -240,6 +242,7 @@ export class TargetReports implements OnModuleInit {
     const typed = types ? Prisma.sql`AND x.type_code = ANY(${types}::text[])` : Prisma.empty;
     const levels = codes(run.own.level);
     const node = run.filters.nodeId ?? null;
+    const person = run.filters.userId ?? null;
     const today = run.c.today;
     // the scope of the figures (and the caller's own node), on the day of the run: the check of a file says the same
     // (IS TRUE: as a finished list. As a join, without statistics, each person was compared with everybody in the scope)
@@ -262,15 +265,17 @@ export class TargetReports implements OnModuleInit {
        JOIN hierarchy_levels l ON l.id = n.level_id
        WHERE ${opens(Prisma.sql`n.id`, 'NODE')} ${typed}
          ${levels ? Prisma.sql`AND l.key = ANY(${levels}::text[])` : Prisma.empty}
+         ${person ? Prisma.sql`AND FALSE` : Prisma.empty}
          ${node ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${node}::uuid AND c.descendant_id = n.id)` : Prisma.empty}
          ${found(Prisma.sql`n.name`, Prisma.sql`n.code`)}`;
-    // a level chosen names nodes: people have none
+    // a level chosen names nodes: people have none; a person chosen is no node
     const people = levels
       ? Prisma.empty
       : Prisma.sql`UNION ALL
       SELECT 'USER', u.id::text, x.type_code, ${path(place)}, 1, lower(u.full_name)
         FROM (${targetValuesSql('USER', null, which)}) x JOIN users u ON u.id = x.id
        WHERE ${opens(Prisma.sql`u.id`, 'USER')} ${typed}
+         ${person ? Prisma.sql`AND u.id = ${person}::uuid` : Prisma.empty}
          ${node ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${node}::uuid AND c.descendant_id = ${place})` : Prisma.empty}
          ${found(Prisma.sql`u.full_name`, Prisma.sql`u.employee_code`)}`;
     const order = Prisma.raw(dir === 'DESC' ? 'DESC' : 'ASC');

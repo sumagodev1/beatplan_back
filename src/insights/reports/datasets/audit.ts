@@ -52,6 +52,8 @@ const auditTrail = (scope: ScopeService): ReportDataset => ({
   lateColumns: ['object_name', 'before', 'after'],
   extra: ['__actor', '__subject'],
   filters: ['result'],
+  // the person who acted. Who may be chosen and which entries are open stay as they are: the filter only leaves rows out
+  applies: ['EMPLOYEE'],
   source(run: ReportRun) {
     const failed = Array.isArray(run.def.settings.failedActions) ? (run.def.settings.failedActions as string[]) : [];
     const result = codesOf(run, 'result');
@@ -63,6 +65,7 @@ const auditTrail = (scope: ScopeService): ReportDataset => ({
              a.actor_user_id AS "__actor", CASE WHEN a.entity = 'user' THEN a.entity_id END AS "__subject"
         FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_user_id
        WHERE ${momentIn(run, Prisma.sql`a.created_at`)}
+         ${run.filters.userId ? Prisma.sql`AND a.actor_user_id = ${run.filters.userId}::uuid` : Prisma.empty}
          ${result ? Prisma.sql`AND ${outcome} = ANY(${result}::text[])` : Prisma.empty}`;
   },
   async late(run, tx, rows) {

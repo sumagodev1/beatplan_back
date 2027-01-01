@@ -23,7 +23,7 @@ const week = (today: string) => {
 const REPORTS = ['RPT-14', 'RPT-15', 'RPT-16', 'RPT-17', 'RPT-18', 'RPT-21', 'RPT-23', 'RPT-24'];
 /** Reports that have this filter; without an entry all of them */
 const ONLY: Record<string, string[]> = {
-  'one person': ['RPT-15', 'RPT-18', 'RPT-24'],
+  'one person': ['RPT-14', 'RPT-15', 'RPT-18', 'RPT-21', 'RPT-23', 'RPT-24'],
   'one customer': ['RPT-15'],
   '50 people': REPORTS.filter((x) => x !== 'RPT-21'),
   'the top node': REPORTS.filter((x) => x !== 'RPT-21'),

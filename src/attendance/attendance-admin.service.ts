@@ -9,7 +9,7 @@ import {
 import type { StatusKind } from './attendance-rules.js';
 import { randomUUID } from 'node:crypto';
 import { sumOf, visitsOfPeople } from '../insights/facts/day-visits.js';
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, type OnModuleInit, Optional } from '@nestjs/common';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
 import { addDays, dateToDay, dayToDate, daysBetween, todayIn, type IsoDay } from '../common/dates.js';
@@ -29,7 +29,7 @@ import { Prisma, type AttendanceDay } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { scopeName, ScopeService, type Visible } from '../rbac/scope.service.js';
-import { AttendanceContext, type AttMasters } from './attendance-context.js';
+import { ATTENDANCE_MODULE, AttendanceContext, type AttMasters } from './attendance-context.js';
 import { type AttendanceFact, attendanceFact, AttendanceFacts } from '../insights/facts/sources/attendance-facts.js';
 import { AttendanceCorrectionsService } from './attendance-corrections.service.js';
 
@@ -107,7 +107,7 @@ const halfOf = (leave: Map<string, { part: 'FULL' | 'MORNING' | 'AFTERNOON' }>, 
   halfPart(leave.get(`${userId}|${day}`)?.part);
 
 @Injectable()
-export class AttendanceAdminService {
+export class AttendanceAdminService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -544,6 +544,21 @@ export class AttendanceAdminService {
     return row && !row.deletedAt ? fileMeta(row) : null;
   }
 
+  onModuleInit(): void {
+    this.files?.parents.exports.set('attendance', {
+      module: ATTENDANCE_MODULE,
+      permission: PERM.attendanceView,
+      // a file from before the upgrade has no list of its people: nobody can say that they are all still open
+      covers: async (tx, v, jobId) => {
+        const [r] = await tx.$queryRaw<{ open: boolean }[]>`
+          SELECT NOT EXISTS (SELECT 1 FROM unnest(s.user_ids) AS p(id)
+                              WHERE (${this.scope.sql(v, Prisma.sql`p.id`)}) IS NOT TRUE) AS open
+            FROM export_job_subjects s WHERE s.job_id = ${jobId}::uuid`;
+        return r?.open === true;
+      },
+    });
+  }
+
   /** Payroll / attendance export (CSV, stored as a file of purpose EXPORT; download through the files API). */
   async exportCsv(auth: AuthContext, input: In<typeof AttendanceExportRequest>) {
     if (input.to < input.from || daysBetween(input.from, input.to) > 61)
@@ -648,6 +663,11 @@ export class AttendanceAdminService {
             createdBy: auth.userId,
             finishedAt: new Date(),
           },
+        });
+        // whose days are in the file: asked again at every download (P11-B215)
+        const userIds = [...by.keys()];
+        await tx.exportJobSubject.create({
+          data: { jobId: id, tenantId: auth.tenantId, userIds, openBits: userIds.map(() => 1) },
         });
         const f = await this.files!.storeSystemFile(tx, auth.tenantId, auth.userId, {
           purpose: 'EXPORT',

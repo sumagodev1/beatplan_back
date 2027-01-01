@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { vi } from 'vitest';
 import { figureOrg, type FigureOrg } from '../fixtures/figure-org.js';
 import { addFixViewer, FIX } from '../fixtures/kpi-fix.js';
@@ -187,6 +188,93 @@ describeDb('Phase 11 B6c — reports made of figures (RPT-14, 16, 17)', () => {
     const r = await run('RPT-14', { columns: ['person', ...CODES], sort: { key: 'completed_visits', dir: 'DESC' } });
     const p = await parts({ by: 'PEOPLE', sort: { by: 'VALUE', code: 'completed_visits', dir: 'DESC' } });
     expect(r.rows.map((x) => (x.cells.person as { name: string }).name)).toEqual(p.rows.map((x) => x.key.name));
+  });
+
+  it('RPT-14 for one person: the row of that person and nobody else, and the totals are it (P11-B214)', async () => {
+    const asked = { columns: ['person', ...CODES], sort: { key: 'person', dir: 'ASC' } };
+    for (const who of ['admin', 'north', 'filer']) {
+      const all = await run('RPT-14', asked, who);
+      expect(all.rows.length, who).toBeGreaterThan(1);
+      for (const row of all.rows) {
+        const { id, name } = row.cells.person as { id: string; name: string };
+        const r = await run('RPT-14', { ...asked, filters: { userId: id } }, who);
+        expect(r.rows, `${who} ${name}`).toEqual([row]);
+        expect(r.pagination.total).toBe(1);
+        // the figures of one person are those of their row
+        for (const c of CODES) expect(r.totals.cells[c], `${who} ${name} ${c}`).toEqual(row.cells[c]);
+        if (who !== 'filer') continue;
+        const body = { ...asked, filters: { period: WEEK, userId: id } } as object;
+        const file = await reportFile(h, { tenantId: org.tenantId, userId: ids.filer! }, 'RPT-14', body, 5);
+        expect(file.rows.map((x) => x.cells)).toEqual([row.cells]);
+        expect(file.totals.cells).toMatchObject(Object.fromEntries(CODES.map((c) => [c, row.cells[c]])));
+      }
+    }
+    // together with the other filters of the report: both must hold
+    const all = await run('RPT-14', asked);
+    const planned = (x: Line) => Number(x.cells.planned_visits);
+    const most = all.rows.reduce((a, b) => (planned(b) > planned(a) ? b : a));
+    const userId = (most.cells.person as { id: string }).id;
+    const keys = async (body: { filters?: object; [k: string]: unknown }) =>
+      (await run('RPT-14', { ...asked, ...body, filters: { userId, ...body.filters } })).rows.map((x) => x.key);
+    expect(planned(most)).toBeGreaterThan(0);
+    expect(await keys({ filters: { min_planned: planned(most) } })).toEqual([most.key]);
+    expect(await keys({ filters: { min_planned: planned(most) + 1 } })).toEqual([]);
+    expect(await keys({ q: (most.cells.person as { name: string }).name })).toEqual([most.key]);
+    expect(await keys({ q: 'nobody has this name' })).toEqual([]);
+  });
+
+  it('RPT-14: a saved view keeps the person, and is closed to whoever may not see them (P11-B214)', async () => {
+    const api = (who: string, path: string, body: object) =>
+      h
+        .http()
+        .post(`/api/v1${path}`)
+        .set({ ...s[who]!.headers, 'Idempotency-Key': randomUUID() })
+        .send(body);
+    const inside = (await run('RPT-14', {}, 'north')).rows;
+    const hidden = (await run('RPT-14')).rows.find((x) => !inside.some((y) => y.key === x.key))!;
+    for (const [row, open] of [
+      [inside[0]!, true],
+      [hidden, false],
+    ] as const) {
+      const { id, name } = row.cells.person as { id: string; name: string };
+      const saved = await api('admin', '/reports/views', {
+        view: {
+          source: 'STANDARD',
+          name: `View of ${name}`,
+          report: 'RPT-14',
+          query: { filters: { period: WEEK, userId: id } },
+        },
+        share: { visibility: 'SHARED', roleIds: [] },
+      });
+      expect(saved.status, JSON.stringify(saved.body)).toBe(201);
+      const view = saved.body.data as { id: string };
+      const kept = await h.http().get(`/api/v1/reports/views/${view.id}`).set(s.admin!.headers);
+      expect((kept.body.data as { query: { filters: object } }).query.filters).toMatchObject({ userId: id });
+      const seen = async (who: string) => {
+        const r = await api(who, `/reports/views/${view.id}/run`, { pageSize: 100 });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        const x = r.body.data as { restricted: boolean; report: Run | null };
+        return [x.restricted, x.report?.rows.map((y) => y.key) ?? null];
+      };
+      expect(await seen('admin')).toEqual([false, [row.key]]);
+      expect(await seen('north'), name).toEqual(open ? [false, [row.key]] : [true, null]);
+    }
+  });
+
+  it('RPT-14: a person outside the scope answers like one who does not exist', async () => {
+    const T = await seedTestTenant(h, 'RPFP');
+    const other = (await h.owner.user.findFirstOrThrow({ where: { tenantId: T.tenantId } })).id;
+    const inside = new Set((await run('RPT-14', {}, 'north')).rows.map((x) => x.key));
+    const hidden = (await run('RPT-14')).rows.find((x) => !inside.has(x.key))!;
+    const unknown = '00000000-0000-4000-8000-000000000001';
+    const answers = [];
+    for (const userId of [(hidden.cells.person as { id: string }).id, other, unknown]) {
+      const r = await post('RPT-14', { filters: { userId } }, 'north');
+      expect(r.status).toBe(404);
+      answers.push((r.body as { error: { code: string; message: string } }).error);
+    }
+    const said = answers.map(({ code, message }) => `${code} ${message}`);
+    expect(new Set(said).size).toBe(1);
   });
 
   it('RPT-16: child nodes with their level; with a chosen node the totals are its own figures and name it', async () => {
