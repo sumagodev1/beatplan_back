@@ -28,6 +28,7 @@ import {
   Prisma,
 } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { wordsOf } from '../masters/term-text.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { EntitlementService } from '../saas/entitlement.service.js';
@@ -952,7 +953,7 @@ export class ApprovalsService implements OnModuleInit {
         }),
       ]);
       for (const d of defs) terms.set(d.key, lab(d.labels));
-      for (const o of own) terms.set(o.key, { ...(terms.get(o.key) ?? {}), ...lab(o.labels) });
+      for (const o of own) terms.set(o.key, wordsOf(lab(o.labels), terms.get(o.key)));
     }
     const term = (k: string | null | undefined) => (k ? (terms.get(k) ?? {}) : {});
     for (const r of reqs) {

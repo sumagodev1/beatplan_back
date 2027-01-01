@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { ReportDefinition as Row } from '../../generated/prisma/client.js';
 import { logger } from '../../common/logging/logger.js';
-import { renamedTitle, type Terms, termsOf } from '../../masters/term-text.js';
+import { renamedTitle, type Terms, termsOf, wordOf } from '../../masters/term-text.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
 import { REPORT_TERM_LABELS } from '../term-labels.js';
@@ -198,7 +198,7 @@ export class ReportTexts {
 
   text(l: Partial<Labels>, term?: string | null): string {
     const own = term ? this.own.get(term) : undefined;
-    return ReportTexts.pick(own, this.language) || ReportTexts.pick(l, this.language);
+    return wordOf(own, l, this.language) ?? '';
   }
 
   /** Codes → texts of a column or filter: the data of the organization and the texts of the definition. */

@@ -1,3 +1,4 @@
+import { wordOf } from '../../masters/term-text.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { Labels } from '../reports/report-types.js';
 import type { DatasetDef, FieldDef } from './builder-types.js';
@@ -59,7 +60,7 @@ export class BuilderTexts {
 
   text(l: Labels, term?: string | null): string {
     const own = term ? this.terms.get(term) : undefined;
-    return pick(own, this.language) || pick(l, this.language);
+    return wordOf(own, l, this.language) ?? '';
   }
 
   /** Codes of a status or master field with their texts, in the order to show. */

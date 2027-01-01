@@ -46,11 +46,24 @@ export const plainText = (t: TermText): TermText => ({
   mr: fill(t.mr, 'mr', shipped),
 });
 
+type Labels = Readonly<Partial<Record<string, string>>> | null | undefined;
 /**
- * The words of the organization in a language. A word it wrote only in English wins over the platform's word in the
- * language, so names of KPIs, cards and reports say the same as their columns and filters (`ReportTexts.text`) and as the
- * phone (P11-B222 (6)). `GET /me/terminology` still takes the platform's word in the language first (PHASE6 §11.9.2).
+ * THE order for a word, everywhere (P11-B225; the phone has the same): the organization's own word wins, also the one it
+ * wrote only in English, over the platform's word in the language. An empty text is no word.
  */
+export const wordOf = (own: Labels, platform: Labels, language: string): string | undefined =>
+  own?.[language] || own?.en || platform?.[language] || platform?.en || undefined;
+
+/** The same in every language one of the two knows: what is shown, never what is stored. */
+export const wordsOf = (own: Labels, platform: Labels): Texts =>
+  Object.fromEntries(
+    [...new Set([...Object.keys(platform ?? {}), ...Object.keys(own ?? {})])].flatMap((l) => {
+      const word = wordOf(own, platform, l);
+      return word ? [[l, word]] : [];
+    }),
+  );
+
+/** The words of the organization in a language. */
 export async function termsOf(tx: Tx): Promise<Terms> {
   const key = { in: Object.keys(SHIPPED_TERMS) };
   const select = { key: true, labels: true } as const;
@@ -58,7 +71,7 @@ export async function termsOf(tx: Tx): Promise<Terms> {
   const own = await tx.tenantTerminology.findMany({ where: { key, deletedAt: null }, select });
   const of = (rows: typeof base) => new Map(rows.map((r) => [r.key, (r.labels ?? {}) as Texts]));
   const [b, o] = [of(base), of(own)];
-  return (k, l) => o.get(k)?.[l] || o.get(k)?.en || b.get(k)?.[l] || b.get(k)?.en || shipped(k, l);
+  return (k, l) => wordOf(o.get(k), b.get(k), l) ?? shipped(k, l);
 }
 
 /**

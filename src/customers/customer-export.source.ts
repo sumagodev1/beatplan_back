@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { CustomerExportFilters } from '../contracts/insights.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { wordOf } from '../masters/term-text.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { type ExportSource, ExportSources, type ExportViewer } from '../insights/exports/source.js';
 import { narrowerThan } from '../insights/exports/narrower.js';
@@ -133,7 +134,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
     ];
     const of = (rows: typeof base) => new Map(rows.map((r) => [r.key, r.labels as Labels]));
     const [b, o] = [of(base), of(own)];
-    return (k) => o.get(k)?.[lang] || o.get(k)?.en || b.get(k)?.[lang] || b.get(k)?.en || '';
+    return (k) => wordOf(o.get(k), b.get(k), lang) ?? '';
   }
 
   /** The filters as a person reads them. A name outside the person's scope is not given away. */

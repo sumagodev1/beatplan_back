@@ -186,7 +186,7 @@ export const TerminologyTermRow = z
     defaultLabels: LanguageLabels,
     /** The organization's override (null = default in use) */
     labels: LanguageLabels.nullable(),
-    /** What clients show: override per language, else the default */
+    /** What clients show: override in the language, else the English override, else the default. `labels` is what is stored */
     effective: LanguageLabels,
   })
   .meta({ id: 'TerminologyTerm' });
@@ -195,8 +195,8 @@ export const TerminologyResponse = z
   .meta({ id: 'TerminologyResponse' });
 /**
  * Effective terminology of the signed-in person (§11.9, P6-B6): `GET /me/terminology?lang=en|hi|mr`. `terms[key]` =
- * the label to show in `language` (override in that language → Sumago default in that language → override en →
- * default en → key); `labels[key]` = all three languages (override per language, else default) for a client that
+ * the label to show in `language` (override in that language → override en → Sumago default in that language →
+ * default en → key); `labels[key]` = the same for all three languages, for a client that
  * switches language without a refetch. `version` = terminology_version; `configVersion` = tenants.config_version
  * (every terminology change bumps both — refetch when either moved).
  */

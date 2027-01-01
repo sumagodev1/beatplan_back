@@ -6,6 +6,7 @@ import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { wordOf, wordsOf } from '../masters/term-text.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { PolicyService } from '../policy/policy.service.js';
 import type { Tx } from '../prisma/prisma.service.js';
@@ -559,7 +560,7 @@ export class NotificationPipeline {
 
   /**
    * Labels the codes of `data` may need (simulator re-test): the published workflow of `workflowKey ?? entityKey`
-   * (state + action labels), the terminology (organization override over the Sumago default) and the master values
+   * (state + action labels), the terminology (the organization's word first, `wordOf`) and the master values
    * named by `{ master, code }` references.
    */
   private async labelLookup(tx: Tx, data: Record<string, unknown>): Promise<LabelLookup> {
@@ -571,10 +572,7 @@ export class NotificationPipeline {
       states?: { code: string; labels?: Labels }[];
       transitions?: { action: string; labels?: Labels }[];
     };
-    const termRows = await tx.$queryRaw<{ key: string; labels: Labels }[]>`
-      SELECT c.key, COALESCE(c.labels, '{}'::jsonb) || COALESCE(t.labels, '{}'::jsonb) AS labels FROM terminology_terms c
-        LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL`;
-    const terms = new Map(termRows.map((r) => [r.key, r.labels]));
+    const terms = new Map((await this.termRows(tx)).map((r) => [r.key, wordsOf(r.own, r.platform)]));
     const refs = Object.values(data).filter(
       (v): v is { master: string; code: string } =>
         !!v && typeof v === 'object' && typeof (v as { master?: unknown }).master === 'string',
@@ -649,11 +647,14 @@ export class NotificationPipeline {
   }
 
   async terms(tx: Tx, locale: string): Promise<Record<string, string>> {
-    const rows = await tx.$queryRaw<{ key: string; label: string | null }[]>`
-      SELECT c.key, COALESCE(t.labels ->> ${locale}, t.labels ->> 'en', c.labels ->> ${locale}, c.labels ->> 'en') AS label
-        FROM terminology_terms c
+    const rows = (await this.termRows(tx)).map((r) => [r.key, wordOf(r.own, r.platform, locale)] as const);
+    return Object.fromEntries(rows.filter((r): r is [string, string] => !!r[1]));
+  }
+
+  private termRows(tx: Tx) {
+    return tx.$queryRaw<{ key: string; own: Record<string, string> | null; platform: Record<string, string> | null }[]>`
+      SELECT c.key, t.labels AS own, c.labels AS platform FROM terminology_terms c
         LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL`;
-    return Object.fromEntries(rows.filter((r) => r.label).map((r) => [r.key, r.label!]));
   }
 
   private async quietUntil(tx: Tx, tenantId: string, userId: string, tz: string, now: Date) {

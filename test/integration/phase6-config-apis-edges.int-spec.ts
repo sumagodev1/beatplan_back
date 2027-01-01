@@ -176,14 +176,15 @@ describeDb('Phase 6 — masters, terminology and custom-field API edge cases', (
     const stale = await send('put', '/admin/terminology', { terms: {}, version: t0.version, reason: 'r' }).expect(409);
     expect(stale.body.error.details.reason).toBe('VERSION_CONFLICT');
 
-    // hi: no Hindi override for `beat` → the Sumago Hindi default (never the English override), en → the override
+    // hi: no Hindi override for `beat` → the English override, not the Sumago Hindi default (P11-B225)
     const en = (await get('/me/terminology?lang=en', field).expect(200)).body.data;
     const hi = (await get('/me/terminology?lang=hi', field).expect(200)).body.data;
     expect(en.terms.beat).toBe('Run');
     expect(en.version).toBe(set.body.data.version);
     expect(hi.labels.beat.en).toBe('Run');
-    const defaultHi = terms.find((x) => x.key === 'beat')!.effective.hi;
-    if (defaultHi) expect(hi.terms.beat).toBe(defaultHi);
+    expect(hi.terms.beat).toBe('Run');
+    expect(terms.find((x) => x.key === 'beat')).toMatchObject({ labels: { en: 'Run' }, effective: { hi: 'Run' } });
+    expect(terms.find((x) => x.key === 'beat')!.labels!.hi).toBeUndefined();
     // B's organization is untouched
     const b = (await get('/me/terminology?lang=en', adminB).expect(200)).body.data;
     expect(b.terms.beat).not.toBe('Run');
