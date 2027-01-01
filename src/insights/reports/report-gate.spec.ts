@@ -29,7 +29,7 @@ describe('ReportGate', () => {
     const g = gate(2, 3);
     const w = open();
     const running = [g.run('A|1', w.work), g.run('A|2', w.work)];
-    await expect(g.run('A|3', w.work)).rejects.toMatchObject({ details: { scope: 'SERVER', max: 3 } });
+    await expect(g.run('A|3', w.work)).rejects.toMatchObject({ details: { scope: 'SERVER', max: 2 } });
     running.push(g.run('B|1', w.work));
     await expect(g.run('B|2', w.work)).rejects.toMatchObject({ details: { scope: 'SERVER', max: 3 } });
     w.end();

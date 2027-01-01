@@ -43,8 +43,9 @@ export class ReportGate {
     if (mine >= this.config.REPORT_RUNS_PER_PERSON) throw refuse('PERSON', this.config.REPORT_RUNS_PER_PERSON);
     const organization = organizationOf(person);
     const ours = this.organizations.get(organization) ?? 0;
-    if (this.all >= this.config.REPORT_RUNS_MAX || ours >= placesOfOne(this.config.REPORT_RUNS_MAX))
-      throw refuse('SERVER', this.config.REPORT_RUNS_MAX);
+    if (this.all >= this.config.REPORT_RUNS_MAX) throw refuse('SERVER', this.config.REPORT_RUNS_MAX);
+    if (ours >= placesOfOne(this.config.REPORT_RUNS_MAX))
+      throw refuse('SERVER', placesOfOne(this.config.REPORT_RUNS_MAX));
     this.people.set(person, mine + 1);
     this.organizations.set(organization, ours + 1);
     this.all++;
