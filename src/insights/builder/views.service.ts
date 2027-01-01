@@ -34,6 +34,7 @@ import { BuilderService, type BuilderContext } from './builder.service.js';
 import { datasetOpen, fieldOpen, loadDatasets } from './catalogue.js';
 import type { Query } from './query-plan.js';
 import { ensureSystemViews, viewName } from './system-views.js';
+import { cutName, VIEW_NAME_MAX } from './view-name.js';
 
 type View = z.input<typeof SavedView>;
 type Standard = z.output<typeof StandardViewQuery>;
@@ -649,9 +650,13 @@ export class ViewsService {
     );
   }
 
-  /** The name itself when free, else "Name (2)", "Name (3)", … among the person's views */
-  private async freeName(tx: Tx, m: Me, name: string): Promise<string> {
-    const base = name.slice(0, 110);
+  /**
+   * The name itself when free, else "Name (2)", "Name (3)", … among the person's views; never longer than a typed one
+   * (the organization's word inside the name of a supplied view can be that long alone).
+   */
+  private async freeName(tx: Tx, m: Me, full: string): Promise<string> {
+    const name = cutName(full);
+    const base = cutName(full, VIEW_NAME_MAX - 10);
     const rows = await tx.savedReportView.findMany({
       where: { ownerUserId: m.auth.userId, deletedAt: null, name: { startsWith: base, mode: 'insensitive' } },
       select: { name: true },

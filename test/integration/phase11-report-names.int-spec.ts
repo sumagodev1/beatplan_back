@@ -163,6 +163,34 @@ describeDb('Phase 11 — names of reports with the words of the organization', (
     }
   });
 
+  it('a copy of the supplied view with a very long word: a name of at most 120 characters, whole characters', async () => {
+    const word = (labels: object) =>
+      h.owner.tenantTerminology.updateMany({ where: { tenantId: org.tenantId, key: 'customer' }, data: { labels } });
+    // 120 UTF-16 units; the cut at 110 (second copy) falls into an emoji
+    await word({ en: `${'x'.repeat(109)}😀${'y'.repeat(9)}` });
+    try {
+      const { views } = await get<{ views: { id: string; name: string }[] }>('/reports/views');
+      const view = views.find((v) => v.name.endsWith('onboarding and verification'))!;
+      expect(view.name.length).toBeGreaterThan(120);
+      const copy = async () => {
+        const r = await post(`/reports/views/${view.id}/copy`);
+        expect(r.status, JSON.stringify(r.body)).toBe(201);
+        return (r.body.data as { view: { id: string; name: string } }).view;
+      };
+      const [one, two] = [await copy(), await copy()];
+      expect([one.name, two.name]).toEqual([`${'x'.repeat(109)}😀${'y'.repeat(9)}`, `${'x'.repeat(109)} (2)`]);
+      // the form can send back what was stored
+      const r = await h
+        .http()
+        .patch(`/api/v1/reports/views/${one.id}`)
+        .set({ ...admin.headers, 'Idempotency-Key': randomUUID() })
+        .send({ version: 1, name: one.name });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    } finally {
+      await word(WORDS.customer!);
+    }
+  });
+
   it('the word taken back: the names as they were delivered', async () => {
     await h.owner.tenantTerminology.deleteMany({ where: { tenantId: org.tenantId } });
     const titles = ours(await get<Named[]>('/admin/reports'));
