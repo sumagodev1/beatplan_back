@@ -206,29 +206,53 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
    * What the statement asks of the index with `column` on a table, read as the application reads. Under row level security
    * only a comparison with a finished value goes into an index, not one that still calculates. For the few rows here
    * PostgreSQL takes any index and any way to join, so in this transaction, which is taken back, there is no other index
-   * and the table counts as a large one.
+   * and the table counts as a large one. Asked with the statistics as the specs before this one left them, with none, and
+   * as an organization that came after they were made: of that one PostgreSQL expects hardly a row. With `all` that last
+   * one is asked beside all other indexes: where one row is expected, each of them looks as good as the right one.
    */
-  const indexConditions = async (sql: Prisma.Sql, table: string, column: string): Promise<string[]> => {
+  const indexConditions = async (
+    sql: Prisma.Sql,
+    table: string,
+    column: string,
+    o: { all?: true } = {},
+  ): Promise<string[]> => {
+    const found: string[] = [];
+    for (const how of ['as they are', 'none', 'without this organization'] as const)
+      found.push(...(await indexConditionsWith(how, sql, table, column)));
+    if (o.all) found.push(...(await indexConditionsWith('without this organization', sql, table, null)));
+    return found;
+  };
+  const indexConditionsWith = async (
+    how: 'as they are' | 'none' | 'without this organization',
+    sql: Prisma.Sql,
+    table: string,
+    column: string | null,
+  ): Promise<string[]> => {
     type Plan = { [k: string]: unknown; Plans?: Plan[] };
     const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
     let found: string[] = [];
     const back = new Error('taken back');
+    const tenantId = how === 'without this organization' ? randomUUID() : org.tenantId;
     const asked = h.owner.$transaction(async (tx) => {
-      await tx.$executeRaw`UPDATE pg_index x SET indisvalid = FALSE FROM pg_class t
+      if (how === 'without this organization') await tx.$executeRawUnsafe(`ANALYZE ${table}`);
+      if (how === 'none')
+        await tx.$executeRaw`DELETE FROM pg_statistic s USING pg_class t WHERE t.oid = s.starelid AND t.relname LIKE ${`${table}%`}`;
+      if (column)
+        await tx.$executeRaw`UPDATE pg_index x SET indisvalid = FALSE FROM pg_class t
         WHERE t.oid = x.indrelid AND t.relname LIKE ${`${table}%`} AND pg_get_indexdef(x.indexrelid) !~ ${`\\m${column}\\M`}`;
       await tx.$executeRaw`UPDATE pg_class SET reltuples = 100000, relpages = 1 WHERE relkind = 'r' AND relname LIKE ${`${table}%`}`;
       await tx.$executeRaw`SET LOCAL enable_seqscan = off`;
       await tx.$executeRaw`SET LOCAL enable_bitmapscan = off`;
       await tx.$executeRaw`SET LOCAL ROLE beatplan_app`;
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${org.tenantId}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
       const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
       const reads = nodes(x!['QUERY PLAN'][0]!.Plan).filter((n) => String(n['Relation Name']).startsWith(table));
       found = reads.map((n) => String(n['Index Cond']));
       throw back;
     });
     await expect(asked).rejects.toBe(back);
-    expect(found.length).toBeGreaterThan(0);
-    return found;
+    expect(found.length, how).toBeGreaterThan(0);
+    return found.map((x) => `${how}${column ? '' : ', all indexes'}: ${x}`);
   };
 
   it('of a person only the positions of the asked day are read, not those of the whole month', async () => {
@@ -243,7 +267,7 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
 
   it('RPT-06 looks for customers around a position, not through all of them', async () => {
     const sql = nearSql([{ lat: 19.99, lng: 73.78 }], 150, Prisma.sql`TRUE`);
-    for (const x of await indexConditions(sql, 'customers', 'lat')) {
+    for (const x of await indexConditions(sql, 'customers', 'lat', { all: true })) {
       expect(x).toMatch(/lat >= /);
       expect(x).toMatch(/lat <= /);
     }
