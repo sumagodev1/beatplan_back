@@ -467,8 +467,9 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
       ((await api(who).get('/views')).body.data.views as View[]).filter((v) => v.system);
     const reader = await views('reader');
     expect(reader.map((v) => v.name).sort()).toEqual([
-      'Customer onboarding and verification',
       'Missed-punch corrections',
+      // the organization of this test calls a customer "Outlet"
+      'Outlet onboarding and verification',
     ]);
     const corrections = reader.find((v) => v.name === 'Missed-punch corrections')!;
     expect([corrections.canEdit, corrections.owner.id, corrections.mine]).toEqual([false, null, false]);

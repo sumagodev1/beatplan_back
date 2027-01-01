@@ -214,13 +214,12 @@ describeDb('Phase 6 — audit additions (§11.9)', () => {
     expect(m.version).toBe(before.version + 1);
     expect(m.configVersion).toBeGreaterThan(before.configVersion);
     expect(m.labels.customer).toMatchObject({ en: 'Doctor' });
-    // the phone user (mobile session, device headers) reads the same terms in Hindi: override hi, else default hi
+    // the phone user (mobile session, device headers) reads the same terms in Hindi: override hi, else override en (P11-B225)
     const f = (await req(h, 'get', '/me/terminology?lang=hi', field).expect(200)).body.data;
     expect(f.language).toBe('hi');
     expect(f.terms.customers).toBe('डॉक्टर');
-    // `customer` has an English override only (PUT = the complete set): Hindi shows the Sumago default
-    const def = (t.terms as { key: string; defaultLabels: { hi?: string } }[]).find((x) => x.key === 'customer');
-    expect(f.terms.customer).toBe(def!.defaultLabels.hi);
+    // `customer` has an English override only (PUT = the complete set): the organization's word wins (P11-B225)
+    expect(f.terms.customer).toBe('Doctor');
     await req(h, 'get', '/me/terminology?lang=fr', field).expect(400);
   });
 

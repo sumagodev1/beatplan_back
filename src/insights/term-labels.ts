@@ -61,3 +61,51 @@ const TITLES: readonly { dashboard: string; widget: WidgetKey; text: TermText }[
 ];
 export const titleTermLabels = (dashboard: string, widget: WidgetKey): TermText | undefined =>
   TITLES.find((t) => t.dashboard === dashboard && t.widget === widget)?.text;
+
+/**
+ * Titles of the standard reports (`renamedTitle`): used only in a language in which the organization chose another word.
+ * Of two texts the first with such a word counts: the plan has a word of its own, and the beat inside it another.
+ * RPT-11 in Hindi and Marathi: "missed" bends with the gender of the word, so it belongs to "काम" and the word stands in
+ * brackets (language check; the delivered names stay).
+ */
+export const REPORT_TERM_LABELS: ReadonlyMap<string, readonly TermText[]> = new Map([
+  ['RPT-01', [T('Daily {{term.attendance}}', 'दैनिक {{term.attendance}}', 'दैनंदिन {{term.attendance}}')]],
+  ['RPT-02', [T('{{term.attendance}} Summary', '{{term.attendance}} सारांश', '{{term.attendance}} सारांश')]],
+  ['RPT-05', [T('{{term.employee}} Activity', '{{term.employee}} गतिविधि', '{{term.employee}} कामकाज')]],
+  [
+    'RPT-08',
+    [
+      T('{{term.beat_plan}} Adherence', '{{term.beat_plan}} पालन', '{{term.beat_plan}} पालन'),
+      T('{{term.beat}} Plan Adherence', '{{term.beat}} प्लान पालन', '{{term.beat}} प्लॅन पालन'),
+    ],
+  ],
+  [
+    'RPT-09',
+    [
+      T(
+        'Planned vs Actual {{term.visits}}',
+        'नियोजित बनाम वास्तविक {{term.visits}}',
+        'नियोजित विरुद्ध प्रत्यक्ष {{term.visits}}',
+      ),
+    ],
+  ],
+  ['RPT-10', [T('{{term.customer}} Coverage', '{{term.customer}} कवरेज', '{{term.customer}} कव्हरेज')]],
+  ['RPT-11', [T('Missed {{term.visits}}', 'छूटा हुआ काम ({{term.visits}})', 'चुकलेले काम ({{term.visits}})')]],
+  ['RPT-12', [T('Unplanned {{term.visits}}', 'अनियोजित {{term.visits}}', 'अनियोजित {{term.visits}}')]],
+  ['RPT-13', [T('{{term.visit}} Outcome Analysis', '{{term.visit}} परिणाम विश्लेषण', '{{term.visit}} निष्कर्ष विश्लेषण')]],
+  ['RPT-14', [T('{{term.employee}} Productivity', '{{term.employee}} उत्पादकता', '{{term.employee}} उत्पादकता')]],
+  ['RPT-15', [T('{{term.task}} Completion', '{{term.task}} पूर्णता', '{{term.task}} पूर्णता')]],
+  ['RPT-16', [T('{{term.team}} Performance', '{{term.team}} प्रदर्शन', '{{term.team}} कामगिरी')]],
+  ['RPT-17', [T('{{term.territory}} Performance', '{{term.territory}} प्रदर्शन', '{{term.territory}} कामगिरी')]],
+  [
+    'RPT-23',
+    [
+      T(
+        '{{term.target}} vs Planned vs Actual vs Gap',
+        '{{term.target}} बनाम नियोजित बनाम वास्तविक बनाम अंतर',
+        '{{term.target}}, नियोजित, प्रत्यक्ष व तफावत',
+      ),
+    ],
+  ],
+  ['RPT-24', [T('{{term.claims}}', '{{term.claims}}', '{{term.claims}}')]],
+]);

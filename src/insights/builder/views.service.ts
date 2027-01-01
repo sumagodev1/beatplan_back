@@ -20,6 +20,7 @@ import {
   StandardViewQuery,
 } from '../../contracts/builder.js';
 import type { SavedReportView } from '../../generated/prisma/client.js';
+import { type Terms, termsOf } from '../../masters/term-text.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { PERM } from '../../rbac/permission-keys.js';
@@ -33,6 +34,7 @@ import { BuilderService, type BuilderContext } from './builder.service.js';
 import { datasetOpen, fieldOpen, loadDatasets } from './catalogue.js';
 import type { Query } from './query-plan.js';
 import { ensureSystemViews, viewName } from './system-views.js';
+import { cutName, VIEW_NAME_MAX } from './view-name.js';
 
 type View = z.input<typeof SavedView>;
 type Standard = z.output<typeof StandardViewQuery>;
@@ -55,6 +57,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Me = BuilderContext & {
   authz: EffectiveAuthz;
   modules: ReadonlySet<string>;
+  /** The organization's words, for the names of system views */
+  terms: Terms;
   roleIds: string[];
   /** report.view.share */
   shares: boolean;
@@ -86,6 +90,7 @@ export class ViewsService {
       ...(await this.builder.context(tx, auth, authz, modules)),
       authz,
       roleIds: authz.roles.map((r) => r.id),
+      terms: await termsOf(tx),
       shares,
       sharesAll: shares && this.access.all(this.access.visible(auth, [[PERM.reportViewShare]])),
       modules,
@@ -175,7 +180,7 @@ export class ViewsService {
     const mine = this.mine(m, row);
     return {
       id: row.id,
-      name: viewName(row, m.language),
+      name: viewName(row, m.language, m.terms),
       source: row.source as View['source'],
       report: row.reportCode,
       query: null,
@@ -628,7 +633,7 @@ export class ViewsService {
         }
         const checked = await this.checked(tx, m, row.source, row.reportCode, query);
         await this.room(tx, m);
-        const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language)));
+        const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language, m.terms)));
         const copy = await tx.savedReportView.create({
           data: {
             tenantId: auth.tenantId,
@@ -645,9 +650,13 @@ export class ViewsService {
     );
   }
 
-  /** The name itself when free, else "Name (2)", "Name (3)", … among the person's views */
-  private async freeName(tx: Tx, m: Me, name: string): Promise<string> {
-    const base = name.slice(0, 110);
+  /**
+   * The name itself when free, else "Name (2)", "Name (3)", … among the person's views; never longer than a typed one
+   * (the organization's word inside the name of a supplied view can be that long alone).
+   */
+  private async freeName(tx: Tx, m: Me, full: string): Promise<string> {
+    const name = cutName(full);
+    const base = cutName(full, VIEW_NAME_MAX - 10);
     const rows = await tx.savedReportView.findMany({
       where: { ownerUserId: m.auth.userId, deletedAt: null, name: { startsWith: base, mode: 'insensitive' } },
       select: { name: true },
@@ -696,7 +705,7 @@ export class ViewsService {
   > {
     const m = await this.me(tx, auth, authz, modules);
     const { row, d } = await this.find(tx, m, id);
-    const name = viewName(row, m.language);
+    const name = viewName(row, m.language, m.terms);
     if (row.source === 'BUILDER') {
       const shown = (await this.maskBuilder(tx, m, row, d!)).query;
       const query = ReportQuery.parse(row.query);
@@ -723,10 +732,10 @@ export class ViewsService {
     id: string,
     input: z.output<typeof SavedViewRun>,
   ): Promise<z.input<typeof SavedViewResult>> {
-    const { row, restricted, language, standard } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const { row, restricted, name, standard } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const m = await this.me(tx, auth, authz, modules);
       const found = await this.find(tx, m, id);
-      const out = { row: found.row, language: m.language };
+      const out = { row: found.row, name: viewName(found.row, m.language, m.terms) };
       if (found.row.source === 'BUILDER') return { ...out, restricted: false, standard: null };
       const masked = await this.maskStandard(tx, m, found.row);
       if (masked.restricted) return { ...out, restricted: true, standard: null };
@@ -738,7 +747,7 @@ export class ViewsService {
     });
     const view = {
       id: row.id,
-      name: viewName(row, language),
+      name,
       source: row.source as View['source'],
       report: row.reportCode,
     };

@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { TERM_CATALOGUE } from '../../prisma/seed-masters.js';
-import { plainText, SHIPPED_TERMS, type Terms, type TermText, withoutTerms, withTerms } from '../masters/term-text.js';
+import { STANDARD_REPORTS } from '../../prisma/seed-reports.js';
+import {
+  plainText,
+  renamedTitle,
+  SHIPPED_TERMS,
+  type Terms,
+  type TermText,
+  withoutTerms,
+  withTerms,
+} from '../masters/term-text.js';
 import { KPI_CATALOGUE } from '../planning/planning-defaults.js';
+import { SYSTEM_VIEWS } from './builder/system-views.js';
 import { DASHBOARD_TEMPLATES } from './dashboards/defaults.js';
-import { CARD_TERM_LABELS, DASHBOARD_TERM_LABELS, KPI_TERM_LABELS, titleTermLabels } from './term-labels.js';
+import {
+  CARD_TERM_LABELS,
+  DASHBOARD_TERM_LABELS,
+  KPI_TERM_LABELS,
+  REPORT_TERM_LABELS,
+  titleTermLabels,
+} from './term-labels.js';
 import { WIDGET_CATALOGUE } from './widgets/catalogue.js';
 
 type Entry = [name: string, labels: Record<string, string>, text: TermText | undefined];
@@ -78,5 +94,61 @@ describe('names of KPIs and cards with the words of the organization (P11-K73)',
       ...stored,
       en: 'Calls to make',
     });
+  });
+});
+
+describe('names of reports and supplied views with the words of the organization (P11-B222)', () => {
+  const LANGUAGES = ['en', 'hi', 'mr'] as const;
+  const named = [
+    ...STANDARD_REPORTS.map((r) => ({
+      name: r.code,
+      labels: r.labels,
+      term: r.term,
+      texts: REPORT_TERM_LABELS.get(r.code),
+    })),
+    ...SYSTEM_VIEWS.map((v) => ({ name: v.key, labels: v.labels, term: null, texts: v.term && [v.term] })),
+  ];
+  const title = (code: string, l: string, words: Record<string, string>) =>
+    renamedTitle(REPORT_TERM_LABELS.get(code)!, l, (key, lang) => words[key] ?? SHIPPED_TERMS[key]![lang as 'en']);
+
+  /** Texts that are on purpose not the delivered name around the word: "missed" would bend with its gender. */
+  const OTHER_TEXT = ['RPT-11 hi', 'RPT-11 mr'];
+
+  it('each text is the delivered name around the word, in each language', () => {
+    const others: string[] = [];
+    expect([...REPORT_TERM_LABELS.keys()].filter((c) => !STANDARD_REPORTS.some((r) => r.code === c))).toEqual([]);
+    for (const { name, labels, term, texts } of named)
+      for (const text of texts ?? []) {
+        // one or the other: `term` would replace the whole name
+        expect(term ?? null, name).toBeNull();
+        expect(plainText(text).en.toLowerCase(), name).toBe(labels.en.toLowerCase());
+        for (const l of LANGUAGES) {
+          const [before, after] = text[l].split(/\{\{term\.\w+\}\}/);
+          if (!labels[l]!.startsWith(before!) || !labels[l]!.endsWith(after!)) others.push(`${name} ${l}`);
+        }
+      }
+    expect(others).toEqual(OTHER_TEXT);
+  });
+
+  it('no name with such a word was forgotten', () => {
+    const words = Object.values(SHIPPED_TERMS).map((t) => t.en.toLowerCase());
+    const forgotten = named.filter(
+      ({ labels, term, texts }) =>
+        !texts && !term && words.some((w) => ` ${labels.en.toLowerCase()} `.includes(` ${w} `)),
+    );
+    expect(forgotten.map((x) => x.name)).toEqual([]);
+  });
+
+  it('only a word that is another one changes a name; the plan goes before the beat inside it', () => {
+    for (const code of REPORT_TERM_LABELS.keys()) for (const l of LANGUAGES) expect(title(code, l, {})).toBeNull();
+    expect(title('RPT-08', 'en', { beat: 'Route' })).toBe('Route Plan Adherence');
+    expect(title('RPT-08', 'en', { beat: 'Route', beat_plan: 'Journey Plan' })).toBe('Journey Plan Adherence');
+    expect(title('RPT-09', 'en', { visits: 'Doctor Calls' })).toBe('Planned vs Actual Doctor Calls');
+    expect(title('RPT-16', 'mr', { team: 'पथक' })).toBe('पथक कामगिरी');
+    expect(title('RPT-11', 'hi', { visits: 'जॉब' })).toBe('छूटा हुआ काम (जॉब)');
+    expect(title('RPT-11', 'mr', { visits: 'जॉब' })).toBe('चुकलेले काम (जॉब)');
+    expect(title('RPT-11', 'en', { visits: 'Jobs' })).toBe('Missed Jobs');
+    // a language of the organization without texts of its own reads the English one
+    expect(title('RPT-10', 'gu', { customer: 'Outlet' })).toBe('Outlet Coverage');
   });
 });

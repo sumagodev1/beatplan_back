@@ -55,7 +55,8 @@ describeDb('Phase 11 — KPI names and card titles follow the terminology', () =
   afterAll(() => h?.close());
 
   it('every answer with a KPI name or a title has the word; another organization keeps its own', async () => {
-    const labels = { en: 'Planned doctor calls', hi: 'नियोजित मुलाकातें', mr: 'नियोजित भेटी' };
+    // no Marathi word was given: the organization's English one, not the platform's (P11-B225)
+    const labels = { en: 'Planned doctor calls', hi: 'नियोजित मुलाकातें', mr: 'नियोजित Doctor Calls' };
     expect((await kpi('planned_visits')).labels).toEqual(labels);
     expect((await kpi('planned_visits', other)).labels.en).toBe('Planned visits');
     expect(await storedLabels('planned_visits')).toMatchObject({ en: 'Planned visits', hi: 'नियोजित विज़िट' });
@@ -124,8 +125,8 @@ describeDb('Phase 11 — KPI names and card titles follow the terminology', () =
     await rename({ visits: { en: 'Trips' } });
     expect((await kpi('planned_visits')).labels).toEqual({
       en: 'Visits in the plan',
-      hi: 'नियोजित विज़िट',
-      mr: 'नियोजित भेटी',
+      hi: 'नियोजित Trips',
+      mr: 'नियोजित Trips',
     });
     expect((await kpi('missed_visits')).labels.en).toBe('Missed trips');
     // the words that were taken back count no more

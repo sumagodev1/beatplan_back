@@ -6,6 +6,7 @@ import { AppError } from '../common/errors/app-error.js';
 import type { TerminologyPutRequest } from '../contracts/masters.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { TenantConfigService } from '../tenants/tenant-config.service.js';
+import { wordOf, wordsOf } from './term-text.js';
 
 type Labels = { en?: string; hi?: string; mr?: string };
 const asLabels = (v: unknown): Labels => (v && typeof v === 'object' ? v : {});
@@ -54,7 +55,7 @@ export class TerminologyService {
           group: t.groupKey,
           defaultLabels: def,
           labels: o,
-          effective: { en: o?.en ?? def.en, hi: o?.hi ?? def.hi, mr: o?.mr ?? def.mr },
+          effective: wordsOf(o, def),
         };
       }),
     };
@@ -62,7 +63,7 @@ export class TerminologyService {
 
   /**
    * Effective terms for the signed-in person (§11.9, P6-B6) — any authenticated user of the organization.
-   * Label in `lang`: override[lang] → default[lang] → override.en → default.en → key.
+   * Label in `lang`: override[lang] → override.en → default[lang] → default.en → key (`wordOf`).
    */
   async mine(auth: AuthContext, lang: 'en' | 'hi' | 'mr') {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
@@ -71,8 +72,8 @@ export class TerminologyService {
       const terms: Record<string, string> = {};
       const all: Record<string, Labels> = {};
       for (const x of v.terms) {
-        terms[x.key] = x.labels?.[lang] ?? x.defaultLabels[lang] ?? x.labels?.en ?? x.defaultLabels.en ?? x.key;
-        all[x.key] = Object.fromEntries(Object.entries(x.effective).filter(([, l]) => !!l));
+        terms[x.key] = wordOf(x.labels, x.defaultLabels, lang) ?? x.key;
+        all[x.key] = x.effective;
       }
       return {
         language: lang,

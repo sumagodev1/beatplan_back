@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { ReportDefinition as Row } from '../../generated/prisma/client.js';
 import { logger } from '../../common/logging/logger.js';
+import { renamedTitle, type Terms, termsOf, wordOf } from '../../masters/term-text.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
+import { REPORT_TERM_LABELS } from '../term-labels.js';
 import { ReportDatasets, type TextSource } from './report-datasets.js';
 import type { ChartDef, ColumnDef, DetailDef, FilterDef, Labels, Preset, ReportDef } from './report-types.js';
 
@@ -116,6 +118,7 @@ export class ReportTexts {
     private readonly lists: ReadonlyMap<string, ReadonlyMap<string, string>>,
     private readonly workflows: ReadonlyMap<string, ReadonlyMap<string, string>>,
     private readonly others: ReadonlyMap<string, ReadonlyMap<string, string>>,
+    private readonly words: Terms | null,
   ) {}
 
   static async load(
@@ -159,6 +162,7 @@ export class ReportTexts {
       lists,
       await ReportTexts.states(tx, language, [...new Set(fields.flatMap((c) => c.workflow ?? []))]),
       others,
+      defs.some((d) => REPORT_TERM_LABELS.has(d.code)) ? await termsOf(tx) : null,
     );
   }
 
@@ -185,9 +189,16 @@ export class ReportTexts {
     return (l && ((l as Record<string, string | undefined>)[language] || l.en)) || '';
   }
 
+  /** The name of a report, everywhere it is shown: with the organization's words inside (P11-K73). */
+  title(def: Pick<ReportDef, 'code' | 'labels' | 'term'>): string {
+    const texts = REPORT_TERM_LABELS.get(def.code);
+    const renamed = this.words && texts ? renamedTitle(texts, this.language, this.words) : null;
+    return renamed ?? this.text(def.labels, def.term);
+  }
+
   text(l: Partial<Labels>, term?: string | null): string {
     const own = term ? this.own.get(term) : undefined;
-    return ReportTexts.pick(own, this.language) || ReportTexts.pick(l, this.language);
+    return wordOf(own, l, this.language) ?? '';
   }
 
   /** Codes → texts of a column or filter: the data of the organization and the texts of the definition. */

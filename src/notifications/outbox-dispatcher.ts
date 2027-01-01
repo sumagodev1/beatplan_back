@@ -9,6 +9,7 @@ import {
 import { APP_CONFIG } from '../config/config.module.js';
 import { type AppConfig, jobsEnabled } from '../config/config.schema.js';
 import type { NotificationRequest } from '../contracts/notifications.js';
+import { wordsOf } from '../masters/term-text.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { CATALOGUE_BY_KEY, resolveTemplateKey, SECURITY_ALERT_REASONS, scalar } from './catalogue.js';
 import { deviceLabel } from './notification-format.js';
@@ -399,11 +400,12 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
    * term, else its workflow's name, else the key in words. Never the request title (a person's name + codes).
    */
   private async entityLabel(tx: Tx, entityKey: string): Promise<Record<string, string>> {
-    const [t] = await tx.$queryRaw<{ labels: Record<string, string> | null }[]>`
-      SELECT COALESCE(c.labels, '{}'::jsonb) || COALESCE(t.labels, '{}'::jsonb) AS labels FROM terminology_terms c
+    const [t] = await tx.$queryRaw<{ own: Record<string, string> | null; platform: Record<string, string> | null }[]>`
+      SELECT t.labels AS own, c.labels AS platform FROM terminology_terms c
         LEFT JOIN tenant_terminology t ON t.term_key = c.key AND t.deleted_at IS NULL
        WHERE c.key = ${entityKey}`;
-    const wf = t?.labels
+    const words = t && wordsOf(t.own, t.platform);
+    const wf = words
       ? null
       : await tx.workflowDefinition.findFirst({
           where: { key: entityKey, isPublished: true },
@@ -411,7 +413,7 @@ export class OutboxDispatcher implements OnApplicationBootstrap, OnModuleDestroy
           select: { labels: true },
         });
     const labels = Object.fromEntries(
-      Object.entries((t?.labels ?? wf?.labels ?? {}) as Record<string, unknown>).filter(
+      Object.entries((words ?? wf?.labels ?? {}) as Record<string, unknown>).filter(
         (e): e is [string, string] => typeof e[1] === 'string' && !!e[1],
       ),
     );

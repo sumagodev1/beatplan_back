@@ -5,6 +5,7 @@ import { AppError } from '../../common/errors/app-error.js';
 import { parseOrThrow } from '../../common/validation/parse.js';
 import { ExportReportRequest } from '../../contracts/insights.js';
 import { type DataScope, Prisma } from '../../generated/prisma/client.js';
+import { wordOf } from '../../masters/term-text.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import { ScopeService, seesAll, storedScope, type Visible } from '../../rbac/scope.service.js';
@@ -254,7 +255,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     };
     return {
       definition,
-      title: report.texts.text(def.labels, def.term) || def.code,
+      title: report.texts.title(def) || def.code,
       columns: report.run.columns.flatMap((c) => this.columns(report, c)),
       filters: asked.filters as Prisma.InputJsonObject,
       info: [
@@ -818,7 +819,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     });
     const of = (k: string) => {
       const l = rows.find((r) => r.key === k)?.labels as Record<string, string> | undefined;
-      return l?.[locale] || l?.en || undefined;
+      return wordOf(l, null, locale);
     };
     return { customer: of('customer'), beat: of('beat') };
   }
