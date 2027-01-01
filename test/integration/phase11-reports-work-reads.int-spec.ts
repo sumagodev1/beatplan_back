@@ -23,7 +23,7 @@ const week = (today: string) => {
 const REPORTS = ['RPT-14', 'RPT-15', 'RPT-16', 'RPT-17', 'RPT-18', 'RPT-21', 'RPT-23', 'RPT-24'];
 /** Reports that have this filter; without an entry all of them */
 const ONLY: Record<string, string[]> = {
-  'one person': ['RPT-15', 'RPT-18', 'RPT-24'],
+  'one person': ['RPT-14', 'RPT-15', 'RPT-18', 'RPT-21', 'RPT-23', 'RPT-24'],
   'one customer': ['RPT-15'],
   '50 people': REPORTS.filter((x) => x !== 'RPT-21'),
   'the top node': REPORTS.filter((x) => x !== 'RPT-21'),
@@ -260,8 +260,8 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     return new Map(rows.map((r) => [r.t, r.n]));
   };
 
-  /** Without statistics these read a tree of 400 nodes again for each person (about a second for 2 100): times all rows */
-  const TREE_AGAIN: Partial<Record<string, number>> = { 'RPT-14': 5, 'RPT-23': 9 };
+  /** Without statistics this reads a tree of 400 nodes again for each person (about a second for 2 100): times all rows */
+  const TREE_AGAIN: Partial<Record<string, number>> = { 'RPT-14': 5 };
 
   /** Statistics of all tables gone, as after an import into a new database, and nobody makes new ones meanwhile */
   const forget = async () => {

@@ -306,6 +306,67 @@ describeDb('Phase 11 B6c — RPT-23 Target vs Planned vs Actual vs Gap', () => {
     expect(new Set(found.rows.map((x) => (x.cells.subject as Subject).name))).toEqual(new Set(['North']));
   });
 
+  it('for one person: the targets of that person, no node, no totals; the file is the same (P11-B214)', async () => {
+    const all = await run();
+    const of = (x: Line) => x.cells.subject as Subject;
+    const people = [...new Map(all.rows.filter((x) => of(x).kind === 'USER').map((x) => [of(x).id, of(x)])).values()];
+    expect(people.length).toBeGreaterThan(1);
+    const empty = VALUES.map(() => null);
+    for (const { id, name } of people) {
+      const own = all.rows.filter((x) => of(x).id === id);
+      const filters = { userId: id };
+      const r = await run({ filters });
+      expect(r.rows, name).toEqual(own);
+      expect(r.pagination.total).toBe(own.length);
+      // one type only would be a total of a chosen node: a person has none
+      expect(VALUES.map((k) => r.totals.cells[k] ?? null)).toEqual(empty);
+      const file = await reportFile(h, exporter(), 'RPT-23', { filters: { period: WEEK, ...filters } } as object, 1);
+      expect(file.rows.map((x) => x.cells)).toEqual(own.map((x) => x.cells));
+      // in their own node, where the totals of the node would stand; in the other one nobody
+      const nodes = await Promise.all(
+        [o.f.nodes.north, o.f.nodes.south].map((nodeId) => run({ filters: { ...filters, nodeId } })),
+      );
+      expect(nodes.map((x) => x.rows.length).sort()).toEqual([0, own.length].sort());
+      for (const x of nodes) {
+        expect(VALUES.map((k) => x.totals.cells[k] ?? null)).toEqual(empty);
+        expect(x.totals.cells.subject ?? null).toBeNull();
+      }
+    }
+    // a level names nodes: together with a person there is no row
+    const { levelId } = await h.owner.hierarchyNode.findUniqueOrThrow({ where: { id: o.f.nodes.north } });
+    const level = await h.owner.hierarchyLevel.findUniqueOrThrow({ where: { id: levelId } });
+    expect((await run({ filters: { userId: people[0]!.id, level: [level.key] } })).rows).toEqual([]);
+    // somebody outside the scope is not there
+    const inside = new Set((await run({}, 'north')).rows.map((x) => of(x).id));
+    const hidden = people.find((x) => !inside.has(x.id))!;
+    expect((await post({ filters: { userId: hidden.id } }, 'north')).status).toBe(404);
+  });
+
+  it('RPT-14 for one person keeps the achievement of their own target, in the row and the totals (P11-B214)', async () => {
+    const ask = async (filters: object) => {
+      const r = await h
+        .http()
+        .post('/api/v1/reports/RPT-14/run')
+        .set(s.admin!.headers)
+        .send({
+          columns: ['person', 'completed_visits', 'target_achievement_pct'],
+          sort: { key: 'person', dir: 'ASC' },
+          filters: { period: WEEK, target_type: [types.visits], ...filters },
+          pageSize: 100,
+        });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.data as Run;
+    };
+    const all = await ask({});
+    const reached = all.rows.filter((x) => x.cells.target_achievement_pct !== null);
+    expect(reached.length).toBeGreaterThan(0);
+    for (const row of all.rows) {
+      const r = await ask({ userId: (row.cells.person as Subject).id });
+      expect(r.rows).toEqual([row]);
+      expect(r.totals.cells.target_achievement_pct).toEqual(row.cells.target_achievement_pct);
+    }
+  });
+
   it('the scope of the caller: a viewer of North sees North and its people, with their values', async () => {
     const r = await run({}, 'north');
     const names = new Set(r.rows.map((x) => (x.cells.subject as Subject).name));

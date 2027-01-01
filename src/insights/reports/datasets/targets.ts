@@ -9,6 +9,7 @@ import { periodBounds } from '../../../planning/period-math.js';
 import { targetValuesSql } from '../../../planning/target-workflow.js';
 import { TargetsService } from '../../../planning/targets.service.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../../../prisma/without-nested-loops.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import { textIn } from '../../kpi/definitions.js';
 import { FigureReader } from '../../kpi/figure-reader.js';
@@ -79,7 +80,8 @@ export class TargetReports implements OnModuleInit {
     if (!period) return [];
     const pairs = await this.pairs(tx, run, period.id, codes(run.own.target_type), o.q, sort.dir);
     const nodes = unique(pairs).flatMap((p) => (p.kind === 'NODE' ? [p.id] : []));
-    if (run.filters.nodeId) nodes.push(run.filters.nodeId);
+    if (run.filters.nodeId && !run.filters.userId) nodes.push(run.filters.nodeId);
+    if (!nodes.length) return [];
     const open = this.access.person(run.open, Prisma.sql`u.id`, run.c.today);
     const who = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE ${open})`;
     return this.reader.peopleBelow(tx, REPORTING_TREE, [...new Set(nodes)], run.days, who);
@@ -108,8 +110,9 @@ export class TargetReports implements OnModuleInit {
     const shown = pairs.slice(start, start + o.pageSize);
     const end = start + shown.length;
     const subjects = unique(shown.map((p) => ({ kind: p.kind, id: p.id })));
-    const node = run.filters.nodeId;
-    // with a chosen node the totals are that node's own figures (§4.2c), never the sum of the rows; one unit only
+    // with a chosen node the totals are that node's own figures (§4.2c), never the sum of the rows; one unit only. With a
+    // chosen person there are none: the row says it all, and the node's figures are not that person's
+    const node = run.filters.userId ? undefined : run.filters.nodeId;
     const one = new Set(pairs.map((p) => p.type)).size === 1 ? pairs[0]!.type : null;
     const whose: Subject | null = node && one ? { kind: 'NODE', id: node } : null;
     const asked =
@@ -240,45 +243,59 @@ export class TargetReports implements OnModuleInit {
     const typed = types ? Prisma.sql`AND x.type_code = ANY(${types}::text[])` : Prisma.empty;
     const levels = codes(run.own.level);
     const node = run.filters.nodeId ?? null;
+    const person = run.filters.userId ?? null;
     const today = run.c.today;
     // the scope of the figures (and the caller's own node), on the day of the run: the check of a file says the same
     // (IS TRUE: as a finished list. As a join, without statistics, each person was compared with everybody in the scope)
     const opens = (col: Prisma.Sql, kind: 'NODE' | 'USER') =>
       Prisma.sql`(${kind === 'NODE' ? this.access.target(run.open, col, today) : this.access.person(run.open, col, today)}) IS TRUE`;
-    const path = (id: Prisma.Sql) => Prisma.sql`(
-      SELECT string_agg(lower(an.name) || chr(1) || an.id::text, chr(2) ORDER BY hc.depth DESC)
-        FROM hierarchy_closure hc JOIN hierarchy_nodes an ON an.id = hc.ancestor_id
-       WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id = ${id})`;
     const search = q ? `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
     const found = (name: Prisma.Sql, code: Prisma.Sql) =>
       search ? Prisma.sql`AND (${name} ILIKE ${search} OR ${code} ILIKE ${search})` : Prisma.empty;
-    const place = Prisma.sql`(SELECT a.node_id FROM node_user_assignments a
-       WHERE a.user_id = u.id AND a.tree_key = ${REPORTING_TREE} AND a.is_primary AND a.effective_from <= ${today}::date
-         AND (a.effective_to IS NULL OR a.effective_to >= ${today}::date)
-       ORDER BY a.effective_from DESC, a.created_at DESC LIMIT 1)`;
     const nodes = Prisma.sql`
-      SELECT 'NODE' AS kind, n.id::text AS id, x.type_code AS type, ${path(Prisma.sql`n.id`)} AS path, 0 AS k, lower(n.name) AS name
+      SELECT 'NODE' AS kind, n.id, x.type_code AS type, 0 AS k, lower(n.name) AS name
         FROM (${targetValuesSql('NODE', null, which)}) x JOIN hierarchy_nodes n ON n.id = x.id
        JOIN hierarchy_levels l ON l.id = n.level_id
        WHERE ${opens(Prisma.sql`n.id`, 'NODE')} ${typed}
          ${levels ? Prisma.sql`AND l.key = ANY(${levels}::text[])` : Prisma.empty}
-         ${node ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${node}::uuid AND c.descendant_id = n.id)` : Prisma.empty}
+         ${person ? Prisma.sql`AND FALSE` : Prisma.empty}
          ${found(Prisma.sql`n.name`, Prisma.sql`n.code`)}`;
-    // a level chosen names nodes: people have none
+    // a level chosen names nodes: people have none; a person chosen is no node
     const people = levels
       ? Prisma.empty
       : Prisma.sql`UNION ALL
-      SELECT 'USER', u.id::text, x.type_code, ${path(place)}, 1, lower(u.full_name)
+      SELECT 'USER', u.id, x.type_code, 1, lower(u.full_name)
         FROM (${targetValuesSql('USER', null, which)}) x JOIN users u ON u.id = x.id
        WHERE ${opens(Prisma.sql`u.id`, 'USER')} ${typed}
-         ${node ? Prisma.sql`AND EXISTS (SELECT 1 FROM hierarchy_closure c WHERE c.ancestor_id = ${node}::uuid AND c.descendant_id = ${place})` : Prisma.empty}
+         ${person ? Prisma.sql`AND u.id = ${person}::uuid` : Prisma.empty}
          ${found(Prisma.sql`u.full_name`, Prisma.sql`u.employee_code`)}`;
     const order = Prisma.raw(dir === 'DESC' ? 'DESC' : 'ASC');
-    return tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string; type: string }[]>`
-      SELECT s.kind, s.id, s.type FROM (${nodes} ${people}) s
+    // places and paths are read once for all subjects, not subject by subject: 20 000 people took 17 to 36 s
+    return withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<{ kind: 'NODE' | 'USER'; id: string; type: string }[]>`
+      WITH found AS MATERIALIZED (${nodes} ${people}),
+      placed AS MATERIALIZED (
+        SELECT DISTINCT ON (a.user_id) a.user_id, a.node_id FROM node_user_assignments a
+         WHERE a.user_id IN (SELECT f.id FROM found f WHERE f.kind = 'USER') AND a.tree_key = ${REPORTING_TREE} AND a.is_primary
+           AND a.effective_from <= ${today}::date AND (a.effective_to IS NULL OR a.effective_to >= ${today}::date)
+         ORDER BY a.user_id, a.effective_from DESC, a.created_at DESC),
+      listed AS MATERIALIZED (
+        SELECT f.*, CASE f.kind WHEN 'NODE' THEN f.id ELSE p.node_id END AS at
+          FROM found f LEFT JOIN placed p ON p.user_id = f.id),
+      paths AS MATERIALIZED (
+        SELECT hc.descendant_id AS id,
+               string_agg(lower(an.name) || chr(1) || an.id::text, chr(2) ORDER BY hc.depth DESC) AS path
+          FROM hierarchy_closure hc JOIN hierarchy_nodes an ON an.id = hc.ancestor_id
+         WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id IN (SELECT l.at FROM listed l)
+         GROUP BY hc.descendant_id)
+      SELECT s.kind, s.id::text, s.type FROM listed s
+        LEFT JOIN paths ON paths.id = s.at
         LEFT JOIN (SELECT v.code, v.sort_order FROM master_values v JOIN master_lists ml ON ml.id = v.list_id
                     WHERE ml.key = 'target_type' AND ml.deleted_at IS NULL AND v.deleted_at IS NULL) tt ON tt.code = s.type
-       ORDER BY s.path ${order} NULLS LAST, s.k ${order}, s.name ${order}, s.id ${order}, tt.sort_order, s.type`;
+       ${node ? Prisma.sql`WHERE s.at IN (SELECT c.descendant_id FROM hierarchy_closure c WHERE c.ancestor_id = ${node}::uuid)` : Prisma.empty}
+       ORDER BY paths.path ${order} NULLS LAST, s.k ${order}, s.name ${order}, s.id::text ${order}, tt.sort_order, s.type`,
+    );
   }
 
   /** SUBJECT cells: code and name; a removed node or a person who left is inactive. */

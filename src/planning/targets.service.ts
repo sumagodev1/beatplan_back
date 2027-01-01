@@ -26,6 +26,7 @@ import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { readMeta } from '../insights/kpi/definitions.js';
 import { targetUnit, unitSources } from '../insights/kpi/target-unit.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../prisma/without-nested-loops.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { KpiEngine, type KpiDef, type Measures, type Subject, subjectKey } from './kpi-engine.js';
@@ -1293,8 +1294,12 @@ export class TargetsService implements OnModuleInit {
       const ids = subjects.filter((x) => x.kind === kind).map((x) => x.id);
       if (!ids.length) continue;
       const which = Prisma.sql`t.period_id = ${period.id}::uuid`;
-      const rows = await tx.$queryRaw<{ type_code: string; id: string; v: Prisma.Decimal }[]>`
-        SELECT type_code, id::text AS id, v FROM (${targetValuesSql(kind, ids, which)}) x ORDER BY type_code, id`;
+      // the shares of all targets are read once, not for each target again
+      const rows = await withoutNestedLoops(
+        tx,
+        () => tx.$queryRaw<{ type_code: string; id: string; v: Prisma.Decimal }[]>`
+        SELECT type_code, id::text AS id, v FROM (${targetValuesSql(kind, ids, which)}) x ORDER BY type_code, id`,
+      );
       const targets = new Map<string, { typeCode: string; value: number | null }[]>();
       for (const r of rows)
         if (!typeCodes || typeCodes.includes(r.type_code))

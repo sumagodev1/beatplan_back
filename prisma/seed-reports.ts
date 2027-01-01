@@ -852,7 +852,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     viewKeys: ['visit.record.view'],
     dataset: 'performance.people',
     defaultSort: { key: 'visit_adherence_pct', dir: 'DESC' },
-    pickers: ['NODE', 'TERRITORY_NODE', 'TEAM'],
+    pickers: ['NODE', 'TERRITORY_NODE', 'TEAM', 'EMPLOYEE'],
     columns: [PERSON, ...PERFORMANCE],
     filters: [TARGET_TYPE, MIN_PLANNED],
     tiles: ['visit_adherence_pct', 'productive_visit_pct', 'coverage_pct'],
@@ -1007,9 +1007,9 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     labels: L('Audit Trail', 'ऑडिट ट्रेल', 'ऑडिट नोंदी'),
     // below the whole organization a scope opens the entries by or about its people; report.standard.view counts too
     descriptions: L(
-      'Shows entries by or about people in your area. Exact locations, phone numbers and e-mail addresses are hidden.',
-      'आपके क्षेत्र के लोगों द्वारा या उनके बारे में प्रविष्टियाँ दिखाता है। सटीक स्थान, फ़ोन नंबर और ई-मेल पते छिपे रहते हैं।',
-      'तुमच्या क्षेत्रातील लोकांनी केलेल्या किंवा त्यांच्याबद्दलच्या नोंदी दाखवते. अचूक ठिकाणे, फोन नंबर आणि ई-मेल पत्ते लपवलेले असतात.',
+      'Shows entries by or about people in your area. Exact locations, phone numbers and e-mail addresses are hidden. The employee filter finds what that person did.',
+      'आपके क्षेत्र के लोगों द्वारा या उनके बारे में प्रविष्टियाँ दिखाता है। सटीक स्थान, फ़ोन नंबर और ई-मेल पते छिपे रहते हैं। कर्मचारी फ़िल्टर उस व्यक्ति के किए काम दिखाता है।',
+      'तुमच्या क्षेत्रातील लोकांनी केलेल्या किंवा त्यांच्याबद्दलच्या नोंदी दाखवते. अचूक ठिकाणे, फोन नंबर आणि ई-मेल पत्ते लपवलेले असतात. कर्मचारी फिल्टर त्या व्यक्तीने केलेल्या कृती दाखवतो.',
     ),
     group: 'audit',
     // the audit trail belongs to no module of its own: that of the reports is enough
@@ -1018,7 +1018,8 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     exportKeys: ['audit.log.export'],
     dataset: 'audit.entries',
     defaultSort: { key: 'time', dir: 'DESC' },
-    pickers: [],
+    // the person who acted
+    pickers: ['EMPLOYEE'],
     columns: [
       col('time', 'DATETIME', L('Time', 'समय', 'वेळ')),
       col('actor', 'TEXT', L('Actor', 'करने वाला', 'करणारा')),
@@ -1101,7 +1102,7 @@ export const B6C_REPORTS: readonly SeedReport[] = [
     dataset: 'targets.achievement',
     // the rows are the subjects with a target in force, in tree order: no other order (§4.2)
     defaultSort: { key: 'subject', dir: 'ASC' },
-    pickers: ['NODE'],
+    pickers: ['NODE', 'EMPLOYEE'],
     columns: [
       col('subject', 'SUBJECT', L('Node or employee', 'नोड या कर्मचारी', 'नोड किंवा कर्मचारी')),
       col('target_type', 'LABEL', L('Target type', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार'), {

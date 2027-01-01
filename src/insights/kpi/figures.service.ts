@@ -399,7 +399,9 @@ export class FiguresService {
       const subject = await this.access.subject(tx, c.auth, s);
       const at = subject.subject;
       if (rows?.tree && at.kind === 'NODE' && at.treeKey !== rows.tree) continue;
-      const chosen = o.card && subject.own ? undefined : input.filters;
+      // a report narrowed to myself, when only I am open to me, is my own row (P11-B205 point 4)
+      const myself = !!rows && subject.own && onlyPerson(input.filters, c.auth.userId);
+      const chosen = (o.card && subject.own) || myself ? undefined : input.filters;
       const { filters, error } = this.access.filters(chosen, subject);
       if (bare) {
         let open = false;
@@ -1156,6 +1158,12 @@ function sorted(f: KpiFormula | null): unknown {
 
 /** Why a figure or a point of a trend has no value. WEB_ONLY is a reason of comparisons alone: these two always count. */
 const reasonOf = ({ reason }: Cell) => (reason === undefined || reason === 'WEB_ONLY' ? 'NO_BASE' : reason);
+
+/** The one filter is this person. */
+const onlyPerson = (filters: AskInput['filters'], id: string): boolean => {
+  const given = Object.entries(filters ?? {}).filter(([, v]) => v !== undefined);
+  return given.length === 1 && given[0]![0] === 'userId' && given[0]![1] === id;
+};
 
 /** A key of `madeAfterClosure`: the row (or TOTAL) in one closed week (also the days of its trend). */
 const lateKey = (key: string, periodId: string) => `${key}|${periodId}`;

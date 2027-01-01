@@ -11,17 +11,28 @@ import type { Tx } from './prisma.service.js';
  * For each of the many a merge join goes back and reads on to the next row that counts, which can be the end of the table
  * (without statistics: 50 people joined with the tree read it up to 350 times).
  */
-export async function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>, o: { hashOnly?: boolean } = {}): Promise<T> {
-  await tx.$executeRaw`SAVEPOINT without_loops`;
+export function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>, o: { hashOnly?: boolean } = {}): Promise<T> {
+  return without(tx, ['enable_nestloop', ...(o.hashOnly ? ['enable_mergejoin'] : [])], ask);
+}
+
+/**
+ * Runs `ask` so that rows asked for in the order of an index are read by this index. ORDER BY alone does not say so:
+ * where PostgreSQL expects one row, sorting costs nothing, and it takes any index and sorts what may be all rows of an
+ * organization, again for each row outside. A sort that no index saves is still made.
+ */
+export function inIndexOrder<T>(tx: Tx, ask: () => Promise<T>): Promise<T> {
+  return without(tx, ['enable_sort'], ask);
+}
+
+async function without<T>(tx: Tx, ways: string[], ask: () => Promise<T>): Promise<T> {
+  await tx.$executeRaw`SAVEPOINT without_ways`;
   try {
-    await tx.$executeRaw`SET LOCAL enable_nestloop = off`;
-    if (o.hashOnly) await tx.$executeRaw`SET LOCAL enable_mergejoin = off`;
-    // a nested loop that cannot be avoided gets a very high cost, for which PostgreSQL would compile the statement first
-    await tx.$executeRaw`SET LOCAL jit = off`;
+    // jit: a way that cannot be avoided gets a very high cost, for which PostgreSQL would compile the statement first
+    await tx.$executeRaw`SELECT set_config(way, 'off', true) FROM unnest(${[...ways, 'jit']}::text[]) AS way`;
     return await ask();
   } finally {
     // a rollback, not only a release: that would keep the setting. A lost connection has nothing left to undo
-    await tx.$executeRaw`ROLLBACK TO SAVEPOINT without_loops`.catch(() => undefined);
-    await tx.$executeRaw`RELEASE SAVEPOINT without_loops`.catch(() => undefined);
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT without_ways`.catch(() => undefined);
+    await tx.$executeRaw`RELEASE SAVEPOINT without_ways`.catch(() => undefined);
   }
 }

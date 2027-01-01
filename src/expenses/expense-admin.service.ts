@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { z } from 'zod';
 import { AuditService } from '../common/audit/audit.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -22,6 +22,7 @@ import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ScopeService } from '../rbac/scope.service.js';
+import { EXPENSES_MODULE } from './expenses.service.js';
 
 type In<T extends z.ZodType> = z.output<T>;
 const num = (d: Prisma.Decimal | null) => (d == null ? null : Number(d));
@@ -31,7 +32,7 @@ const MAX_EXPORT_DAYS = 366;
 
 /** PHASE9_CONTRACT §8 — expense policies (versioned) and exports (profiles are master data). */
 @Injectable()
-export class ExpenseAdminService {
+export class ExpenseAdminService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly scope: ScopeService,
@@ -39,6 +40,21 @@ export class ExpenseAdminService {
     private readonly outbox: OutboxService,
     private readonly files: FilesService,
   ) {}
+
+  onModuleInit(): void {
+    this.files.parents.exports.set('expenses', {
+      module: EXPENSES_MODULE,
+      permission: PERM.expClaimExport,
+      covers: async (tx, v, jobId) => {
+        const [r] = await tx.$queryRaw<{ open: boolean }[]>`
+          SELECT NOT EXISTS (SELECT 1 FROM expense_claims c
+                              WHERE c.id = ANY(e.claim_ids)
+                                AND (${this.scope.sql(v, Prisma.sql`c.user_id`)}) IS NOT TRUE) AS open
+            FROM expense_exports e WHERE e.export_job_id = ${jobId}::uuid`;
+        return r?.open === true;
+      },
+    });
+  }
 
   // ───────────────────────────── policies ─────────────────────────────
 

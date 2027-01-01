@@ -417,6 +417,7 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
     // ── import pass ──
     if (j.partial) await this.importChunked(j, h, run, today);
     else if (!(await this.importAtomic(j, h, run, today))) return;
+    await this.refreshStatistics(run);
     const now = new Date();
     await this.prisma.withTenant(tenantId, async (tx) => {
       await this.own(tx, run, { status: 'DONE', finishedAt: now, leaseUntil: null });
@@ -601,6 +602,17 @@ export class ImportRunner implements OnApplicationBootstrap, OnModuleDestroy {
       clearInterval(timer);
       await last;
     };
+  }
+
+  /**
+   * Statistics of the tables that a large import filled (import_analyze, migration 20270307200000), before the job says
+   * DONE: a new organization is expected with one row until then, and its lists time out. In a statement of its own, as
+   * ANALYZE keeps its lock to the end of a transaction. Everything is imported already: a failure only costs time later.
+   */
+  private async refreshStatistics(run: Run): Promise<void> {
+    await this.prisma.client.$queryRaw`SELECT import_analyze()`.catch((e: unknown) => {
+      logger.warn({ err: e, jobId: run.jobId }, 'statistics after an import not refreshed');
+    });
   }
 
   private async finish(run: Run, data: Prisma.ImportJobUpdateManyMutationInput) {
