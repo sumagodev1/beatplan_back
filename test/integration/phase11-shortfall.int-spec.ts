@@ -466,7 +466,8 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     const versions = await h.owner.kpiVersion.findMany({ where: { tenantId, kpiId: kpi.id } });
     const turn = async (direction: string) => {
       for (const v of versions)
-        await h.owner.$executeRaw`UPDATE kpi_versions SET definition = definition || ${JSON.stringify({ direction })}::jsonb
+        await h.owner
+          .$executeRaw`UPDATE kpi_versions SET definition = definition || ${JSON.stringify({ direction })}::jsonb
                                    WHERE id = ${v.id}::uuid`;
     };
     const was = (versions[0]!.definition as { direction: string }).direction;

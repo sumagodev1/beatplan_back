@@ -92,9 +92,10 @@ export function fallsBehind(
 
 /**
  * Target shortfall notices (PHASE11_CONTRACT §8.6, GAPS P9-B2), step `shortfall` of `insights.facts` at 08:00 organization
- * time. For every target in force of a running week or month (a subject and a target type with a KPI, not one
- * where lower is better): the owner (the person of a share; the people placed at the node of a node target) and their
- * manager get `target.shortfall` once per target and period, when the recipient's policy (`targets.shortfall*`, organization → role → employee) says so.
+ * time. For every target in force of a running week or month (a subject and a target type with a KPI, not one where
+ * lower is better): the owner (the person of a share; the people placed at the node of a node target) and their manager
+ * get `target.shortfall` once per target and period, when the recipient's policy (`targets.shortfall*`, organization →
+ * role → employee) says so.
  * Each recipient is asked with their own keys and scope on the day (`TargetFigures`, the same figures as the screen):
  * nobody who has left or is suspended, nobody the subject is not open to, and nobody for whom people are left out of the
  * figure (§2.8b, v2.5). The notice row and its outbox row are written in one transaction (no loss, no double).
