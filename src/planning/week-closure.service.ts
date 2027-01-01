@@ -17,10 +17,12 @@ import { PERM } from '../rbac/permission-keys.js';
 import { pathOn, REPORTING_TREE, TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
 import { FactsService, SET_ASIDE } from '../insights/facts/facts.service.js';
 import { PeriodFactsService } from '../insights/facts/period-facts.service.js';
-import { MEASURES } from '../insights/kpi/catalogue.js';
+import { type KpiDirection, MEASURES } from '../insights/kpi/catalogue.js';
+import { readMeta } from '../insights/kpi/definitions.js';
 import { FiguresService } from '../insights/kpi/figures.service.js';
 import { ExceptionsService } from './exceptions.service.js';
 import { countedItemSql, KpiEngine, livePlanKeys } from './kpi-engine.js';
+import { achievementOf, achievementSql } from './target-rules.js';
 import { periodLabel } from './period-math.js';
 import { PeriodsService } from './periods.service.js';
 import { PlanGenerationService } from './plan-generation.service.js';
@@ -55,7 +57,12 @@ export const FROZEN_DAY = MEASURES.filter((m) => m.frozen && m.grain === 'DAY').
 export const FROZEN_PERIOD = MEASURES.filter((m) => m.frozen && m.grain === 'PERIOD').map((m) => m.key);
 const cols = (list: readonly string[], alias = '') => Prisma.raw(list.map((k) => `${alias}"${k}"`).join(', '));
 
-/** Derived week figures (percentages, achievement, gap) from summed counts. */
+/** The KPI that the target of a week summary is measured with */
+const SUMMARY_KPI = 'completed_visits';
+/** Less is better for this KPI, by the definition of the organization (a statement about many rows). */
+const lowerIsBetter = (kpi: Prisma.Sql) =>
+  Prisma.sql`(SELECT d.definition ->> 'direction' = 'DOWN' FROM kpi_definitions d WHERE d.code = ${kpi})`;
+
 /** Shortest transition path from `from` to any DONE state (BFS over the workflow graph); null when none. */
 export function pathToDone(
   transitions: readonly { from: string; to: string; action: string }[],
@@ -81,7 +88,8 @@ export function pathToDone(
   return null;
 }
 
-export function weekFigures(t: Record<string, number | null | string>) {
+/** Derived week figures (percentages, achievement, gap) from summed counts; `direction` = that of the KPI of the target. */
+export function weekFigures(t: Record<string, number | null | string>, direction: KpiDirection) {
   const g = (k: string) => num(t[k]);
   const target = t.target == null ? null : num(t.target);
   return {
@@ -105,8 +113,7 @@ export function weekFigures(t: Record<string, number | null | string>) {
       t.plannedToDate == null ? g('planned') : g('plannedToDate'),
     ),
     target,
-    achievementPct: target != null ? pct(g('completed'), target) : null,
-    gap: target != null ? r2(target - g('completed')) : null,
+    ...achievementOf(target, g('completed'), direction),
   };
 }
 
@@ -532,7 +539,7 @@ export class WeekClosureService implements OnModuleInit {
       return d?.source === 'VISIT_FORM_FIELD' && typeof d.field === 'string' ? `field:${d.field}` : '';
     };
     const types = await this.targetTypes(tx);
-    const visitTypes = types.filter((t) => t.kpiKey === 'completed_visits').map((t) => t.code);
+    const visitTypes = types.filter((t) => t.kpiKey === SUMMARY_KPI).map((t) => t.code);
     // (version, state) pairs of the plan workflow in IN_PROGRESS / DONE — resolved first so the planner sees plain
     // column filters with statistics (perf: an EXISTS over the workflow JSON hid the row count → nested loops)
     const liveKeys = await livePlanKeys(tx);
@@ -603,7 +610,7 @@ export class WeekClosureService implements OnModuleInit {
              CASE WHEN COALESCE(f.planned_to_date, 0) > 0
                   THEN round(100.0 * f.completed_planned / f.planned_to_date, 2) END,
              tgt.target,
-             CASE WHEN tgt.target > 0 THEN round(100.0 * COALESCE(f.completed, 0) / tgt.target, 2) END,
+             ${achievementSql(Prisma.sql`tgt.target`, Prisma.sql`COALESCE(f.completed, 0)`, lowerIsBetter(Prisma.sql`${SUMMARY_KPI}`))},
              CASE WHEN tgt.target IS NOT NULL THEN tgt.target - COALESCE(f.completed, 0) END
         FROM emp LEFT JOIN items it ON it.user_id = emp.user_id LEFT JOIN f ON f.user_id = emp.user_id
         LEFT JOIN cov ON cov.user_id = emp.user_id LEFT JOIN tgt ON tgt.user_id = emp.user_id
@@ -627,7 +634,7 @@ export class WeekClosureService implements OnModuleInit {
                                  gap, achievement_pct, computed_at, frozen)
       SELECT gen_random_uuid(), s.tenant_id, s.period_id, 'USER', s.user_id, k.code, round(k.v, 2), tv.v,
              CASE WHEN tv.v IS NOT NULL AND k.v IS NOT NULL THEN round(tv.v - round(k.v, 2), 2) END,
-             CASE WHEN tv.v > 0 AND k.v IS NOT NULL THEN round(100 * round(k.v, 2) / tv.v, 2) END, now(), TRUE
+             ${achievementSql(Prisma.sql`tv.v`, Prisma.sql`round(k.v, 2)`, lowerIsBetter(Prisma.sql`k.code`))}, now(), TRUE
         FROM week_summaries s CROSS JOIN LATERAL (VALUES ${values}) AS k(code, v)
         LEFT JOIN m ON m.kpi = k.code LEFT JOIN tv ON tv.user_id = s.user_id AND tv.type_code = m.type
        WHERE s.closure_id = ${closureId}::uuid
@@ -692,7 +699,7 @@ export class WeekClosureService implements OnModuleInit {
                                  gap, achievement_pct, computed_at, frozen)
       SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'NODE', x.node, x.code, round(x.a, 2), x.t,
              CASE WHEN x.t IS NOT NULL AND x.a IS NOT NULL THEN round(x.t - round(x.a, 2), 2) END,
-             CASE WHEN x.t > 0 AND x.a IS NOT NULL THEN round(100 * round(x.a, 2) / x.t, 2) END, now(), TRUE
+             ${achievementSql(Prisma.sql`x.t`, Prisma.sql`round(x.a, 2)`, lowerIsBetter(Prisma.sql`x.code`))}, now(), TRUE
         FROM unnest(${list.map((r) => r.node)}::uuid[], ${list.map((r) => r.code)}::text[],
                     ${list.map((r) => r.actual)}::numeric[], ${list.map((r) => r.target)}::numeric[]) AS x(node, code, a, t)
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
@@ -879,7 +886,9 @@ export class WeekClosureService implements OnModuleInit {
           sum(target)::float8 AS target`;
         const [tot] = await tx.$queryRaw<Record<string, number | null>[]>`
           SELECT ${cols} FROM (${source}) s WHERE ${userFilter}`;
-        const totals = weekFigures(tot ?? {});
+        const kpi = await tx.kpiDefinition.findFirst({ where: { code: SUMMARY_KPI }, select: { definition: true } });
+        const { direction } = readMeta(kpi?.definition);
+        const totals = weekFigures(tot ?? {}, direction);
         // child nodes of the requested node (default: root's children)
         const parent =
           q.nodeId ??
@@ -922,30 +931,33 @@ export class WeekClosureService implements OnModuleInit {
           frozen: closure?.status === 'DONE',
           closure: closure ? await this.row(tx, closure) : null,
           totals,
-          nodes: children.map((r) => ({ nodeId: r.node_id, nodeName: r.name, ...weekFigures(r) })),
+          nodes: children.map((r) => ({ nodeId: r.node_id, nodeName: r.name, ...weekFigures(r, direction) })),
           employees: rows.map((r) => ({
             userId: r.user_id,
             userName: r.user_name ?? '',
             nodeId: r.node_id,
             nodeName: r.node_name,
-            ...weekFigures({
-              employees: 1,
-              planned: num(r.planned),
-              plannedToDate: num(r.planned_to_date ?? r.planned),
-              completed: num(r.completed),
-              missed: num(r.missed),
-              pending: num(r.pending),
-              carriedForward: num(r.carried_forward),
-              rescheduled: num(r.rescheduled),
-              reassigned: num(r.reassigned),
-              unplanned: num(r.unplanned),
-              productive: num(r.productive),
-              sales: num(r.sales),
-              collection: num(r.collection),
-              customers: num(r.customers),
-              customersVisited: num(r.customers_visited),
-              target: r.target == null ? null : num(r.target),
-            }),
+            ...weekFigures(
+              {
+                employees: 1,
+                planned: num(r.planned),
+                plannedToDate: num(r.planned_to_date ?? r.planned),
+                completed: num(r.completed),
+                missed: num(r.missed),
+                pending: num(r.pending),
+                carriedForward: num(r.carried_forward),
+                rescheduled: num(r.rescheduled),
+                reassigned: num(r.reassigned),
+                unplanned: num(r.unplanned),
+                productive: num(r.productive),
+                sales: num(r.sales),
+                collection: num(r.collection),
+                customers: num(r.customers),
+                customersVisited: num(r.customers_visited),
+                target: r.target == null ? null : num(r.target),
+              },
+              direction,
+            ),
           })),
           total: cnt?.n ?? 0,
           page: q.page,

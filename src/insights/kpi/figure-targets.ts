@@ -4,9 +4,10 @@ import { KpiUnit } from '../../contracts/insights.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { MasterEntry } from '../../planning/planning-masters.js';
+import { saidPct } from '../../planning/target-rules.js';
 import { targetValuesSql } from '../../planning/target-workflow.js';
 import type { Tx } from '../../prisma/prisma.service.js';
-import type { KpiFormula } from './catalogue.js';
+import type { KpiDirection, KpiFormula } from './catalogue.js';
 import { plainUnit, type UnitSource } from './target-unit.js';
 import { type Cell, FigureEngine, type FirstDay } from './figure-engine.js';
 import { calculate, type Leaf } from './figure-math.js';
@@ -33,6 +34,8 @@ export type TargetType = {
   additive: boolean;
   /** The only type measured with this KPI: `kpi_snapshots` has one row per KPI, so only then its target is this type's */
   alone: boolean;
+  /** Direction of the KPI: whether more or less than the target reaches it */
+  direction: KpiDirection;
 };
 /**
  * The list is typed by the organization. P11-B191: the KPI's unit wins when its number is certainly in it (`plainUnit`:
@@ -42,6 +45,7 @@ export const targetTypeOf = (
   m: MasterEntry,
   all: Iterable<MasterEntry>,
   kpiOf: (kpi: string) => UnitSource | undefined,
+  directionOf?: (kpi: string) => KpiDirection | undefined,
 ): TargetType => ({
   code: m.code,
   kpiKey: typeof m.metadata.kpiKey === 'string' ? m.metadata.kpiKey : '',
@@ -51,6 +55,7 @@ export const targetTypeOf = (
     KpiUnit.catch('COUNT').parse(kpiOf(String(m.metadata.kpiKey))?.unit),
   additive: m.metadata.aggregation !== 'AVG',
   alone: [...all].filter((x) => x.metadata.kpiKey === m.metadata.kpiKey).length === 1,
+  direction: directionOf?.(String(m.metadata.kpiKey)) ?? 'UP',
 });
 type Side = { target: string; actual: string | null; frozen: boolean };
 
@@ -78,6 +83,8 @@ export class FigureTargets {
       next: Map<string, Cell>;
       /** null = PARTIAL */
       value: number | null;
+      /** Direction of an achievement; null = the value is none (the gap) */
+      said: KpiDirection | null;
       at: number;
       people: Cell['people'];
       closedMissing: Cell['closedMissing'];
@@ -116,7 +123,8 @@ export class FigureTargets {
           const value = partial ? null : leaves.push(leafOf(f, { target, actual })) - 1;
           const terms = (list: string[]) => list.map((x) => [1, x] as const);
           const at = leaves.push({ scale: 1, n: terms(actual), d: terms(target) }) - 1;
-          parts.push({ key, next, at, value, people: cell?.people, closedMissing: cell?.closedMissing });
+          const said = f.denominator ? type.direction : null;
+          parts.push({ key, next, at, value, said, people: cell?.people, closedMissing: cell?.closedMissing });
         };
         const known: { target: string; actual: string }[] = [];
         const behind: (Cell | undefined)[] = [];
@@ -168,8 +176,10 @@ export class FigureTargets {
     }
     if (!leaves.length) return;
     const v = (await calculate(tx, leaves, [])).leaves;
-    for (const { key, next, value, at, people, closedMissing } of parts) {
-      const x = value === null ? null : v[value]!.value;
+    for (const { key, next, value, said, at, people, closedMissing } of parts) {
+      const exact = value === null ? null : v[value]!.value;
+      const gap = Number(v[at]!.d) - Number(v[at]!.n);
+      const x = exact === null || !said ? exact : saidPct(Number(exact), gap, said).toFixed(2);
       next.set(key, {
         value: x,
         ...(x === null ? { reason: value === null ? ('PARTIAL' as const) : ('NO_BASE' as const) } : {}),
