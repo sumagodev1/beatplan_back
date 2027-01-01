@@ -250,7 +250,12 @@ export class ViewsService {
    * `{ restricted: true }`; free text on a name, phone or e-mail field, and any value of a field I may not use, is
    * `{ hidden: true }` for everybody but the owner (P11-B140). `dropped` names the filters that lost a value.
    */
-  private async mask(tx: Tx, m: Me, row: Row, d: DatasetDef | null): Promise<{ query: unknown; dropped: string[] }> {
+  private async mask(
+    tx: Tx,
+    m: Me,
+    row: Row,
+    d: DatasetDef | null,
+  ): Promise<{ query: unknown; dropped: string[]; closed?: ClosedParts }> {
     if (row.source === 'BUILDER') return this.maskBuilder(tx, m, row, d!);
     return this.maskStandard(tx, m, row);
   }
@@ -387,21 +392,22 @@ export class ViewsService {
         restricted = true;
       }
     }
-    // the owner reads their view as saved (as a builder view); a run leaves closed columns out for them too
-    const closed = this.mine(m, row)
-      ? { columns: [], sort: null }
-      : await this.reports.closedParts(
-          tx,
-          await this.figures.context(tx, m.auth, m.authz, m.modules, new Date()),
-          row.reportCode!,
-          q,
-        );
-    const gone = new Set(closed.columns.map((x) => x.key));
-    dropped.push(...closed.columns.map((x) => x.label), ...(closed.sort === null ? [] : [closed.sort]));
+    // closed for everybody, the owner too: a run and a file leave them out (`runnableStandard`); the owner reads their
+    // view as saved (as a builder view), the others without them
+    const closed = await this.reports.closedParts(
+      tx,
+      await this.figures.context(tx, m.auth, m.authz, m.modules, new Date()),
+      row.reportCode!,
+      q,
+    );
     const shown: Standard = { ...q, filters: filters as Standard['filters'] };
-    if (q.columns && gone.size) shown.columns = q.columns.filter((k) => !gone.has(k));
-    if (closed.sort !== null) delete shown.sort;
-    return { query: shown, dropped: [...new Set(dropped)], restricted };
+    if (!this.mine(m, row)) {
+      const gone = new Set(closed.columns.map((x) => x.key));
+      dropped.push(...closed.columns.map((x) => x.label), ...(closed.sort === null ? [] : [closed.sort]));
+      if (q.columns && gone.size) shown.columns = q.columns.filter((k) => !gone.has(k));
+      if (closed.sort !== null) delete shown.sort;
+    }
+    return { query: shown, dropped: [...new Set(dropped)], restricted, closed };
   }
 
   // ───────────────────────────── writing ─────────────────────────────
@@ -525,7 +531,9 @@ export class ViewsService {
         // P11-B197 (review): somebody else's view is shown without the parts the editor may not see (a column, group,
         // aggregate or sort of a closed field; a filter value outside their access). Its query sent back would drop
         // them for the owner and everybody it is shared with, or widen it: only its name and sharing may change then
-        if (input.query !== undefined && !this.mine(m, row)) {
+        // P11-B207: the owner too, when their view comes back with values they no longer may use ({ hidden: true }
+        // after losing a key): the answer says what is closed, not "invalid", and the stored view stays whole
+        if (input.query !== undefined && (!this.mine(m, row) || withheldIn(row.source, input.query))) {
           const masked = await this.mask(tx, m, row, d);
           if (masked.dropped.length)
             throw new AppError('FORBIDDEN', 'This view has parts you may not see; save a copy to change it', {
@@ -603,6 +611,13 @@ export class ViewsService {
         const masked = await this.mask(tx, m, row, d);
         const query = withoutWithheld(row.source, masked.query);
         // nothing of the view is left that I may see: the reason a run gives too, not an empty or a group-only copy
+        // (a standard view with only closed columns as well, P11-B207)
+        const first = masked.closed?.columns[0];
+        if (row.source === 'STANDARD' && first && (query as Standard).columns?.length === 0)
+          throw new AppError('FORBIDDEN', 'You may not see any column of this view', {
+            reason: 'FIELD_NOT_ALLOWED',
+            label: first.label,
+          });
         if (row.source === 'BUILDER' && masked.dropped.length) {
           const q = query as Query;
           if (!q.columns.length && !q.aggregates.length && !q.rollups.length)
@@ -669,7 +684,15 @@ export class ViewsService {
         mine: boolean;
         d: DatasetDef;
       }
-    | { source: 'STANDARD'; name: string; report: string; query: Standard; restricted: boolean }
+    | {
+        source: 'STANDARD';
+        name: string;
+        report: string;
+        query: Standard;
+        restricted: boolean;
+        /** Columns and sort closed to the person now: `runnableStandard` */
+        closed: ClosedParts;
+      }
   > {
     const m = await this.me(tx, auth, authz, modules);
     const { row, d } = await this.find(tx, m, id);
@@ -686,6 +709,7 @@ export class ViewsService {
       report: row.reportCode!,
       query: StandardViewQuery.parse(row.query),
       restricted: masked.restricted,
+      closed: masked.closed,
     };
   }
 
@@ -699,12 +723,18 @@ export class ViewsService {
     id: string,
     input: z.output<typeof SavedViewRun>,
   ): Promise<z.input<typeof SavedViewResult>> {
-    const { row, restricted, language } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const { row, restricted, language, standard } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const m = await this.me(tx, auth, authz, modules);
       const found = await this.find(tx, m, id);
       const out = { row: found.row, language: m.language };
-      if (found.row.source === 'BUILDER') return { ...out, restricted: false };
-      return { ...out, restricted: (await this.maskStandard(tx, m, found.row)).restricted };
+      if (found.row.source === 'BUILDER') return { ...out, restricted: false, standard: null };
+      const masked = await this.maskStandard(tx, m, found.row);
+      if (masked.restricted) return { ...out, restricted: true, standard: null };
+      return {
+        ...out,
+        restricted: false,
+        standard: runnableStandard(StandardViewQuery.parse(found.row.query), masked.closed),
+      };
     });
     const view = {
       id: row.id,
@@ -722,15 +752,19 @@ export class ViewsService {
       return { view, builder, report: null, restricted: builder.restricted };
     }
     // §5.4: a stored view naming something outside my access has no rows, and no name is shown
-    if (restricted) return { view, builder: null, report: null, restricted: true };
-    const q = StandardViewQuery.parse(row.query);
+    if (restricted || !standard) return { view, builder: null, report: null, restricted: true };
+    const q = standard.query;
     const report = await this.reports.run(auth, authz, modules, row.reportCode!, {
       filters: q.filters,
       columns: q.columns,
       sort: q.sort,
       ...input,
     });
-    return { view, builder: null, report, restricted: false };
+    // a sort left out is named with the columns left out, as a builder view names it (P11-B207)
+    const left = standard.sortLeftOut;
+    const hidden = report.hiddenFields ?? [];
+    const named = left === null || hidden.includes(left) ? report : { ...report, hiddenFields: [...hidden, left] };
+    return { view, builder: null, report: named, restricted: false };
   }
 
   private async record(tx: Tx, m: Me, action: string, row: Row, extra: Record<string, unknown> = {}) {
@@ -764,6 +798,47 @@ function parse<T extends z.ZodType>(schema: T, value: unknown, at: string): z.ou
 function sameSet(a: readonly string[], b: readonly string[]) {
   const x = new Set(a);
   return x.size === new Set(b).size && b.every((v) => x.has(v));
+}
+
+type ClosedParts = Awaited<ReturnType<ReportsService['closedParts']>>;
+
+/**
+ * The stored request of a standard view as a run or a file of it asks it now (P11-B207): with only columns closed to
+ * the person nothing is left to show (403, as a builder view); a closed sort is left out (the report's own order) and
+ * `sortLeftOut` names it.
+ */
+export function runnableStandard(q: Standard, closed: ClosedParts): { query: Standard; sortLeftOut: string | null } {
+  const gone = new Set(closed.columns.map((x) => x.key));
+  if (q.columns?.length && q.columns.every((k) => gone.has(k)))
+    throw new AppError('FORBIDDEN', 'You may not see any column of this view', {
+      reason: 'FIELD_NOT_ALLOWED',
+      label: closed.columns[0]!.label,
+    });
+  return closed.sort === null
+    ? { query: q, sortLeftOut: null }
+    : { query: { ...q, sort: undefined }, sortLeftOut: closed.sort };
+}
+
+/** Does a query sent back carry a withheld value (`{ hidden: true }`, `{ restricted: true }`) in a filter? */
+function withheldIn(source: string, query: unknown): boolean {
+  if (typeof query !== 'object' || query === null) return false;
+  const q = query as { filters?: unknown; rollups?: unknown };
+  const values = (list: unknown): unknown[] =>
+    Array.isArray(list)
+      ? list.flatMap((x) => {
+          const v = typeof x === 'object' && x !== null ? (x as { value?: unknown }).value : undefined;
+          return Array.isArray(v) ? (v as unknown[]) : [v];
+        })
+      : [];
+  if (source === 'BUILDER') {
+    const rollups = Array.isArray(q.rollups)
+      ? q.rollups.flatMap((r) =>
+          values(typeof r === 'object' && r !== null ? (r as { filters?: unknown }).filters : null),
+        )
+      : [];
+    return [...values(q.filters), ...rollups].some(isWithheld);
+  }
+  return typeof q.filters === 'object' && q.filters !== null && Object.values(q.filters).some(isWithheld);
 }
 
 const isWithheld = (v: unknown): boolean =>

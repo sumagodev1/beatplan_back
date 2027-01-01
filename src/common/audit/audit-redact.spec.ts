@@ -68,6 +68,51 @@ describe('redactAudit (P11-C83)', () => {
     });
   });
 
+  it('a name that only ends in _long / Long is hidden beside a latitude or with decimals (P11-B207)', () => {
+    const v = { how_long: 30, howLong: '45', shopLong: 72.87, x: { shop_lat: 1, shop_long: 2 } };
+    expect(redactAudit(v)).toEqual({
+      how_long: 30,
+      howLong: '45',
+      shopLong: AUDIT_HIDDEN,
+      x: { shop_lat: AUDIT_HIDDEN, shop_long: AUDIT_HIDDEN },
+    });
+  });
+
+  it('a longitude in any other writing is hidden without a latitude too; only small plain values stay', () => {
+    const places: unknown[] = [
+      728777456,
+      '72877745',
+      '72,8777456',
+      '7287774e-5',
+      '-.8777',
+      '72 52',
+      `72°52'39"E`,
+      '72 52 39 E',
+      '७२.८७७७',
+      72.8777,
+      1.5,
+    ];
+    for (const y of places)
+      expect.soft(redactAudit({ shop_long: y, shopLong: y, name: 'A' }), JSON.stringify(y)).toEqual({
+        shop_long: AUDIT_HIDDEN,
+        shopLong: AUDIT_HIDDEN,
+        name: 'A',
+      });
+    // lists and objects are walked into: every value in them is hidden
+    const H = AUDIT_HIDDEN;
+    expect.soft(redactAudit({ shop_long: [72, 52, 39] })).toEqual({ shop_long: [H, H, H] });
+    expect.soft(redactAudit({ shop_long: { value: 72.8777 } })).toEqual({ shop_long: { value: H } });
+    expect.soft(redactAudit({ shop_long: { from: 72.8777, to: 72.9 } })).toEqual({ shop_long: { from: H, to: H } });
+    expect.soft(redactAudit({ shop_long: { deg: 72, min: 52, sec: 39 } })).toEqual({
+      shop_long: { deg: H, min: H, sec: H },
+    });
+    expect.soft(redactAudit({ shop_long: [{ value: 72.8777 }] })).toEqual({ shop_long: [{ value: H }] });
+    for (const y of [30, '45', 'two days', -7, 9999, '', null])
+      expect.soft(redactAudit({ how_long: y, howLong: y }), JSON.stringify(y)).toEqual({ how_long: y, howLong: y });
+    // asked with the name only, it may be a duration
+    expect.soft(hiddenField('how_long')).toBe(false);
+  });
+
   it('contact data only for reports; settings that name a position word are shown', () => {
     const v = { mobile: '9000000001', email: 'a@b.c', name: 'A', accuracyThresholdM: 50, geofences: [{ lat: 1 }] };
     expect(redactAudit(v)).toEqual({ ...v, geofences: [{ lat: AUDIT_HIDDEN }] });
