@@ -69,9 +69,10 @@ describeDb(`Phase 11 stress â€” first night of the retention, ${PEOPLE} people Ã
     await fill(first, addDays(today, -1));
     await fill(addDays(gone, -9), gone);
     await h.owner.$executeRaw`
-      INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at)
-      VALUES (${T}::uuid, ${first}::date, ${first}::date, now(), now())
-      ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now()`;
+      INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at, retention_day)
+      VALUES (${T}::uuid, ${first}::date, ${first}::date, now(), now(), ${addDays(today, -1)}::date)
+      ON CONFLICT (tenant_id) DO UPDATE
+         SET backfill_done_at = now(), productive_done_at = now(), retention_day = EXCLUDED.retention_day`;
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
 
     const ret = h.app.get(FactsRetention);
@@ -110,7 +111,10 @@ describeDb(`Phase 11 stress â€” first night of the retention, ${PEOPLE} people Ã
       }
       ms = Math.round(performance.now() - t0);
       // a later night with nothing due still looks for it
-      await h.owner.kpiFactState.update({ where: { tenantId: T }, data: { retentionDay: null, nodeMonthsDay: null } });
+      await h.owner.kpiFactState.update({
+        where: { tenantId: T },
+        data: { retentionDay: new Date(addDays(today, -1)), nodeMonthsDay: null },
+      });
       t0 = performance.now();
       expect(await ret.run(inTx, T, today, '03:00')).toEqual({});
       quiet = Math.round(performance.now() - t0);

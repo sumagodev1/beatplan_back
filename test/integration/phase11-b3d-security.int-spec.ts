@@ -298,7 +298,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       // the night after the backfill is done the month gets its node sums and loses the GPS figures of its people (the
       // purge functions read the organization's real day: the nights are run on it, the night's mark taken back)
       for (let n = 2; n <= 3 && (await km()) > 0; n++) {
-        await c.query(`UPDATE kpi_fact_state SET retention_day = NULL WHERE tenant_id = $1`, [X.tenantId]);
+        await c.query(`UPDATE kpi_fact_state SET retention_day = current_date - 2 WHERE tenant_id = $1`, [X.tenantId]);
         await job.runTenant(X.tenantId, { day: today, hhmm: '03:00' });
       }
       expect(await km()).toBe(0);
@@ -319,9 +319,10 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       [T, Y.userId, day],
     );
     await c.query(
-      `INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at)
-       VALUES ($1, $2::date - 500, $2::date - 500, now(), now())
-       ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now()`,
+      `INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at, retention_day)
+       VALUES ($1, $2::date - 500, $2::date - 500, now(), now(), $2::date - 2)
+       ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now(),
+                                             retention_day = EXCLUDED.retention_day`,
       [T, today],
     );
     await c.query(`INSERT INTO kpi_set_aside_days (tenant_id, user_id, date, retry_on) VALUES ($1, $2, $3, $4)`, [
@@ -340,7 +341,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       for (let n = 1; n <= RETENTION.waitDays + 1; n++) {
         if (n > 1)
           await c.query(
-            `UPDATE kpi_fact_state SET retention_day = NULL, retention_waiting_since = $2::date WHERE tenant_id = $1`,
+            `UPDATE kpi_fact_state SET retention_day = current_date - 2, retention_waiting_since = $2::date WHERE tenant_id = $1`,
             [T, addDays(today, 1 - n)],
           );
         nights.push(await job.runTenant(T, { day: today, hhmm: '03:00', only: ['retention'] }));
@@ -564,9 +565,10 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       [X.tenantId, X.userId, day],
     );
     await c.query(
-      `INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at)
-       VALUES ($1, $2::date - 500, $2::date - 500, now(), now())
-       ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now()`,
+      `INSERT INTO kpi_fact_state (tenant_id, backfill_from, backfill_until, backfill_done_at, productive_done_at, retention_day)
+       VALUES ($1, $2::date - 500, $2::date - 500, now(), now(), $2::date - 2)
+       ON CONFLICT (tenant_id) DO UPDATE SET backfill_done_at = now(), productive_done_at = now(),
+                                             retention_day = EXCLUDED.retention_day`,
       [X.tenantId, today],
     );
     return { X, day };
@@ -577,7 +579,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
   const night = async (T: string, n: number) => {
     if (n > 1)
       await c.query(
-        `UPDATE kpi_fact_state SET retention_day = NULL,
+        `UPDATE kpi_fact_state SET retention_day = current_date - 2,
                 retention_waiting_since = CASE WHEN retention_waiting_since IS NULL THEN NULL ELSE $2::date END
           WHERE tenant_id = $1`,
         [T, addDays(today, 1 - n)],
@@ -770,7 +772,11 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
       await expect(back.run(tx, T, today, new Date(), r1)).rejects.toThrow('slow and wrong');
       expect(r1).toMatchObject({ stoppedAt: T, stoppedWorked: true });
 
-      await c.query(`UPDATE kpi_fact_state SET retention_day = NULL WHERE tenant_id = $1`, [T]);
+      await c.query(
+        `INSERT INTO kpi_fact_state (tenant_id, retention_day) VALUES ($1, current_date - 2)
+         ON CONFLICT (tenant_id) DO UPDATE SET retention_day = EXCLUDED.retention_day`,
+        [T],
+      );
       vi.spyOn(ret as unknown as { nodeMonths: () => Promise<unknown> }, 'nodeMonths').mockImplementation(slow);
       const r2 = fresh();
       await expect(ret.run(tx, T, today, '03:00', r2)).rejects.toThrow('slow and wrong');
@@ -790,7 +796,7 @@ describeDb('Phase 11 B3d — security and code review, second round', () => {
     ret.limits.deletes = true;
     try {
       await c.query(
-        `UPDATE kpi_fact_state SET retention_day = NULL, retention_waiting_since = $2::date WHERE tenant_id = $1`,
+        `UPDATE kpi_fact_state SET retention_day = current_date - 2, retention_waiting_since = $2::date WHERE tenant_id = $1`,
         [T, addDays(today, 20)],
       );
       expect(await night(T, 1)).toMatchObject({ nodeMonthsWaiting: 1 });

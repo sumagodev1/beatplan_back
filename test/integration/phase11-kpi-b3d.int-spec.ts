@@ -772,6 +772,11 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       expect(await counts()).toEqual({ ...before, nodeMonths: before.nodeMonths + 2 });
       expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: T } })).retentionDay).toBeNull();
       retention.limits.deletes = true;
+      // the first night with it on only notes its day (P11-B218); the next one deletes
+      const open = await counts();
+      expect(await job.runTenant(T, { day: today, hhmm: '02:35', only: ['retention'] })).toEqual({});
+      expect(await counts()).toEqual(open);
+      await h.owner.kpiFactState.update({ where: { tenantId: T }, data: { retentionDay: D(addDays(today, -1)) } });
       r = await job.runTenant(T, { day: today, hhmm: '02:40', only: ['retention'] });
     } finally {
       retention.limits.deletes = RETENTION.deletes;

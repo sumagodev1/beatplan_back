@@ -741,7 +741,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
     };
     const state = { where: { tenantId } };
     const before = await h.owner.kpiFactState.findUnique(state);
-    const filled = { backfillDoneAt: new Date(), productiveDoneAt: new Date() };
+    // an earlier night is done: the first one only notes its day
+    const filled = { backfillDoneAt: new Date(), productiveDoneAt: new Date(), retentionDay: D('2026-01-01') };
     await h.owner.kpiFactState.upsert({ ...state, create: { tenantId, ...filled }, update: filled });
     const retention = h.app.get(FactsRetention);
     try {

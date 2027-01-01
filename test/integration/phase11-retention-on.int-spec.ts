@@ -118,6 +118,8 @@ describeDb('Phase 11 — retention that deletes', () => {
     const filled = {
       ...{ backfillFrom: D('2024-01-01'), backfillUntil: D('2024-01-01') },
       ...{ backfillDoneAt: new Date(), productiveDoneAt: new Date() },
+      // an earlier night is done: the first one only notes its day (phase11-retention-start)
+      retentionDay: D('2026-12-01'),
     };
     await h.owner.kpiFactState.upsert({
       where: { tenantId: o.tenantId },
@@ -215,7 +217,7 @@ describeDb('Phase 11 — retention that deletes', () => {
     const done = async () => (await ask({ subject: { kind: 'USER', id: o.p.Ann }, period: { from: old, to: old } }))[1];
     await keep(6, 60);
     expect(await done()).toBe('3.00');
-    await h.owner.kpiFactState.update({ where: { tenantId: o.tenantId }, data: { retentionDay: null } });
+    await h.owner.kpiFactState.update({ where: { tenantId: o.tenantId }, data: { retentionDay: D('2026-12-31') } });
     // a location figure that is due too, so the night empties and deletes
     await h.owner.kpiDailyFact.updateMany({
       where: { tenantId: o.tenantId, userId: o.p.Bob, date: D(NOV.from) },

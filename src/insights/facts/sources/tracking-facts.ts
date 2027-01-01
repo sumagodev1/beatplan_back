@@ -7,7 +7,7 @@ import { storeGaps } from '../../../tracking/gaps.js';
 import { TrackingAdminService } from '../../../tracking/tracking-admin.service.js';
 import { type RetentionCuts, retentionCuts, type TrackPolicy } from '../../../tracking/tracking-policy.js';
 import { TrackingService } from '../../../tracking/tracking.service.js';
-import type { FactContext } from '../facts-sql.js';
+import { type FactContext, emptiedBeforeSql } from '../facts-sql.js';
 
 type Pair = { user_id: string; date: string };
 /** A person-day whose gaps could not be calculated */
@@ -90,7 +90,8 @@ export class TrackingFacts {
 
   /**
    * Minutes of every pair up to today whose raw positions are kept; the rule stored with a past day is used again
-   * (a later policy change does not alter it); a day older than the raw positions keeps its stored values. So does a
+   * (a later policy change does not alter it); a day older than the raw positions keeps its stored values, and a day
+   * before the one up to which retention emptied them stays without ({@link emptiedBeforeSql}). So does a
    * past day that has lost raw positions to retention although it is inside the current raw cut (the period was made
    * shorter, the job ran, then longer again; or part of a day): its daily summary marked final by retention
    * (`raw_deleted_at`, P11-B74), or — for a summary from before that column — fewer left of the positions it counted
@@ -106,7 +107,7 @@ export class TrackingFacts {
         JOIN unnest(${userIds}::uuid[], ${days}::date[]) AS x(user_id, date) ON x.user_id = f.user_id AND x.date = f.date
         ${positionsOf(c)}
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE'
-         AND f.date <= ${c.today}::date AND f.date >= ${rawCut}::date`;
+         AND f.date <= ${c.today}::date AND f.date >= ${rawCut}::date AND f.date >= ${emptiedBeforeSql(c.tenantId)}`;
     const rows = all.filter((r) => !r.lost);
     if (!rows.length) return;
     const need = [...new Set(rows.filter((r) => !r.rule || r.date === c.today).map((r) => r.user_id))];
@@ -152,7 +153,8 @@ export class TrackingFacts {
              distance_km = COALESCE(x.km, f.distance_km)
         FROM unnest(${u}::uuid[], ${d}::date[], ${ex}::int[], ${tr}::int[], ${rule}::text[], ${dist}::numeric[])
              AS x(user_id, date, ex, tr, rule, km)
-       WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'`;
+       WHERE f.tenant_id = ${c.tenantId}::uuid AND f.user_id = x.user_id AND f.date = x.date AND f.edition = 'LIVE'
+         AND f.date >= ${emptiedBeforeSql(c.tenantId)}`;
     await storeGaps(tx, c, u, d);
   }
 
@@ -177,6 +179,7 @@ export class TrackingFacts {
       SELECT f.user_id::text, f.date::text FROM kpi_daily_facts f
        WHERE f.tenant_id = ${c.tenantId}::uuid AND f.edition = 'LIVE' AND f.tracking_gaps IS NULL
          AND f.expected_minutes > 0 AND f.date >= ${rawFrom}::date AND f.date < ${c.today}::date
+         AND f.date >= ${emptiedBeforeSql(c.tenantId)}
          AND NOT EXISTS (SELECT 1 FROM unnest(${but.map((d) => d.user_id)}::uuid[], ${but.map((d) => d.date)}::date[])
                                          AS x(user_id, date) WHERE x.user_id = f.user_id AND x.date = f.date)
        ORDER BY f.date DESC, f.user_id LIMIT ${o.chunk}`;

@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, addMonths, daysBetween, type IsoDay } from '../../common/dates.js';
+import { addDays, addMonths, daysBetween, type IsoDay, todayIn } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
@@ -136,16 +136,23 @@ export class FactsRetention implements OnModuleInit {
       // second review: after today's figures of every organization, with the budget of the whole round (the first night
       // of deletion would otherwise take up to the budget per organization before the figures of the next one)
       late: true,
-      runChunked: (inTx, tenantId, day, hhmm, _now, round) => this.run(inTx, tenantId, day, hhmm, round),
+      runChunked: (inTx, tenantId, day, hhmm, now, round) => this.run(inTx, tenantId, day, hhmm, round, now),
     });
   }
 
+  /**
+   * `day`: the day of the night. A run started by hand may name a day that has not begun for the organization; every part
+   * then works as on its own today. The first night of an organization (`retention_day` is NULL, as after the update that
+   * brings the deletion) only notes that today: an update in the daytime deletes nothing within minutes, the next night
+   * (from {@link RETENTION.at} of the next organization day) is the first that deletes (P11-B218).
+   */
   async run(
     inTx: StepTx,
     tenantId: string,
-    today: IsoDay,
+    day: IsoDay,
     hhmm: string,
     round: StepRound = { startedMs: performance.now() },
+    now: Date = new Date(),
   ): Promise<Record<string, number>> {
     if (hhmm < RETENTION.at) return {};
     const over = () => performance.now() - round.startedMs > this.limits.budgetMs;
@@ -165,6 +172,7 @@ export class FactsRetention implements OnModuleInit {
           since: string | null;
           walk: string | null;
           emptied: string | null;
+          zone: string;
         }[]
       >`
         INSERT INTO kpi_fact_state (tenant_id) VALUES (${tenantId}::uuid)
@@ -173,8 +181,18 @@ export class FactsRetention implements OnModuleInit {
                   (SELECT min(f.date)::text FROM kpi_daily_facts f WHERE f.edition = 'LIVE') AS first,
                   backfill_from::text AS filled, backfill_done_at IS NOT NULL AS done,
                   retention_waiting_since::text AS since, node_months_day::text AS walk,
-                  gps_emptied_before::text AS emptied`;
+                  gps_emptied_before::text AS emptied,
+                  (SELECT t.timezone FROM tenants t WHERE t.id = kpi_fact_state.tenant_id) AS zone`;
+      const own = todayIn(s!.zone, now);
+      const today = day < own ? day : own;
       if (s?.day && s.day >= today) return null;
+      if (!s?.day && this.limits.deletes) {
+        // its own today, also when the run names an earlier day: the job would otherwise delete a few minutes later
+        await tx.$executeRaw`
+          UPDATE kpi_fact_state SET retention_day = ${own}::date, updated_at = now() WHERE tenant_id = ${tenantId}::uuid`;
+        logger.info({ tenantId, today: own }, 'insights.facts retention begins with the next night');
+        return null;
+      }
       const gpsCut = retentionCuts(today, await this.tracking.orgPolicy(tx, tenantId)).summaryFrom;
       const policy = await this.policy.orgEffectiveIn(tx, tenantId);
       const def = policy.field(POLICY_PATH);
@@ -183,6 +201,7 @@ export class FactsRetention implements OnModuleInit {
       // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
       const filled = s?.done ? null : (s?.filled ?? MAX_DAY);
       return {
+        today,
         gpsCut,
         factsCut,
         dropBefore,
@@ -195,6 +214,7 @@ export class FactsRetention implements OnModuleInit {
       };
     });
     if (!plan) return {};
+    const { today } = plan;
     round.worked = true;
     const out: Record<string, number> = {};
     const add = (k: string, n: number) => {
@@ -303,7 +323,10 @@ export class FactsRetention implements OnModuleInit {
       // organization that does not operate has nobody to do it: then the sums are written without them)
       if (!waiting && this.limits.deletes && (await this.hasMarks(inTx, m, last)) && !(await clock.waited(1))) {
         add('nodeMonthsWaiting', 1);
-        logger.info({ tenantId, month: m, why: 'marks' }, 'insights.facts retention waits for corrections of the month');
+        logger.info(
+          { tenantId, month: m, why: 'marks' },
+          'insights.facts retention waits for corrections of the month',
+        );
         return false;
       }
       if (!waiting)
