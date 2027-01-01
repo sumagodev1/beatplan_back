@@ -18,7 +18,7 @@ import {
   MyAttendanceQuery,
 } from '../contracts/attendance.js';
 import { ApiEnvelope, ApiZodBody, ApiZodQuery } from '../openapi/api-docs.js';
-import { assertAnyHeld, assertHeld } from '../rbac/assert-permission.js';
+import { assertAnyHeld, assertHeld, authzOf } from '../rbac/assert-permission.js';
 import { RequireAnyPermission, RequirePermissions } from '../rbac/decorators.js';
 import { GatesService } from '../rbac/gates.service.js';
 import { GATE, PERM } from '../rbac/permission-keys.js';
@@ -160,12 +160,20 @@ export class AttendanceAdminController {
   }
 
   @Get('corrections')
-  @RequireAnyPermission(PERM.attCorrectionApprove, PERM.attendanceView)
-  @ApiOperation({ summary: 'Correction requests of the people in my scope' })
+  @RequireAnyPermission(PERM.attCorrectionApprove, PERM.attendanceView, PERM.attCorrectionRequest)
+  @ApiOperation({
+    summary:
+      'Correction requests of the people in my scope (att.correction.approve or att.record.view); with att.correction.request alone only my own requests, 403 for the `userId` of another person',
+  })
   @ApiZodQuery(CorrectionListQuery)
   @ApiEnvelope('AttendanceCorrectionRow', { paginated: true, array: true })
-  list(@Auth() auth: AuthContext, @Query() q: unknown) {
-    return this.corrections.list(auth, parseOrThrow(CorrectionListQuery, q));
+  list(@Auth() auth: AuthContext, @Query() q: unknown, @Req() req: Request) {
+    const query = parseOrThrow(CorrectionListQuery, q);
+    const team = [PERM.attCorrectionApprove, PERM.attendanceView];
+    // P11-B212: a requester without a team permission reads their own requests, as on the phone
+    if (query.userId && query.userId !== auth.userId) assertAnyHeld(req, team);
+    const held = authzOf(req).permissions;
+    return this.corrections.list(auth, query, !team.some((k) => held.has(k)));
   }
 
   @Post('corrections')

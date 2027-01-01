@@ -33776,7 +33776,7 @@
             "bearer": []
           }
         ],
-        "summary": "Correction requests of the people in my scope",
+        "summary": "Correction requests of the people in my scope (att.correction.approve or att.record.view); with att.correction.request alone only my own requests, 403 for the `userId` of another person",
         "tags": [
           "attendance"
         ]

@@ -12,6 +12,7 @@ import {
   seedTestTenant,
   syncOp,
   webLogin,
+  webOtpLogin,
   type WebSession,
 } from '../support/harness.js';
 import { planVisits } from '../support/planned.js';
@@ -514,6 +515,88 @@ describeDb('Phase 9 module 3 — attendance + corrections (§3 / §11.3)', () =>
       .post(`${api}/admin/attendance/corrections/${m.id}/decision`)
       .set({ ...mgr.headers, 'Idempotency-Key': randomUUID() })
       .send({ decision: 'APPROVE', version: m.version })
+      .expect(403);
+  });
+
+  it('P11-B212: with att.correction.request alone the web list gives only my own requests', async () => {
+    const TEAM = ['att.correction.approve', 'att.record.view'];
+    type Row = { id: string; userId: string };
+    let n = 0;
+    /** a person with a web role of exactly these permissions; the scope is the whole organization on purpose */
+    const person = async (tenantId: string, code: string, keys: string[]) => {
+      n++;
+      const role = await h.owner.role.create({
+        data: {
+          tenantId,
+          key: `B212_${n}`,
+          status: 'ACTIVE',
+          confirmedAt: new Date(),
+          name: `B212 ${n}`,
+          dataScope: 'ORG',
+          permissionKeys: ['portal.employee.access', ...keys],
+          calculatedChannel: 'WEB',
+          confirmedChannel: 'WEB',
+        },
+      });
+      const mobile = `90000212${String(n).padStart(2, '0')}`;
+      const u = await h.owner.user.create({
+        data: { tenantId, employeeCode: `B212-${n}`, name: `B212 person ${n}`, mobile, status: 'ACTIVE' },
+      });
+      await h.owner.userRole.create({ data: { tenantId, userId: u.id, roleId: role.id } });
+      return { id: u.id, s: await webOtpLogin(h, code, mobile) };
+    };
+    const list = (s: WebSession, query = '') =>
+      h.http().get(`${api}/admin/attendance/corrections${query}`).set(s.headers);
+    const request = async (s: WebSession, back: number) =>
+      (
+        await h
+          .http()
+          .post(`${api}/admin/attendance/corrections`)
+          .set({ ...s.headers, 'Idempotency-Key': randomUUID() })
+          .send({ date: addDays(A.today, -back), kind: 'MARK_PRESENT', reasonCode: 'NO_NETWORK' })
+          .expect(200)
+      ).body.data as Row;
+
+    const me = await person(A.tenantId, A.code, ['att.correction.request']);
+    const colleague = await person(A.tenantId, A.code, ['att.correction.request']);
+    const foreign = await person(B.tenantId, B.code, ['att.correction.request']);
+    const none = await person(A.tenantId, A.code, ['att.record.mark']);
+    const viewer = await person(A.tenantId, A.code, ['att.record.view', 'att.correction.request']);
+    const mine = [await request(me.s, 1), await request(me.s, 2)].map((r) => r.id).sort();
+    const theirs = await request(colleague.s, 1);
+    await request(foreign.s, 1);
+
+    // own: with my id and without one, the same two rows, the same total, the same columns as the approver sees
+    for (const q of ['', `?userId=${me.id}`]) {
+      const r = (await list(me.s, q).expect(200)).body as { data: Row[]; pagination: { total: number } };
+      expect(r.data.map((x) => x.id).sort()).toEqual(mine);
+      expect(r.pagination.total).toBe(2);
+    }
+    const one = (await list(me.s, `?from=${addDays(A.today, -1)}&status=PENDING&pageSize=1`).expect(200)).body
+      .data as Row[];
+    expect(one).toHaveLength(1);
+    // a colleague, a person of another organization, an id that does not exist: the same 403 as before
+    for (const other of [colleague.id, foreign.id, randomUUID()]) {
+      const r = await list(me.s, `?userId=${other}`).expect(403);
+      expect(r.body.error).toMatchObject({ code: 'FORBIDDEN', details: { anyOf: TEAM } });
+    }
+    // no permission for corrections at all
+    await list(none.s).expect(403);
+    await list(none.s, `?userId=${none.id}`).expect(403);
+    // the other organization sees only its own person's request
+    const abroad = (await list(foreign.s).expect(200)).body.data as Row[];
+    expect(abroad.map((x) => x.userId)).toEqual([foreign.id]);
+    // unchanged: a team permission reads the people in its scope, also together with att.correction.request
+    const team = (await list(viewer.s, '?pageSize=200').expect(200)).body.data as Row[];
+    expect(team.map((x) => x.id)).toEqual(expect.arrayContaining([...mine, theirs.id]));
+    const byId = (await list(viewer.s, `?userId=${colleague.id}`).expect(200)).body.data as Row[];
+    expect(byId.map((x) => x.id)).toEqual([theirs.id]);
+    // the decision stays with the approver
+    await h
+      .http()
+      .post(`${api}/admin/attendance/corrections/${theirs.id}/decision`)
+      .set({ ...me.s.headers, 'Idempotency-Key': randomUUID() })
+      .send({ decision: 'APPROVE', version: 0 })
       .expect(403);
   });
 
