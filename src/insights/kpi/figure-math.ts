@@ -1,5 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import type { KpiDirection, KpiFormula } from './catalogue.js';
 
 /**
  * The arithmetic of figures (PHASE11_CONTRACT §2.2 "Rounding"): PostgreSQL `numeric` only, one statement for all cells
@@ -86,6 +87,31 @@ export function levelOf(
     return direction === 'UP' ? c >= 0 : c <= 0;
   };
   return reached(t.good) ? 'GOOD' : reached(t.warn) ? 'WARN' : 'LOW';
+}
+
+type Limits = { good: number; warn: number };
+type Judge = { direction: KpiDirection; thresholds: Limits | null };
+/**
+ * Direction and limits by which a value is judged (P11-B220), the same for every place that shows one. The two figures
+ * about targets take the direction of their target: where its KPI says "lower is better" the target is an allowed maximum.
+ * The limits of the organization are for a target that is to be reached, so they count from the other side of "exactly
+ * reached" (100 %, a gap of 0): 80 and 60 become 120 and 140. But a maximum that is exceeded is missed (P11-B210): never good.
+ */
+export function judgeOf(
+  v: { direction: KpiDirection; thresholds: Limits | null; formula: KpiFormula | null },
+  type: { direction: KpiDirection } | null,
+): Judge {
+  const own = { direction: v.direction, thresholds: v.thresholds };
+  if (v.formula?.kind !== 'TARGET' || type?.direction !== 'DOWN' || v.direction === 'NONE') return own;
+  const share = !!v.formula.denominator;
+  const reached = share ? v.formula.scale : 0;
+  // less of the maximum is better; the gap is what is left of it, so there more is
+  const direction = share ? 'DOWN' : 'UP';
+  if (!v.thresholds) return { direction, thresholds: null };
+  const turned = (x: number) => (v.direction === direction ? x : 2 * reached - x);
+  const good = turned(v.thresholds.good);
+  const kept = share ? Math.min(good, reached) : Math.max(good, reached);
+  return { direction, thresholds: { good: kept, warn: turned(v.thresholds.warn) } };
 }
 
 /** An empty statement for a predicate list that has no parts. */

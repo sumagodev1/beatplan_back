@@ -85919,6 +85919,253 @@
           "items"
         ]
       },
+      "WidgetTargetsOf": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "ORG",
+              "NODE",
+              "USER",
+              "ME",
+              "PEOPLE"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "WidgetTargetItem": {
+        "type": "object",
+        "properties": {
+          "typeCode": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TargetTypeInfo"
+          },
+          "target": {
+            "nullable": true,
+            "type": "number"
+          },
+          "planned": {
+            "nullable": true,
+            "type": "number"
+          },
+          "actual": {
+            "nullable": true,
+            "type": "number"
+          },
+          "gap": {
+            "nullable": true,
+            "type": "number"
+          },
+          "achievementPct": {
+            "nullable": true,
+            "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE",
+              "RETENTION",
+              "BUILDING",
+              "SCOPE",
+              "PARTIAL",
+              "NOT_OPEN"
+            ]
+          },
+          "hiddenPeople": {
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          },
+          "closedValueAvailable": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "plannedReason": {
+            "type": "string",
+            "enum": [
+              "NO_BASE"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "UP",
+              "DOWN",
+              "NONE"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "GOOD",
+              "WARN",
+              "LOW"
+            ]
+          }
+        },
+        "required": [
+          "typeCode",
+          "type",
+          "target",
+          "planned",
+          "actual",
+          "gap",
+          "achievementPct",
+          "direction"
+        ]
+      },
+      "WidgetTargetAchievement": {
+        "type": "object",
+        "properties": {
+          "of": {
+            "$ref": "#/components/schemas/WidgetTargetsOf"
+          },
+          "periodKind": {
+            "type": "string",
+            "enum": [
+              "WEEK",
+              "MONTH"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WidgetTargetItem"
+            }
+          }
+        },
+        "required": [
+          "of",
+          "periodKind",
+          "from",
+          "to",
+          "closed",
+          "items"
+        ]
+      },
+      "WidgetTargetTrend": {
+        "type": "object",
+        "properties": {
+          "of": {
+            "$ref": "#/components/schemas/WidgetTargetsOf"
+          },
+          "type": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TargetTypeInfo"
+              }
+            ]
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "target": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "actual": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "gap": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "achievementPct": {
+                  "nullable": true,
+                  "type": "number"
+                },
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "NO_BASE",
+                    "RETENTION",
+                    "BUILDING",
+                    "SCOPE",
+                    "PARTIAL",
+                    "NOT_OPEN"
+                  ]
+                },
+                "hiddenPeople": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "UP",
+                    "DOWN",
+                    "NONE"
+                  ]
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "GOOD",
+                    "WARN",
+                    "LOW"
+                  ]
+                }
+              },
+              "required": [
+                "from",
+                "to",
+                "target",
+                "actual",
+                "gap",
+                "achievementPct"
+              ]
+            }
+          }
+        },
+        "required": [
+          "of",
+          "type",
+          "points"
+        ]
+      },
       "WidgetMyPending": {
         "type": "object",
         "properties": {
@@ -87039,6 +87286,122 @@
               },
               "data": {
                 "$ref": "#/components/schemas/WidgetMyTarget"
+              }
+            },
+            "required": [
+              "id",
+              "generatedAt",
+              "filterIgnored",
+              "widget",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "generatedAt": {
+                "type": "string"
+              },
+              "filterIgnored": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "nodeId",
+                    "territoryNodeId",
+                    "teamId",
+                    "userId",
+                    "customerId"
+                  ]
+                }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "target_achievement"
+                ]
+              },
+              "data": {
+                "$ref": "#/components/schemas/WidgetTargetAchievement"
+              }
+            },
+            "required": [
+              "id",
+              "generatedAt",
+              "filterIgnored",
+              "widget",
+              "data"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "generatedAt": {
+                "type": "string"
+              },
+              "filterIgnored": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "nodeId",
+                    "territoryNodeId",
+                    "teamId",
+                    "userId",
+                    "customerId"
+                  ]
+                }
+              },
+              "targetType": {
+                "nullable": true,
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "label"
+                ]
+              },
+              "widget": {
+                "type": "string",
+                "enum": [
+                  "target_trend"
+                ]
+              },
+              "data": {
+                "$ref": "#/components/schemas/WidgetTargetTrend"
               }
             },
             "required": [

@@ -43,6 +43,7 @@ import { KpiValuesService } from './kpi/values.js';
 import { KpiDefinitionsController, KpisController, MobileKpisController } from './kpi/kpi.controller.js';
 import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
 import { FigureCards } from './widgets/figure-cards.js';
+import { TargetCards } from './widgets/target-cards.js';
 import { WorkCards } from './widgets/work-cards.js';
 import { MapController, MobileMapController } from './map/map.controller.js';
 import { MapService } from './map/map.service.js';
@@ -114,6 +115,7 @@ import { TargetShortfall } from './shortfall.js';
     CardGate,
     WorkCards,
     FigureCards,
+    TargetCards,
     DashboardsService,
     DashboardAdminService,
     ReportDatasets,

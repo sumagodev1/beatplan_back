@@ -1259,8 +1259,8 @@ export class TargetsService implements OnModuleInit {
   }
 
   /**
-   * RPT-23 (§4.2c): the items of the achievement route for these subjects in one period, inside the transaction and
-   * context of the report (its keys, and for a file the export keys as `alsoKeys`). A subject without a target in force
+   * RPT-23 (§4.2c) and the cards of targets: the items of the achievement route for these subjects in one period, inside
+   * the transaction and context of the caller (a report: its keys, and for a file the export keys as `alsoKeys`). A subject without a target in force
    * of these types has no entry. All people together and all nodes together (`TargetFigures.many`), the caller as on
    * the route. `located`: whose location data the items show; with `silent` it is written to no log here.
    */
@@ -1270,7 +1270,7 @@ export class TargetsService implements OnModuleInit {
     period: PlanningPeriod,
     subjects: readonly Subject[],
     typeCodes: readonly string[] | null,
-    o: { surfaces: readonly string[]; silent: boolean },
+    o: { surfaces: readonly string[]; also?: readonly string[]; silent: boolean },
   ) {
     const types = await this.types(tx);
     const commits = await this.commitsMany(
@@ -1333,6 +1333,7 @@ export class TargetsService implements OnModuleInit {
             types: targets.get(me)!.map((t) => ({ code: t.typeCode, kpiKey: kpiKey(t.typeCode) })),
             kpis: false,
             surfaces: o.surfaces,
+            also: o.also,
             // one's own location data is in no log
             logAccess: false,
           }),

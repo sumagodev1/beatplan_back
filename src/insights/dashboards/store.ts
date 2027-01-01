@@ -121,7 +121,7 @@ export function codesFor(w: Pick<WidgetRow, 'widget' | 'config'>, c: ShowContext
 export function shows(w: WidgetRow, c: ShowContext): boolean {
   const e = WIDGET_CATALOGUE[w.widget];
   const { permissions, modules } = c.viewer;
-  if (!w.enabled || e.waits) return false;
+  if (!w.enabled) return false;
   if (!w.extraPermissions.every((k) => permissions.has(k))) return false;
   if (e.module && !modules.has(e.module)) return false;
   if (!e.own && !c.surfaces.length) return false;

@@ -13,6 +13,7 @@ const Weights = z.record(
 const KpiKind = z.enum(['SUM', 'RATIO', 'COMPOSITE', 'TARGET']);
 export const KpiUnit = z.enum(['CURRENCY', 'COUNT', 'PERCENT', 'DURATION', 'DISTANCE']);
 export const KpiDirection = z.enum(['UP', 'DOWN', 'NONE']);
+export const KpiLevel = z.enum(['GOOD', 'WARN', 'LOW']);
 export const KpiThresholds = z.object({ good: z.number(), warn: z.number() }).strict().meta({ id: 'KpiThresholds' });
 
 /** Answer shape: SUM = numerator × scale; RATIO = scale × numerator ÷ denominator; COMPOSITE = Σ weight × component ÷ Σ weight */
@@ -299,6 +300,7 @@ export const KpiValue = z
     /** In the person's language */
     label: z.string(),
     unit: KpiUnit,
+    /** Which way is better; of the figures about targets that of their target: an allowed maximum is DOWN, its gap UP */
     direction: KpiDirection,
     value: Dec.nullable(),
     /** Exactly when value is null */
@@ -313,7 +315,7 @@ export const KpiValue = z
     /** Only distance and tracked time: people I can't see are left out of value, previous or a point of the trend */
     hiddenPeople: z.literal(true).optional(),
     /** Only with thresholds and a value */
-    level: z.enum(['GOOD', 'WARN', 'LOW']).optional(),
+    level: KpiLevel.optional(),
     definitionVersion: z.number().int(),
     /** The formula changed after the first day of the period: the whole period uses this version */
     definitionChanged: z.object({ from: z.string(), version: z.number().int() }).optional(),

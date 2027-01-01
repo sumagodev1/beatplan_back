@@ -73,6 +73,8 @@ export type TargetLocated = {
 export type InsideAsk = Omit<TargetAsk, keyof FigureCaller | 'alsoKeys'> & {
   /** Keys that show the target to the caller; without them that of the targets screens. RPT-23: also `report.data.view` */
   surfaces?: readonly string[];
+  /** Keys needed with each of `surfaces`, in their own scope (`PlanOptions.also`): a card of a dashboard. Not with `kpis` */
+  also?: readonly string[];
 };
 /** Many subjects of one kind: each type with the ids that have a target of it. Never the caller's own id. */
 export type ManyAsk = {
@@ -80,6 +82,8 @@ export type ManyAsk = {
   periodId: string;
   types: readonly { code: string; kpiKey: string | null; ids: readonly string[] }[];
   surfaces: readonly string[];
+  /** As for one subject (`InsideAsk.also`) */
+  also?: readonly string[];
   /** Nothing is written to the location log: `seen` names the people */
   silent: boolean;
 };
@@ -201,7 +205,9 @@ export class TargetFigures {
       return m;
     };
     // the subject itself: with none of its figures open, the target is still known by the other rule (NOT_OPEN)
-    for (const [id, o] of await openTo({ own: c.alsoKeys, standIn: null })) if (o) items.set(id, new Map());
+    const also = a.also ?? [];
+    for (const [id, o] of await openTo({ own: [...also, ...c.alsoKeys], standIn: null }))
+      if (o) items.set(id, new Map());
     const starts = await f.engine.reader.startsOf(tx, of, all);
     const first: FirstDay = (key, r) => {
       const start = starts.get(key);
@@ -222,7 +228,7 @@ export class TargetFigures {
         sets.set(JSON.stringify(w), w);
         return null;
       };
-      await f.plan(tx, c, ask, { opening: probe }).catch((err) => {
+      await f.plan(tx, c, ask, { opening: probe, also }).catch((err) => {
         if (!(err instanceof AppError) || err.code !== 'NOT_FOUND') throw err;
       });
       const ways = new Map<string, Map<string, Opening | null>>();
@@ -238,7 +244,7 @@ export class TargetFigures {
         let p: FigurePlan;
         try {
           const opening = (w: FigureWays) => ways.get(JSON.stringify(w))?.get(ids[0]!) ?? null;
-          p = await f.plan(tx, c, ask, { opening });
+          p = await f.plan(tx, c, ask, { opening, also });
         } catch (err) {
           if (err instanceof AppError && err.code === 'NOT_FOUND') for (const id of ids) put(id, shut());
           if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
@@ -281,7 +287,8 @@ export class TargetFigures {
     c.surfaces = (a.surfaces ?? [PERM.targetView]).filter((k) => c.viewer.permissions.has(k));
     c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
     const period = { periodId: a.periodId };
-    return this.figures().plan(tx, c, { codes: a.kpis ? listed(c) : [], subject: a.subject, filters: {}, period }, {});
+    const ask = { codes: a.kpis ? listed(c) : [], subject: a.subject, filters: {}, period };
+    return this.figures().plan(tx, c, ask, { also: a.also });
   }
 
   private async work(tx: Tx, p0: FigurePlan, a: InsideAsk): Promise<NonNullable<TargetAnswer>> {
@@ -304,7 +311,7 @@ export class TargetFigures {
       let p;
       try {
         const which = draft ? {} : { targetType: type };
-        p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, {});
+        p = await f.plan(tx, p0.c, { codes: asked, subject, filters: {}, period, ...which }, { also: a.also });
       } catch (err) {
         // nothing of it is open to the caller: NOT_OPEN
         if (err instanceof AppError && err.code === 'NOT_FOUND') items.set(type, shut());

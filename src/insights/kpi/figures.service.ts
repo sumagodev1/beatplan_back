@@ -27,7 +27,7 @@ import {
   type Loaded,
   measuresOf,
 } from './figure-engine.js';
-import { changes, compareDec, levelOf } from './figure-math.js';
+import { changes, compareDec, judgeOf, levelOf } from './figure-math.js';
 import { type Days, type FigureDays, figureDays, previousDays } from './figure-period.js';
 import {
   type FigureClock,
@@ -287,7 +287,7 @@ export class FiguresService {
    * The definition in force on the last day of a range, or today when that day is still to come (§2.3 v2.5: a version
    * saved for Thursday changes nothing before Thursday); of a closed week the one it was closed with (§2.7).
    */
-  private versionFor(c: FigureContext, k: LoadedKpi, s: Spot): KpiVersionView | null {
+  versionFor(c: FigureContext, k: LoadedKpi, s: Spot): KpiVersionView | null {
     const last = s.days.to < c.today ? s.days.to : c.today;
     return s.closed ? versionAtClosure(k.versions, last, s.closed.closedAt) : versionOn(k.versions, last);
   }
@@ -823,15 +823,14 @@ export class FiguresService {
         const unit = (
           item.type && item.version.formula!.denominator === undefined ? item.type.unit : item.kpi.unit
         ) as KpiUnit;
+        const judge = judgeOf(item.version, item.type);
         const level =
-          cell.value !== null && item.version.thresholds
-            ? levelOf(cell.value, item.version.thresholds, item.version.direction)
-            : undefined;
+          cell.value !== null && judge.thresholds ? levelOf(cell.value, judge.thresholds, judge.direction) : undefined;
         const v: KpiValueView = {
           code: item.kpi.code,
           label: textIn(item.kpi.labels, p.c.language, item.kpi.code),
           unit,
-          direction: item.version.direction,
+          direction: judge.direction,
           value: cell.value,
           ...(cell.value === null ? { reason: reasonOf(cell) } : {}),
           ...(cell.missing ? { missingComponents: cell.missing.map((x) => this.named(p, x)) } : {}),

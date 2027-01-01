@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { LanguageLabels } from './common.js';
-import { FigurePeriod, KpiBreakdown, KpiValue, KpiValues, PERIOD_PRESETS } from './insights.js';
+import { FigurePeriod, KpiBreakdown, KpiDirection, KpiLevel, KpiValue, KpiValues, PERIOD_PRESETS } from './insights.js';
 import { TeamLiveSummary } from './monitoring.js';
-import { TargetTypeInfo } from './planning.js';
+import { TargetAchievement, TargetTypeInfo } from './planning.js';
 import { LIVE_STATUSES } from './tracking.js';
 
 /** Phase 11 B5 (PHASE11_CONTRACT §3, §8.2): dashboards, the data of their widgets, the dashboard of the phone. */
@@ -14,7 +14,6 @@ const FilterName = z.enum(DASHBOARD_FILTERS);
 export type DashboardFilter = (typeof DASHBOARD_FILTERS)[number];
 export const WIDGET_SIZES = ['S', 'M', 'L', 'FULL'] as const;
 const Size = z.enum(WIDGET_SIZES);
-/** `target_achievement` and `target_trend` come with B4b; until then no layout contains them. */
 export const WIDGETS = [
   'kpi_row',
   'org_counts',
@@ -266,6 +265,69 @@ export const WidgetMyTarget = z
     ),
   })
   .meta({ id: 'WidgetMyTarget' });
+/** Whose targets a card shows. */
+const TargetsOf = z
+  .object({
+    /**
+     * NODE, USER, ME: this node or person. PEOPLE: the sum of the chosen people with a target who are open to me (a
+     * territory, a team, or several filters together, which have no target of their own). ORG: the sum of several top nodes
+     */
+    kind: z.enum(['ORG', 'NODE', 'USER', 'ME', 'PEOPLE']),
+    /** NODE, USER and ME */
+    id: z.uuid().optional(),
+    name: z.string().optional(),
+  })
+  .meta({ id: 'WidgetTargetsOf' });
+/** The judgement of the server, the same as on the tile "Target achievement" (P11-B220): nothing is compared elsewhere. */
+const Judgement = {
+  /** DOWN = the target is an allowed maximum: up to 100 it is kept */
+  direction: KpiDirection,
+  /** Only with a percentage, and only when the organization has limits for it */
+  level: KpiLevel.optional(),
+};
+export const WidgetTargetItem = TargetAchievement.extend(Judgement).meta({ id: 'WidgetTargetItem' });
+/**
+ * The targets in force of one week or month, as on the targets screens; without a target of a type there is no line. A
+ * missing value always has its reason. In a sum: `people` is how many are in it, and percentages (aggregation AVG) cannot
+ * be added (NO_BASE).
+ */
+export const WidgetTargetAchievement = z
+  .object({
+    of: TargetsOf,
+    periodKind: z.enum(['WEEK', 'MONTH']),
+    from: z.string(),
+    to: z.string(),
+    /** The week or month is closed: its targets and results are kept */
+    closed: z.boolean(),
+    /** Only with a sum (ORG: nodes, PEOPLE: people): how many have a target that is counted here */
+    count: N.optional(),
+    items: z.array(WidgetTargetItem),
+  })
+  .meta({ id: 'WidgetTargetAchievement' });
+/** One type of target (`targetType` beside `data`) month by month, the running month last. */
+export const WidgetTargetTrend = z
+  .object({
+    of: TargetsOf,
+    /** null = the organization has no type of target, then there are no points */
+    type: TargetTypeInfo.nullable(),
+    points: z.array(
+      z.object({
+        from: z.string(),
+        to: z.string(),
+        /** null = no target in this month (`reason` NO_BASE) */
+        target: z.number().nullable(),
+        actual: z.number().nullable(),
+        gap: z.number().nullable(),
+        achievementPct: z.number().nullable(),
+        reason: TargetAchievement.shape.reason,
+        hiddenPeople: TargetAchievement.shape.hiddenPeople,
+        /** Only with a target */
+        direction: Judgement.direction.optional(),
+        level: Judgement.level,
+      }),
+    ),
+  })
+  .meta({ id: 'WidgetTargetTrend' });
 export const WidgetMyPending = z
   .object({ visitsPending: N, visitsMissed: N, tasksOverdue: N, total: N })
   .meta({ id: 'WidgetMyPending' });
@@ -314,6 +376,8 @@ export const WidgetData = z
     answer(['live_map'], WidgetLiveMap),
     answer(['my_beat_today'], WidgetMyBeat),
     answer(['my_target'], WidgetMyTarget),
+    answer(['target_achievement'], WidgetTargetAchievement),
+    answer(['target_trend'], WidgetTargetTrend),
     answer(['my_pending_work'], WidgetMyPending),
     answer(['my_attendance'], WidgetMyAttendance),
   ])
@@ -401,7 +465,7 @@ export const DashboardTemplate = z
         anyOf: z.array(z.string()).optional(),
         module: z.string().nullable(),
         fields: z.array(ConfigField),
-        /** Can be set up already, but is shown on no dashboard yet */
+        /** Can be set up already, but is shown on no dashboard yet (today no card is like that) */
         available: z.literal(false).optional(),
       }),
     ),

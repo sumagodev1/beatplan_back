@@ -205,12 +205,10 @@ export class FigureCards {
     q: ConfigOf<'ranking'>,
     /** Keys that open names here: held, with their module on */
     names: readonly string[],
-    downIsGood: boolean,
     page: number,
   ): Promise<z.output<typeof WidgetRanking>> {
     const [also] = [...names].sort((a, b) => compareGrants(this.access.scope.grantOf(b), this.access.scope.grantOf(a)));
     const filters = this.figureFilters(c.filters);
-    const best = q.direction === 'FIRST';
     // a figure about targets in an organization without a type of target: an empty list, not everybody without a figure
     const nothing = !c.codes.length;
     const data = await this.breakdown(
@@ -219,20 +217,12 @@ export class FigureCards {
         codes: c.codes,
         period: c.period,
         by: 'PEOPLE',
-        ...(nothing
-          ? {}
-          : {
-              sort: {
-                by: 'VALUE' as const,
-                code: q.code,
-                dir: best === downIsGood ? ('ASC' as const) : ('DESC' as const),
-              },
-            }),
+        ...(nothing ? {} : { sort: { by: 'VALUE' as const, code: q.code, dir: 'DESC' as const } }),
         ...(Object.keys(filters).length ? { filters } : {}),
         page,
         pageSize: q.length,
       },
-      { minBase: q.minBase, also: also ? [also] : [] },
+      { minBase: q.minBase, best: q.direction, also: also ? [also] : [] },
     );
     if (nothing)
       return { ...data, rows: [], belowBase: 0, minBase: q.minBase, pagination: { ...data.pagination, total: 0 } };

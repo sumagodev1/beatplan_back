@@ -11,7 +11,7 @@ import type { EffectiveAuthz } from '../../rbac/authz.service.js';
 import { seesAll, type Visible } from '../../rbac/scope.service.js';
 import { textIn } from './definitions.js';
 import { type FirstDay, measuresOf } from './figure-engine.js';
-import { andAll, compareDec } from './figure-math.js';
+import { andAll, compareDec, judgeOf } from './figure-math.js';
 import type { Days } from './figure-period.js';
 import {
   childOn,
@@ -120,6 +120,8 @@ export type BreakdownOptions = FigureOptions & {
   topTree?: 'ORG_REPORTING' | 'TERRITORY';
   /** Rows with a smaller base (denominator of the sorted percentage) are left out; their number is `belowBase` */
   minBase?: number;
+  /** A ranking: the best or the last of the sorted figure first, whichever direction is the better one; replaces `dir` */
+  best?: 'FIRST' | 'LAST';
   /** As for the values: coverage of many people is not calculated */
   storedOnly?: boolean;
 };
@@ -214,7 +216,7 @@ export class KpiBreakdownService {
       input,
       rows,
       (only) => f.values(tx, plan, e, ids, { ...rows.options, only, sorting: true }),
-      o.minBase ?? 0,
+      o,
     );
     const { read } = more;
     const start = !read ? (input.page - 1) * input.pageSize : read.after ? place(read.after) : 0;
@@ -236,7 +238,7 @@ export class KpiBreakdownService {
         code: i.kpi.code,
         label: textIn(i.kpi.labels, plan.c.language, i.kpi.code),
         unit: totals[n]!.unit,
-        direction: i.version.direction,
+        direction: judgeOf(i.version, i.type).direction,
       })),
       rows: page.map((r) => ({
         key: r.key,
@@ -700,14 +702,16 @@ export class KpiBreakdownService {
     input: Input,
     rows: Rows,
     valuesOf: (code: string) => Promise<Map<string, KpiValueView[]>>,
-    minBase: number,
+    o: Pick<BreakdownOptions, 'minBase' | 'best'>,
   ): Promise<{ list: Rows['list']; belowBase: number; place: Place }> {
     const { sort } = input;
-    const down = sort?.dir === 'DESC';
+    const minBase = o.minBase ?? 0;
+    let down = sort?.dir === 'DESC';
     const asIs = (list: Rows['list']) => ({ list, belowBase: 0, place: placeIn(list) });
     if (!sort || sort.by !== 'VALUE') return asIs(down ? [...rows.list].reverse() : rows.list);
     const item = p.items.find((i) => i.kpi.code === sort.code);
     if (!item) return asIs(rows.list); // not shown to this person: its order would tell something about it
+    if (o.best) down = (o.best === 'FIRST') === (judgeOf(item.version, item.type).direction !== 'DOWN');
     const values = await valuesOf(item.kpi.code);
     const of = (id: string) => {
       const v = values.get(id)![0]!;

@@ -162,6 +162,8 @@ export abstract class TenantStepsJob implements ScheduledJob {
         ...(ctx.tenantId ? { id: ctx.tenantId } : {}),
       },
       select: { id: true },
+      // the turns (`lateFrom`, `ownFrom`) go round this list: it needs the same order every time
+      orderBy: { id: 'asc' },
     });
     const totals: Record<string, number> = {};
     let attempted = 0;

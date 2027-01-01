@@ -28,7 +28,13 @@ type Template = {
   active: boolean;
   changed: boolean;
   widgets: Saved[];
-  catalogue: { widget: string; requires: string[]; module: string | null; available?: false; fields: object[] }[];
+  catalogue: {
+    widget: string;
+    requires: string[];
+    module: string | null;
+    available?: false;
+    fields: { key: string; options?: string[] }[];
+  }[];
   maxWidgets: number;
 };
 type Refusal = { error: { code: string; details?: unknown } };
@@ -86,7 +92,17 @@ describeDb('Phase 11 B5 — settings of the dashboards', () => {
     const of = (widget: string) => t.catalogue.find((c) => c.widget === widget);
     expect(of('live_map')).toMatchObject({ requires: ['gps.live.view'], module: 'gps_tracking' });
     expect(of('live_map')!.available).toBeUndefined();
-    expect(of('target_trend')!.available).toBe(false);
+    // every card can be shown, and the cards of targets offer the organization's types
+    expect(t.catalogue.filter((c) => c.available === false)).toEqual([]);
+    const list = await h.owner.masterValue.findMany({
+      where: { tenantId: A.tenantId, list: { key: 'target_type' }, active: true, deletedAt: null },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
+    });
+    for (const [widget, key] of [
+      ['target_achievement', 'types'],
+      ['target_trend', 'type'],
+    ] as const)
+      expect(of(widget)!.fields.find((f) => f.key === key)!.options).toEqual(list.map((x) => x.code));
   });
 
   it('a change keeps the ids, adds and removes cards, is audited and moves the version of the configuration', async () => {
