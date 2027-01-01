@@ -24,7 +24,9 @@ import { isTenantOperating } from '../tenancy/tenant-access.js';
 import { type Figure, humanizeCode } from '../notifications/notification-format.js';
 import { CalendarDaysOff } from './calendar/calendar-off.js';
 import { KPI_UNITS } from './kpi/catalogue.js';
-import { targetUnit, unitSources } from './kpi/target-unit.js';
+import { readMeta, versionOn } from './kpi/definitions.js';
+import { KpiDefinitionsService } from './kpi/kpi-definitions.service.js';
+import { targetUnit, unitSourceOf } from './kpi/target-unit.js';
 
 /** PHASE11_CONTRACT §8.5 / §8.6: organization time of the look, once a day */
 export const SHORTFALL_AT = '08:00';
@@ -76,7 +78,10 @@ export const metricOf = (labels: Record<string, string>, code: string): Record<s
   en: labels.en || humanizeCode(code),
 });
 
-/** The rule of §8.6: from `fromElapsed` % of the period on, an achievement more than `points` behind the elapsed share. */
+/**
+ * The rule of §8.6: from `fromElapsed` % of the period on, an achievement more than `points` behind the elapsed share.
+ * Only for targets where more is better: a limit (direction DOWN) is not behind when little of it is used.
+ */
 export function fallsBehind(
   achievementPct: number,
   elapsed: number,
@@ -87,9 +92,9 @@ export function fallsBehind(
 
 /**
  * Target shortfall notices (PHASE11_CONTRACT §8.6, GAPS P9-B2), step `shortfall` of `insights.facts` at 08:00 organization
- * time. For every target in force of a running week or month (a subject and a target type with a KPI): the owner (the
- * person of a share; the people placed at the node of a node target) and their manager get `target.shortfall` once per
- * target and period, when the recipient's policy (`targets.shortfall*`, organization → role → employee) says so.
+ * time. For every target in force of a running week or month (a subject and a target type with a KPI, not one
+ * where lower is better): the owner (the person of a share; the people placed at the node of a node target) and their
+ * manager get `target.shortfall` once per target and period, when the recipient's policy (`targets.shortfall*`, organization → role → employee) says so.
  * Each recipient is asked with their own keys and scope on the day (`TargetFigures`, the same figures as the screen):
  * nobody who has left or is suspended, nobody the subject is not open to, and nobody for whom people are left out of the
  * figure (§2.8b, v2.5). The notice row and its outbox row are written in one transaction (no loss, no double).
@@ -104,6 +109,7 @@ export class TargetShortfall implements OnModuleInit {
     private readonly authz: AuthzService,
     private readonly entitlements: EntitlementService,
     private readonly tracking: TrackingAdminService,
+    private readonly definitions: KpiDefinitionsService,
     private readonly refs: ModuleRef,
   ) {}
 
@@ -215,15 +221,16 @@ export class TargetShortfall implements OnModuleInit {
       const k = types.get(code)?.metadata.kpiKey;
       return typeof k === 'string' ? k : null;
     };
-    const kpis = await unitSources(
-      tx,
-      [...types.keys()].map(keyOf).filter((k): k is string => !!k),
-    );
+    const kpis = new Map((await this.definitions.load(tx)).map((k) => [k.code, k]));
     const typeOf = (code: string): TypeOf | null => {
       const v = types.get(code);
       const kpiKey = keyOf(code);
       if (!v || !kpiKey) return null;
-      const unit = targetUnit(v.metadata.unit, kpis.get(kpiKey), '').trim();
+      // lower is better: the target is a limit. Below it nothing is missing, and for going over it the notice has no
+      // words (its title says "shortfall"), so these types have none (GAPS, P11-B214)
+      const kpi = kpis.get(kpiKey);
+      if (kpi && (versionOn(kpi.versions, today) ?? readMeta(kpi.definition)).direction === 'DOWN') return null;
+      const unit = targetUnit(v.metadata.unit, unitSourceOf(kpi), '').trim();
       const known = KPI_UNITS.find((u) => u === unit.toUpperCase()) ?? null;
       return { labels: v.labels, kpiKey, unit: known, ...(known || !unit ? {} : { unitText: unit }) };
     };

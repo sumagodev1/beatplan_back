@@ -460,6 +460,41 @@ describeDb('Phase 11 B10 — target shortfall notices (§8.6)', () => {
     ).toBe(5);
   });
 
+  it('lower is better (direction DOWN): nobody hears of a shortfall, neither far below the limit nor above it', async () => {
+    const { tenantId } = f;
+    const kpi = await h.owner.kpiDefinition.findFirstOrThrow({ where: { tenantId, code: KM } });
+    const versions = await h.owner.kpiVersion.findMany({ where: { tenantId, kpiId: kpi.id } });
+    const turn = async (direction: string) => {
+      for (const v of versions)
+        await h.owner.$executeRaw`UPDATE kpi_versions SET definition = definition || ${JSON.stringify({ direction })}::jsonb
+                                   WHERE id = ${v.id}::uuid`;
+    };
+    const was = (versions[0]!.definition as { direction: string }).direction;
+    expect(was).not.toBe('DOWN');
+    await reset();
+    await turn('DOWN');
+    // R is above the limit now: 130 of 100
+    const key = { tenantId, userId: ids.R!, date: D('2027-01-04'), edition: 'LIVE' };
+    const at = { where: { date_tenantId_userId_edition: key } };
+    await h.owner.kpiDailyFact.update({ ...at, data: { distanceKm: 130 } });
+    try {
+      // the day is done all the same
+      await look('2027-01-08');
+      expect(await notices()).toEqual([]);
+      const s = await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId } });
+      expect(s.shortfallDay).toEqual(D('2027-01-08'));
+      // the other direction again: as before
+      await turn(was);
+      await h.owner.kpiDailyFact.update({ ...at, data: { distanceKm: 16 } });
+      await reset();
+      await look('2027-01-08');
+      expect((await notices()).sort()).toEqual(['M:km:GS', 'M:km:P', 'M:km:R', 'P:km:P', 'Q:km:Q']);
+    } finally {
+      await turn(was);
+      await h.owner.kpiDailyFact.update({ ...at, data: { distanceKm: 16 } });
+    }
+  });
+
   it("the unit of a type: the KPI's for km, minutes and percent; the typed text for an own formula (P11-B191)", async () => {
     const { tenantId } = f;
     const o = h.owner;
