@@ -3,6 +3,7 @@ import { addDays, daysBetween, type IsoDay } from '../../common/dates.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE, validOn } from '../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import { PERM } from '../../rbac/permission-keys.js';
 import { FactsReader } from '../facts/facts-reader.js';
 import { B3B_COLUMNS } from '../facts/facts-sql.js';
@@ -96,6 +97,12 @@ export type RowsOf =
   | { by: 'NODE'; treeKey: string; ids: string[]; under?: string | null }
   | { by: 'USER'; ids: string[] }
   | { by: 'DAY' };
+/**
+ * Rows by child whose place in the tree did not change on the days that were read: whether the row was a child is then
+ * known, and not asked for every fact. Without statistics PostgreSQL expects one fact, and read the whole tree again for
+ * each of 42 000 (RPT-16 of 2 100 people: 28 million rows).
+ */
+type Steady = { from: IsoDay; to: IsoDay; ids: string[] };
 /** First day of a row in a range; null = none. */
 export type FirstDays = ReadonlyMap<string, IsoDay>;
 /** Key of the sum over everything (the figure itself, or the total of the rows). */
@@ -257,6 +264,19 @@ export const childOn = (treeKey: string, under: string | null, node: Prisma.Sql,
          AND ch.ancestor_id = ${under}::uuid AND ch.descendant_id = ${node} AND ch.depth = 1 AND ${onDay('ch', day)})`
     : Prisma.sql`NOT EXISTS (SELECT 1 FROM hierarchy_closure_history ch WHERE ch.tree_key = ${treeKey}
          AND ch.descendant_id = ${node} AND ch.depth > 0 AND ${onDay('ch', day)})`;
+
+/** `childOn` for the rows of a breakdown, which are read beforehand: only one that moved is looked up for each fact. */
+const childOfRows = (
+  rows: RowsOf & { by: 'CHILD' },
+  steady: Steady | undefined,
+  row: Prisma.Sql,
+  day: Prisma.Sql,
+): Prisma.Sql => {
+  const dated = childOn(rows.treeKey, rows.under, row, day);
+  if (!steady) return dated;
+  const read = Prisma.sql`${day} BETWEEN ${steady.from}::date AND ${steady.to}::date`;
+  return Prisma.sql`(CASE WHEN ${read} AND ${row} = ANY(${steady.ids}::uuid[]) THEN TRUE ELSE ${dated} END)`;
+};
 
 /**
  * The days of all ranges in pieces that do not overlap: every day of a piece lies in the same ranges and on the same side
@@ -590,20 +610,41 @@ export class FigureReader {
   ): Promise<Sums> {
     const out: Sums = new Map();
     for (const r of ranges) out.set(rangeKey(r), new Map());
-    // what lies in a child of the subject on a day lies in the subject on that day: not asked twice for every fact
-    if (
-      rows?.by === 'CHILD' &&
-      s.subject.kind === 'NODE' &&
-      rows.under === s.subject.id &&
-      rows.treeKey === s.subject.treeKey
-    )
-      s = { ...s, subject: { kind: 'ORG' } };
     if (ranges.length) s = await this.withAreasOf(tx, c, s, ranges);
     const day = measures.filter((m) => measureOf(m)?.grain === 'DAY');
     const period = measures.filter((m) => measureOf(m)?.grain === 'PERIOD');
-    if ((day.length || located.length) && ranges.length) await this.daily(tx, c, s, ranges, day, rows, located, out);
-    if (period.length) for (const r of ranges) await this.period(tx, c, s, r, period, rows, out);
+    const steady = rows?.by === 'CHILD' && ranges.length ? await this.steady(tx, rows, ranges) : undefined;
+    // rows of nodes join facts with the tree, and without statistics PostgreSQL would read all of it for each fact. The
+    // facts of an area are found by its nodes (`withAreas`), so hash joins are right for a small one too. Not for one
+    // person, whose few facts are looked up, nor where it is looked up person by person whose locations count (`open`):
+    // each look-up would read the tree
+    const byNode = (rows?.by === 'CHILD' || rows?.by === 'NODE') && !personOf(s);
+    const joined = <T>(hashed: boolean, ask: () => Promise<T>) =>
+      hashed ? withoutNestedLoops(tx, ask, { hashOnly: true }) : ask();
+    if ((day.length || located.length) && ranges.length)
+      await joined(byNode && located.every((g) => !g.open), () =>
+        this.daily(tx, c, s, ranges, day, rows, located, out, steady),
+      );
+    if (period.length)
+      for (const r of ranges) await joined(byNode, () => this.period(tx, c, s, r, period, rows, out, steady));
     return out;
+  }
+
+  /** The rows that were a child of `under` (null = a top node) on every day of these ranges. */
+  private async steady(tx: Tx, rows: RowsOf & { by: 'CHILD' }, ranges: readonly Range[]): Promise<Steady> {
+    const from = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
+    const to = ranges.map((r) => r.to).reduce((a, b) => (a > b ? a : b));
+    // one that ends or begins in between is asked day by day, like before
+    const found = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT h.descendant_id::text AS id FROM hierarchy_closure_history h
+       WHERE h.tree_key = ${rows.treeKey} AND h.descendant_id = ANY(${rows.ids}::uuid[]) AND ${
+         rows.under
+           ? Prisma.sql`h.ancestor_id = ${rows.under}::uuid AND h.depth = 1
+               AND h.valid_from <= ${from}::date AND (h.valid_to IS NULL OR h.valid_to > ${to}::date)`
+           : Prisma.sql`h.depth > 0 AND h.valid_from <= ${to}::date AND (h.valid_to IS NULL OR h.valid_to > ${from}::date)`
+       }`;
+    const ids = new Set(found.map((x) => x.id));
+    return { from, to, ids: rows.ids.filter((id) => ids.has(id) === (rows.under !== null)) };
   }
 
   private put(out: Sums, r: Range, key: string, values: Record<string, MeasureSum>): void {
@@ -626,6 +667,7 @@ export class FigureReader {
     rows: RowsOf | null,
     located: readonly Located[],
     out: Sums,
+    steady: Steady | undefined,
   ): Promise<void> {
     if (measures.length) {
       const cols = measures.map((m, i) => this.sumOf(m, i));
@@ -635,6 +677,7 @@ export class FigureReader {
         ranges,
         rows,
         cols.flatMap((x) => x.inner),
+        steady,
       );
       const list = await tx.$queryRaw<Row[]>`
         SELECT ${head}, ${Prisma.join(
@@ -656,7 +699,7 @@ export class FigureReader {
         return ['bool_or', Prisma.sql`(${Prisma.join(some, ' OR ')})`, name(`w${i}`)];
       }),
     ];
-    const { added, join, by, head, byPerson } = this.pieces(c, s, ranges, rows, inner, true);
+    const { added, join, by, head, byPerson } = this.pieces(c, s, ranges, rows, inner, steady, true);
     const n = (letter: string, i: number) => name(`${letter}${i}`);
     const people = Prisma.sql`SELECT x.*, x.u::text COLLATE "C" AS t, ${Prisma.join(
       located.map((g, i) => {
@@ -773,6 +816,7 @@ export class FigureReader {
     ranges: Range[],
     rows: RowsOf | null,
     inner: readonly Added[],
+    steady: Steady | undefined,
     person = false,
   ): { added: Prisma.Sql; join: Prisma.Sql; by: Prisma.Sql; head: Prisma.Sql; byPerson: boolean } {
     const { pieces, parts } = piecesOf(ranges, c.today);
@@ -790,14 +834,14 @@ export class FigureReader {
     );
     const group = facts ? Prisma.empty : person ? Prisma.sql`GROUP BY 1, 2, 3` : Prisma.sql`GROUP BY 1, 2`;
     const added = runsOf(pieces).map(({ n, starts, from, to, edition }) => {
-      const { key, join, only } = this.rowKey(rows, edition, s.areas);
+      const { key, join, only } = this.rowKey(rows, edition, s.areas, steady);
       const piece = starts.length === 1 ? Prisma.empty : Prisma.sql`+ width_bucket(f.date, ${starts}::date[]) - 1`;
       return Prisma.sql`SELECT ${n}::int ${piece} AS n, ${key ?? Prisma.sql`NULL::text`} AS k, ${cols}
           FROM kpi_daily_facts f ${join}
          WHERE f.edition = ${edition} AND f.date BETWEEN ${from}::date AND ${to}::date
            AND ${this.dailyWithin(s, c.today, edition)} AND ${only} ${group}`;
     });
-    const { key } = this.rowKey(rows, 'LIVE', s.areas);
+    const { key } = this.rowKey(rows, 'LIVE', s.areas, steady);
     return {
       byPerson,
       added: Prisma.join(added, ' UNION ALL '),
@@ -816,6 +860,7 @@ export class FigureReader {
     measures: string[],
     rows: RowsOf | null,
     out: Sums,
+    steady: Steady | undefined,
   ): Promise<void> {
     if (rows?.by === 'DAY') throw new Error('a period measure cannot be split by day');
     if (r.from > c.today) return; // it has not begun: nothing is due yet
@@ -825,7 +870,7 @@ export class FigureReader {
     const cols = measures.map((m, i) => {
       return Prisma.sql`COALESCE(sum(${column(m)}), 0)::text AS ${name(`m${i}`)}`;
     });
-    const { key, join, only } = this.rowKey(rows, r.edition, s.areas, last);
+    const { key, join, only } = this.rowKey(rows, r.edition, s.areas, steady, last);
     const list = await tx.$queryRaw<Record<string, string | number | null>[]>`
       SELECT ${key ? Prisma.sql`${key}::text` : Prisma.sql`NULL::text`} AS k,
              ${key ? Prisma.sql`GROUPING(${key})::int` : Prisma.sql`1`} AS whole, ${Prisma.join(cols, ', ')}
@@ -1037,6 +1082,7 @@ export class FigureReader {
     rows: RowsOf | null,
     edition: Edition,
     areas: Areas | undefined,
+    steady: Steady | undefined,
     last?: IsoDay,
   ): { key: Prisma.Sql | null; join: Prisma.Sql; only: Prisma.Sql } {
     const all = Prisma.sql`TRUE`;
@@ -1062,7 +1108,7 @@ export class FigureReader {
          WHERE h.tree_key = ${rows.treeKey} AND h.descendant_id = ${place} AND ${onDay('h', day)}`,
       only:
         rows.by === 'CHILD'
-          ? childOn(rows.treeKey, rows.under, row, day)
+          ? childOfRows(rows, steady, row, day)
           : !top
             ? all
             : inArea(areas?.get(areaKey(rows.treeKey, top)), row, day, (n) => inSubtree(rows.treeKey, top, n, day)),

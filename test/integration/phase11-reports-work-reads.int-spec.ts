@@ -25,6 +25,7 @@ const ONLY: Record<string, string[]> = {
   'one person': ['RPT-15', 'RPT-18', 'RPT-24'],
   'one customer': ['RPT-15'],
   '50 people': REPORTS.filter((x) => x !== 'RPT-21'),
+  'the top node': REPORTS.filter((x) => x !== 'RPT-21'),
 };
 type Org = Awaited<ReturnType<typeof seedTestTenant>>;
 
@@ -235,6 +236,9 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     return new Map(rows.map((r) => [r.t, r.n]));
   };
 
+  /** Without statistics these read a tree of 400 nodes again for each person (about a second for 2 100): times all rows */
+  const TREE_AGAIN: Partial<Record<string, number>> = { 'RPT-14': 5, 'RPT-23': 9 };
+
   /** Statistics of all tables gone, as after an import into a new database, and nobody makes new ones meanwhile */
   const forget = async () => {
     const all = Prisma.sql`(SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p', 'i'))`;
@@ -255,18 +259,39 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
       try {
         // an index still counts rows that were deleted above
         await h.owner.$executeRaw`VACUUM ANALYZE`;
+        const [held] = await h.owner.$queryRaw<{ n: number }[]>`
+          SELECT sum(reltuples)::float8 AS n FROM pg_class
+           WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND reltuples > 0`;
+        // each table a few times at most, never again for each row; of a small part a share. Without statistics a small part
+        // may read each table once
+        const all = held!.n;
+        const part = how === 'with' ? all / 2 : 1.5 * all;
         if (how === 'without') await forget();
         const { large, small } = orgs;
         const customerId = (
           await h.owner.customer.findFirstOrThrow({ where: { tenantId: large.t.tenantId, code: 'FEW-7' } })
         ).id;
-        for (const code of REPORTS)
-          for (const [who, org, filters] of [
-            ['one person', large, { userId: one }],
-            ['one customer', large, { customerId }],
-            ['50 people', large, code === 'RPT-17' ? { territoryNodeId: areas.territory } : { nodeId: areas.org }],
-            ['everybody', large, {}],
-            ['a small organization', small, {}],
+        for (const code of REPORTS) {
+          const whole = (how === 'without' ? (TREE_AGAIN[code] ?? 2) : 2) * all;
+          for (const [who, org, filters, limit] of [
+            ['one person', large, { userId: one }, part],
+            ['one customer', large, { customerId }, part],
+            [
+              '50 people',
+              large,
+              code === 'RPT-17' ? { territoryNodeId: areas.territory } : { nodeId: areas.org },
+              part,
+            ],
+            ['everybody', large, {}, whole],
+            [
+              'the top node',
+              large,
+              code === 'RPT-17'
+                ? { territoryNodeId: large.t.nodeIds.TERRITORY!.root! }
+                : { nodeId: large.t.nodeIds.ORG_REPORTING!.root! },
+              whole,
+            ],
+            ['a small organization', small, {}, all / 5],
           ] as const) {
             if (ONLY[who] && !ONLY[who].includes(code)) continue;
             const before = await readByTable();
@@ -282,13 +307,14 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
               .sort((a, b) => b[1] - a[1]);
             const n = by.reduce((sum, [, x]) => sum + x, 0);
             const rows = (r.body as { data?: { pagination: { total: number } } }).data?.pagination.total;
-            const said = `${rows ?? JSON.stringify(r.body).slice(0, 150)} rows, read ${n} (${by
+            const said = `${n > limit ? `MORE than ${Math.round(limit)}: ` : ''}${rows ?? JSON.stringify(r.body).slice(0, 150)} rows, read ${n} (${by
               .slice(0, 6)
               .map((x) => x.join(' '))
               .join(', ')})`;
             process.stdout.write(`[work] ${code} ${how} ${who}: ${r.status} ${said}\n`);
-            if (r.status !== 200) wrong.push(`${code}, ${who}: ${r.status}, ${said}`);
+            if (r.status !== 200 || n > limit) wrong.push(`${code}, ${who}: ${r.status}, ${said}`);
           }
+        }
       } finally {
         await vacuum('RESET (autovacuum_enabled)');
         await h.owner.$executeRaw`ANALYZE`;
@@ -297,4 +323,69 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     },
     900_000,
   );
+
+  it('RPT-24: the claims of one person are those of them in the answer for everybody', async () => {
+    // for few people the items are looked up claim by claim, for many those of the period are read first
+    const { tenantId, today } = orgs.large.t;
+    const people = { one, other: '' };
+    people.other = (await h.owner.user.findFirstOrThrow({ where: { tenantId, employeeCode: 'FEW-8' } })).id;
+    /** Days before today; the period is 20 to 1. A claim stands at its first item, one without an item at its start */
+    const CLAIMS: [name: string, start: number, items: number[], stands: boolean][] = [
+      ['item inside, start before', 30, [5], true],
+      ['two items inside', 6, [6, 5], true],
+      ['item after its start, both inside', 9, [3], true],
+      ['no item, start inside', 4, [], true],
+      ['no item, start before', 25, [], false],
+      ['first item before, second inside', 8, [22, 8], false],
+      ['item today, start inside', 7, [0], false],
+    ];
+    const like = await h.owner.expenseClaim.findFirstOrThrow({ where: { tenantId, userId: one } });
+    const day = (ago: number) => new Date(`${addDays(today, -ago)}T00:00:00Z`);
+    // more than any other claim, so that they are the first rows of everybody
+    for (const [n, userId] of Object.entries(people)) {
+      await h.owner.expenseClaim.updateMany({ where: { tenantId, userId }, data: { totalAmount: 500 } });
+      for (const [name, start, items] of CLAIMS)
+        await h.owner.expenseClaim.create({
+          data: {
+            ...{ tenantId, userId, number: `${n}: ${name}`, totalAmount: 900, currency: like.currency },
+            ...{ periodFrom: day(start), periodTo: day(0), status: like.status, workflowVersion: like.workflowVersion },
+            items: {
+              create: items.map((ago, i) => ({ tenantId, typeCode: `TYPE_${i}`, date: day(ago), amount: 450 })),
+            },
+          },
+        });
+    }
+    const rows = async (filters: object) => {
+      const r = await h
+        .http()
+        .post('/api/v1/reports/RPT-24/run')
+        .set(orgs.large.admin.headers)
+        .send({
+          columns: ['claim', 'person', 'item_date', 'type', 'claimed', 'distance', 'receipt', 'state', 'pending'],
+          filters: { period: { from: addDays(today, -20), to: addDays(today, -1) }, ...filters },
+          sort: { key: 'claimed', dir: 'DESC' },
+          pageSize: 100,
+        });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const { rows: list, pagination } = r.body.data as {
+        rows: { key: string; cells: Record<string, unknown> }[];
+        pagination: { total: number };
+      };
+      return { list: list.sort((a, b) => a.key.localeCompare(b.key)), total: pagination.total };
+    };
+    const all = await rows({});
+    expect(all.total).toBeGreaterThan(8_000);
+    expect(all.list.some((r) => Number(r.cells.claimed) === 100)).toBe(true);
+    for (const [userId, name, n] of [
+      [people.one, 'Person 7', 'one'],
+      [people.other, 'Person 8', 'other'],
+    ] as const) {
+      const own = await rows({ userId });
+      expect(own.list).toEqual(all.list.filter((r) => r.cells.person === name));
+      expect(own.total).toBe(own.list.length);
+      const made = own.list.map((r) => String(r.cells.claim)).filter((x) => x.startsWith(`${n}: `));
+      expect(made.sort()).toEqual(CLAIMS.flatMap(([x, , , stands]) => (stands ? [`${n}: ${x}`] : [])).sort());
+      expect(own.list.length).toBeGreaterThan(made.length);
+    }
+  }, 120_000);
 });
