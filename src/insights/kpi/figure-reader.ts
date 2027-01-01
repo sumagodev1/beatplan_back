@@ -600,9 +600,7 @@ export class FigureReader {
     const joined = <T>(hashed: boolean, ask: () => Promise<T>) =>
       hashed ? withoutNestedLoops(tx, ask, { hashOnly: true }) : ask();
     if ((day.length || located.length) && ranges.length)
-      await joined(byNode && located.every((g) => !g.open), () =>
-        this.daily(tx, c, s, ranges, day, rows, located, out, steady),
-      );
+      await joined(byNode, () => this.daily(tx, c, s, ranges, day, rows, located, out, steady));
     if (period.length)
       for (const r of ranges) await joined(byNode, () => this.period(tx, c, s, r, period, rows, out, steady));
     return out;
