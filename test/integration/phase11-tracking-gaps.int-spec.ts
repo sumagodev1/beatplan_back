@@ -9,6 +9,8 @@ import { GapsFill } from '../../src/insights/facts/gaps-fill.js';
 import { MEASURES } from '../../src/insights/kpi/catalogue.js';
 import { nearSql, TrackingReports } from '../../src/insights/reports/datasets/tracking.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
+import type { Tx } from '../../src/prisma/prisma.service.js';
+import { inIndexOrder } from '../../src/prisma/without-nested-loops.js';
 import { gapsSql, storedRuleSql } from '../../src/tracking/gaps.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { createHarness, describeDb, type Harness, type WebSession } from '../support/harness.js';
@@ -208,18 +210,20 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
    * PostgreSQL takes any index and any way to join, so in this transaction, which is taken back, there is no other index
    * and the table counts as a large one. Asked with the statistics as the specs before this one left them, with none, and
    * as an organization that came after they were made: of that one PostgreSQL expects hardly a row. With `all` that last
-   * one is asked beside all other indexes: where one row is expected, each of them looks as good as the right one.
+   * one is asked beside all other indexes, the way the application asks: where one row is expected, each of them looks as
+   * good as the right one, and a smaller one better. With 25 000 customers of another organization the one with `lat` has a
+   * level more than the one of who made them, which holds one value 25 000 times.
    */
   const indexConditions = async (
     sql: Prisma.Sql,
     table: string,
     column: string,
-    o: { all?: true } = {},
+    all?: <T>(tx: Tx, ask: () => Promise<T>) => Promise<T>,
   ): Promise<string[]> => {
     const found: string[] = [];
     for (const how of ['as they are', 'none', 'without this organization'] as const)
       found.push(...(await indexConditionsWith(how, sql, table, column)));
-    if (o.all) found.push(...(await indexConditionsWith('without this organization', sql, table, null)));
+    if (all) found.push(...(await indexConditionsWith('without this organization', sql, table, null, all)));
     return found;
   };
   const indexConditionsWith = async (
@@ -227,6 +231,7 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     sql: Prisma.Sql,
     table: string,
     column: string | null,
+    run: <T>(tx: Tx, ask: () => Promise<T>) => Promise<T> = (_, ask) => ask(),
   ): Promise<string[]> => {
     type Plan = { [k: string]: unknown; Plans?: Plan[] };
     const nodes = (p: Plan): Plan[] => [p, ...(p.Plans ?? []).flatMap(nodes)];
@@ -234,6 +239,11 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     const back = new Error('taken back');
     const tenantId = how === 'without this organization' ? randomUUID() : org.tenantId;
     const asked = h.owner.$transaction(async (tx) => {
+      if (!column) {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`INSERT INTO customers (id, tenant_id, code, name, lat, lng, updated_at)
+          SELECT gen_random_uuid(), ${org.tenantId}::uuid, 'NEAR-' || g, 'Shop', 20 + g % 150 * 0.002, 73, now() FROM generate_series(1, 25000) g`;
+      }
       if (how === 'without this organization') await tx.$executeRawUnsafe(`ANALYZE ${table}`);
       if (how === 'none')
         await tx.$executeRaw`DELETE FROM pg_statistic s USING pg_class t WHERE t.oid = s.starelid AND t.relname LIKE ${`${table}%`}`;
@@ -245,7 +255,10 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
       await tx.$executeRaw`SET LOCAL enable_bitmapscan = off`;
       await tx.$executeRaw`SET LOCAL ROLE beatplan_app`;
       await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      const [x] = await tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`;
+      const [x] = await run(
+        tx as Tx,
+        () => tx.$queryRaw<{ 'QUERY PLAN': { Plan: Plan }[] }[]>`EXPLAIN (FORMAT JSON) ${sql}`,
+      );
       const reads = nodes(x!['QUERY PLAN'][0]!.Plan).filter((n) => String(n['Relation Name']).startsWith(table));
       found = reads.map((n) => String(n['Index Cond']));
       throw back;
@@ -267,10 +280,13 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
 
   it('RPT-06 looks for customers around a position, not through all of them', async () => {
     const sql = nearSql([{ lat: 19.99, lng: 73.78 }], 150, Prisma.sql`TRUE`);
-    for (const x of await indexConditions(sql, 'customers', 'lat', { all: true })) {
+    for (const x of await indexConditions(sql, 'customers', 'lat', inIndexOrder)) {
       expect(x).toMatch(/lat >= /);
       expect(x).toMatch(/lat <= /);
     }
+    // without it PostgreSQL does take another index here: this test would see it
+    const plain = await indexConditionsWith('without this organization', sql, 'customers', null);
+    expect(plain.join()).not.toMatch(/lat/);
   });
 
   it('today is calculated when it is asked for, up to now', async () => {

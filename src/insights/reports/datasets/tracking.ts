@@ -4,6 +4,7 @@ import { distanceM, pointInGeometry } from '../../../geo/geo.js';
 import { Prisma } from '../../../generated/prisma/client.js';
 import { TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import type { Tx } from '../../../prisma/prisma.service.js';
+import { inIndexOrder } from '../../../prisma/without-nested-loops.js';
 import { PERM } from '../../../rbac/permission-keys.js';
 import {
   gapReasonsSql,
@@ -46,8 +47,9 @@ function fixes(run: ReportRun, tx: Tx, rows: readonly RawRow[]): Promise<Fix[]> 
 /**
  * Customers `c` in the square of `near` meters around each position. The sides are finished columns (OFFSET 0): under row
  * level security only so they go into the index, else every position is compared with every customer (see gapsSql). The
- * customers are a step of their own for each position, in the order of the index with `lat`: of an organization that the
- * statistics do not know yet PostgreSQL expects one customer, for which any index is as good, and would read all of them.
+ * customers are a step of their own for each position, in the order of the index with `lat`, and the statement is to be run
+ * with `inIndexOrder`: of an organization that the statistics do not know yet PostgreSQL expects one customer, for which
+ * any index is as good, and would read all of them.
  */
 export const nearSql = (
   list: readonly { lat: number; lng: number }[],
@@ -81,8 +83,10 @@ async function places(run: ReportRun, access: ReportAccess, tx: Tx, rows: RawRow
   const { permissions, modules } = run.c.viewer;
   if (list.length && near > 0 && modules.has('customers') && permissions.has(PERM.customerView)) {
     const v = access.figures.scope.visible(run.c.auth, [PERM.customerView], 'all');
-    const found = await tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>(
-      nearSql(list, near, access.figures.scope.customerSql(v, 'c')),
+    const found = await inIndexOrder(tx, () =>
+      tx.$queryRaw<{ i: number; name: string; lat: number; lng: number }[]>(
+        nearSql(list, near, access.figures.scope.customerSql(v, 'c')),
+      ),
     );
     const best = new Map<number, number>();
     for (const c of found) {
