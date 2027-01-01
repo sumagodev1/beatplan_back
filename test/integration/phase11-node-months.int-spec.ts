@@ -137,6 +137,69 @@ describeDb('Phase 11 — figures from the kept months of a node', () => {
     expect((await ask({ subject: node('TerrX') }))[0]).toBe('RETENTION');
   });
 
+  it('targets: RPT-23 asks for many nodes at once and says the same as the achievement of each alone', async () => {
+    const { tenantId } = o;
+    const list = await h.owner.masterList.findFirstOrThrow({ where: { tenantId, key: 'target_type' } });
+    const typeCode = 'KM_TARGET';
+    await h.owner.masterValue.create({
+      data: { tenantId, listId: list.id, code: typeCode, labels: { en: 'Distance' }, metadata: { kpiKey: KM } },
+    });
+    const wf = await h.owner.workflowDefinition.findFirstOrThrow({
+      where: { tenantId, key: 'target', isPublished: true },
+    });
+    const bounds = { tenantId, kind: 'MONTH', startDate: D(NOV.from) };
+    const month =
+      (await h.owner.planningPeriod.findFirst({ where: bounds })) ??
+      (await h.owner.planningPeriod.create({ data: { ...bounds, endDate: D(NOV.to) } }));
+    for (const [name, value] of [
+      ['Team', 643],
+      ['Below', 100],
+    ] as const)
+      await h.owner.target.create({
+        data: {
+          ...{ tenantId, periodId: month.id, nodeId: o.n[name]!, typeCode, value },
+          ...{ status: 'PUBLISHED', workflowVersion: wf.version },
+        },
+      });
+    const keys = ['portal.org.access', 'report.standard.view', 'target.record.view', 'gps.timeline.view'];
+    await addFixViewer(h, o.f, {
+      name: 'Part',
+      mobile: '9000007903',
+      places: [['ORG_REPORTING', o.n.Team!]],
+      grants: [{ scope: 'REPORTING_SUBTREE', keys }],
+    });
+    const part = await webLogin(h, o.f.T.code, '9000007903', DEMO_PASSWORD);
+    const alone = async (who: WebSession, name: string) => {
+      const q = `periodId=${month.id}&periodKind=MONTH&nodeId=${o.n[name]}`;
+      const r = await h.http().get(`/api/v1/admin/targets/achievement?${q}`).set(who.headers);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      type Item = { typeCode: string; reason?: string } & Record<'actual' | 'gap' | 'achievementPct', number | null>;
+      const x = (r.body as { data: { items: Item[] } }).data.items.find((i) => i.typeCode === typeCode)!;
+      return [x.actual, x.gap, x.achievementPct].map((v) => (v === null ? x.reason : v.toFixed(2)));
+    };
+    const together = async (who: WebSession) => {
+      const body = { pageSize: 100, filters: { period: NOV } };
+      const r = await h.http().post('/api/v1/reports/RPT-23/run').set(who.headers).send(body);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      type Line = {
+        cells: Record<string, string | null> & { subject: { id: string } };
+        reasons?: Record<string, string>;
+      };
+      const { rows } = (r.body as { data: { rows: Line[] } }).data;
+      const shown = (x: Line) => ['actual', 'gap', 'achievement_pct'].map((k) => x.cells[k] ?? x.reasons?.[k]);
+      return Object.fromEntries(rows.map((x) => [x.cells.subject.id, shown(x)]));
+    };
+    const gone = ['RETENTION', 'RETENTION', 'RETENTION'];
+    // the month of Below was kept without its distance
+    for (const [who, team] of [
+      [admin, ['321.50', '321.50', '50.00']],
+      [part, gone],
+    ] as const) {
+      expect([await alone(who, 'Team'), await alone(who, 'Below')]).toEqual([team, gone]);
+      expect(await together(who)).toEqual({ [o.n.Team!]: team, [o.n.Below!]: gone });
+    }
+  });
+
   it('days older than the organization keeps its facts are gone, not 0, in the copy of a closed week too', async () => {
     // 13 months: the cut is 2025-12-11. The organization is older; the nodes are not, so nothing happened in them then
     const subject = { kind: 'ORG' };

@@ -211,12 +211,22 @@ export class FigureEngine {
     }
     if (daily.length)
       merge(out.sums, await this.reader.sums(tx, c, scoped, daily, [...day], rows, [...located.values()]));
-    if (daily.length && !rows) await this.fromMonths(tx, since, scoped, daily, [...located.values()], out.sums);
+    if (daily.length) {
+      const { subject } = scoped;
+      const nodes =
+        !rows && subject.kind === 'NODE' && subject.treeKey === REPORTING_TREE
+          ? new Map([[subject.id, TOTAL]])
+          : rows?.by === 'NODE' && rows.itself && rows.treeKey === REPORTING_TREE && subject.kind === 'ORG'
+            ? new Map(rows.ids.map((id) => [id, id]))
+            : null;
+      if (nodes) await this.fromMonths(tx, since, scoped, nodes, daily, [...located.values()], out.sums);
+    }
     return out;
   }
 
   /**
-   * A long trend of a reporting node keeps its location data after the days are emptied (§2.6 v2.5). All conditions belong
+   * A long trend of a reporting node keeps its location data after the days are emptied (§2.6 v2.5), also where many nodes
+   * are asked at once, each for itself (targets). `nodes`: under which key the sums of each are. All conditions belong
    * together, because the stored sums have no people whose permission could be asked:
    *   - everybody's data is open to the caller (organization scope, no depth) and nothing is filtered;
    *   - whole months that lie completely before the cut. The month of the cut still has days: its stored sum minus these
@@ -225,33 +235,36 @@ export class FigureEngine {
   private async fromMonths(
     tx: Tx,
     since: FactsSince,
-    { subject, filters, limit }: Scoped,
+    { filters, limit }: Scoped,
+    nodes: ReadonlyMap<string, string>,
     ranges: readonly Range[],
     located: readonly Located[],
     sums: Sums,
   ): Promise<void> {
-    if (subject.kind !== 'NODE' || subject.treeKey !== REPORTING_TREE || limit) return;
-    if (Object.values(filters).some(Boolean)) return;
+    if (limit || Object.values(filters).some(Boolean)) return;
     const open = located.filter((g) => !g.open);
-    const totalOf = (r: Range) => sums.get(rangeKey(r))?.get(TOTAL);
-    const gone = (r: Range, g: Located, m: string) => isLocation(m) && totalOf(r)?.[locatedKey(g, m)]?.v === null;
+    const sumsOf = (r: Range, key: string) => sums.get(rangeKey(r))?.get(key);
+    const gone = (r: Range, key: string, g: Located, m: string) =>
+      isLocation(m) && sumsOf(r, key)?.[locatedKey(g, m)]?.v === null;
+    const keys = [...nodes.values()];
     const old = ranges.filter(
       (r) =>
         r.edition === 'LIVE' &&
         r.to < since.gps &&
         wholeMonths(r) &&
-        open.some((g) => g.measures.some((m) => gone(r, g, m))),
+        open.some((g) => g.measures.some((m) => keys.some((key) => gone(r, key, g, m)))),
     );
     if (!old.length) return;
     const measures = [...new Set(open.flatMap((g) => g.measures.filter(isLocation)))];
-    const months = await this.reader.keptMonths(tx, subject.id, old, measures);
-    for (const r of old)
-      for (const g of open)
-        for (const m of g.measures) {
-          const kept = months.get(rangeKey(r))?.[m];
-          if (!gone(r, g, m) || !kept || kept.v === null) continue;
-          totalOf(r)![locatedKey(g, m)] = kept;
-        }
+    const months = await this.reader.keptMonths(tx, [...nodes.keys()], old, measures);
+    for (const [node, key] of nodes)
+      for (const r of old)
+        for (const g of open)
+          for (const m of g.measures) {
+            const kept = months.get(node)?.get(rangeKey(r))?.[m];
+            if (!gone(r, key, g, m) || !kept || kept.v === null) continue;
+            sumsOf(r, key)![locatedKey(g, m)] = kept;
+          }
   }
 
   /**

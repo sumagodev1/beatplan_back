@@ -91,10 +91,11 @@ export function together(cells: readonly (Omit<People, 'some'> | undefined)[]): 
  * (null = a top node) on the day of the fact, on the way to its placement: every fact is in one row (§2.8a). NODE: every
  * listed node with its whole subtree (targets); with `under` only on days on which the listed node itself lay in the
  * subtree of that node (rows of levels, P11-B164), so a node never shows another number than as a child of it.
+ * `itself`: each row is answered like a question for that node alone, the kept months of its location data included.
  */
 export type RowsOf =
   | { by: 'CHILD'; treeKey: string; under: string | null; ids: string[] }
-  | { by: 'NODE'; treeKey: string; ids: string[]; under?: string | null }
+  | { by: 'NODE'; treeKey: string; ids: string[]; under?: string | null; itself?: true }
   | { by: 'USER'; ids: string[] }
   | { by: 'DAY' };
 /**
@@ -578,24 +579,31 @@ export class FigureReader {
 
   /**
    * Location data of whole months that retention has emptied, from the sums it kept per reporting node (§2.6 v2.5). Only
-   * for the node itself: its months have no people, so rows, filters and a limited scope get nothing from here.
-   * One answer per range that is complete: a month without a row, or without this measure, leaves the range out.
+   * for the nodes themselves: their months have no people, so the parts of a node, filters and a limited scope get nothing
+   * from here. By node, one answer per range that is complete: a month without a row, or without this measure, leaves the
+   * range out.
    */
-  async keptMonths(tx: Tx, nodeId: string, ranges: readonly Range[], measures: readonly string[]) {
+  async keptMonths(tx: Tx, nodeIds: readonly string[], ranges: readonly Range[], measures: readonly string[]) {
     const cols = measures.map((m, i) => {
       const col = column(m); // checks the name
       return Prisma.sql`CASE WHEN count(${col}) = r.months THEN sum(${col})::text END AS ${name(`m${i}`)}`;
     });
     const list = await tx.$queryRaw<Row[]>`
-      SELECT r.i, ${Prisma.join(cols, ', ')}
+      SELECT r.i, f.node_id::text AS k, ${Prisma.join(cols, ', ')}
         FROM (SELECT x.i::int AS i, x.a, x.b,
                      (SELECT count(*) FROM generate_series(x.a, x.b, interval '1 month')) AS months
                 FROM unnest(${ranges.map((r) => r.from)}::date[], ${ranges.map((r) => r.to)}::date[])
                      WITH ORDINALITY x(a, b, i)) r
-        JOIN kpi_node_months f ON f.tree_key = ${REPORTING_TREE} AND f.node_id = ${nodeId}::uuid
+        JOIN kpi_node_months f ON f.tree_key = ${REPORTING_TREE} AND f.node_id = ANY(${[...nodeIds]}::uuid[])
              AND f.month BETWEEN r.a AND r.b
-       GROUP BY r.i, r.months`;
-    return new Map(list.map((r) => [rangeKey(ranges[(r.i as number) - 1]!), valuesOf(measures, r)]));
+       GROUP BY r.i, r.months, f.node_id`;
+    const out = new Map<string, Map<string, Record<string, MeasureSum>>>();
+    for (const r of list) {
+      const node = String(r.k);
+      const mine = out.get(node) ?? new Map<string, Record<string, MeasureSum>>();
+      out.set(node, mine.set(rangeKey(ranges[(r.i as number) - 1]!), valuesOf(measures, r)));
+    }
+    return out;
   }
 
   /** Every measure (daily and period) over every range, for the total and, with `rows`, for each row. */

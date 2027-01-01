@@ -193,7 +193,9 @@ export class FigureTargets {
     const ask = item.asks!.find((a) => a.id === askId);
     if (!ask) return new Map();
     const of: RowsOf =
-      rows.kind === 'USER' ? { by: 'USER', ids } : { by: 'NODE', treeKey: rows.treeKey ?? REPORTING_TREE, ids };
+      rows.kind === 'USER'
+        ? { by: 'USER', ids }
+        : { by: 'NODE', treeKey: rows.treeKey ?? REPORTING_TREE, ids, itself: true };
     const scoped: Scoped = {
       subject: { kind: 'ORG' },
       filters: {},
