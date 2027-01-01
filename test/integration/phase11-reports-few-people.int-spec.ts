@@ -187,9 +187,16 @@ describeDb('Phase 11 — how much a report reads', () => {
     async (how) => {
       const wrong: string[] = [];
       try {
+        const { large, small } = orgs;
+        // The plans that other specs left have weeks of their own. With them PostgreSQL expects fewer plans in a week and
+        // takes, for an area, those of the asked weeks and not those of its people: a few milliseconds either way, but
+        // then the numbers here depended on which specs ran before
+        await h.owner.$transaction([
+          h.owner.$executeRaw`SET LOCAL session_replication_role = replica`,
+          h.owner.$executeRaw`DELETE FROM plans WHERE tenant_id NOT IN (${large.t.tenantId}::uuid, ${small.t.tenantId}::uuid)`,
+        ]);
         await h.owner.$executeRaw`ANALYZE`;
         if (how === 'without') await forget();
-        const { large, small } = orgs;
         const [held] = await h.owner.$queryRaw<{ n: number; base: number }[]>`
           SELECT ((SELECT count(*) FROM visits) + (SELECT count(*) FROM plan_items) + (SELECT count(*) FROM plans))::int AS n,
                  ((SELECT count(*) FROM users) + (SELECT count(*) FROM customers) + (SELECT count(*) FROM beats)

@@ -45,7 +45,9 @@ function fixes(run: ReportRun, tx: Tx, rows: readonly RawRow[]): Promise<Fix[]> 
 
 /**
  * Customers `c` in the square of `near` meters around each position. The sides are finished columns (OFFSET 0): under row
- * level security only so they go into the index, else every position is compared with every customer (see gapsSql).
+ * level security only so they go into the index, else every position is compared with every customer (see gapsSql). The
+ * customers are a step of their own for each position, in the order of the index with `lat`: of an organization that the
+ * statistics do not know yet PostgreSQL expects one customer, for which any index is as good, and would read all of them.
  */
 export const nearSql = (
   list: readonly { lat: number; lng: number }[],
@@ -59,7 +61,10 @@ export const nearSql = (
        CROSS JOIN LATERAL (SELECT x.lat - ${side} AS south, x.lat + ${side} AS north,
                                   x.lng - ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS west,
                                   x.lng + ${side} / GREATEST(cos(radians(x.lat)), 0.01) AS east OFFSET 0) o
-        JOIN customers c ON c.deleted_at IS NULL AND c.lat BETWEEN o.south AND o.north AND c.lng BETWEEN o.west AND o.east
+       CROSS JOIN LATERAL (SELECT k.* FROM customers k
+                            WHERE k.deleted_at IS NULL AND k.lat BETWEEN o.south AND o.north
+                              AND k.lng BETWEEN o.west AND o.east
+                            ORDER BY k.tenant_id, k.lat) c
        WHERE ${visible}
        ORDER BY x.i, c.name, c.id`;
 };

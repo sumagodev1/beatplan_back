@@ -242,8 +242,9 @@ export class TargetReports implements OnModuleInit {
     const node = run.filters.nodeId ?? null;
     const today = run.c.today;
     // the scope of the figures (and the caller's own node), on the day of the run: the check of a file says the same
+    // (IS TRUE: as a finished list. As a join, without statistics, each person was compared with everybody in the scope)
     const opens = (col: Prisma.Sql, kind: 'NODE' | 'USER') =>
-      kind === 'NODE' ? this.access.target(run.open, col, today) : this.access.person(run.open, col, today);
+      Prisma.sql`(${kind === 'NODE' ? this.access.target(run.open, col, today) : this.access.person(run.open, col, today)}) IS TRUE`;
     const path = (id: Prisma.Sql) => Prisma.sql`(
       SELECT string_agg(lower(an.name) || chr(1) || an.id::text, chr(2) ORDER BY hc.depth DESC)
         FROM hierarchy_closure hc JOIN hierarchy_nodes an ON an.id = hc.ancestor_id

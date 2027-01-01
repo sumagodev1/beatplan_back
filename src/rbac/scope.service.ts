@@ -81,12 +81,21 @@ export class ScopeService {
     return Prisma.sql`SELECT ${root}::uuid AS id
       UNION
       SELECT t.user_id AS id
-        FROM node_user_assignments a
+        FROM (${this.placesOf(root, treeKey, day)}) a
         JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
         JOIN node_user_assignments t ON t.node_id = c.descendant_id
-       WHERE a.user_id = ${root}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', day)}
-         AND t.tree_key = ${treeKey} AND t.is_primary AND ${validOn('t', day)}
+       WHERE t.tree_key = ${treeKey} AND t.is_primary AND ${validOn('t', day)}
          ${maxDepth != null ? Prisma.sql`AND c.depth <= ${maxDepth}` : Prisma.empty}`;
+  }
+
+  /**
+   * Nodes of `treeKey` where this person is placed on `day`: a step of its own (OFFSET 0), so that only this person's rows
+   * are read. Without statistics, or for an organization that they do not know yet, PostgreSQL began with everybody and
+   * looked for this person again among all people of each node above them: 2 100 people on one node, 4.3 million rows.
+   */
+  private placesOf(userId: string, treeKey: string, day?: string): Prisma.Sql {
+    return Prisma.sql`SELECT p.node_id FROM node_user_assignments p
+       WHERE p.user_id = ${userId}::uuid AND p.tree_key = ${treeKey} AND ${validOn('p', day)} OFFSET 0`;
   }
 
   /** Tree whose closure a subtree scope walks (REPORTING_SUBTREE → ORG_REPORTING, TERRITORY_SUBTREE → TERRITORY). */
@@ -130,9 +139,9 @@ export class ScopeService {
         if (g.scope === 'ORG') return Prisma.sql`TRUE`;
         if (!opensNodesOf({ grants: [g] }, treeKey)) return Prisma.sql`FALSE`;
         return Prisma.sql`${column} IN (
-          SELECT c.descendant_id FROM node_user_assignments a JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
-           WHERE a.user_id = ${v.actorId}::uuid AND a.tree_key = ${treeKey} AND ${validOn('a', today)}
-           ${g.maxDepth != null ? Prisma.sql`AND c.depth <= ${g.maxDepth}` : Prisma.empty})`;
+          SELECT c.descendant_id FROM (${this.placesOf(v.actorId, treeKey, today)}) a
+            JOIN hierarchy_closure c ON c.ancestor_id = a.node_id
+           ${g.maxDepth != null ? Prisma.sql`WHERE c.depth <= ${g.maxDepth}` : Prisma.empty})`;
       }),
     );
   }

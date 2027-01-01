@@ -281,6 +281,12 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     async (how) => {
       const wrong: string[] = [];
       try {
+        // of changes of customers this spec has none. The hundred that other specs leave are two pages, which PostgreSQL
+        // rightly reads whole for each customer: cheap, but counted in rows it looked like a fault of the reports
+        await h.owner.$transaction([
+          h.owner.$executeRaw`SET LOCAL session_replication_role = replica`,
+          h.owner.$executeRaw`DELETE FROM customer_history`,
+        ]);
         // an index still counts rows that were deleted above
         await h.owner.$executeRaw`VACUUM ANALYZE`;
         const [held] = await h.owner.$queryRaw<{ n: number }[]>`
