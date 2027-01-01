@@ -161,9 +161,11 @@ describeDb('Phase 11 — the reason of a hand-over, and who may still receive wo
     const ex = await o.exceptionEvent.create({
       data: { tenantId: f.tenantId, kind: 'PENDING', userId: f.first, date: new Date(f.mon), source: 'USER' },
     });
-    for (const remark of [SECRET, 'typed by a person'])
+    for (const [i, remark] of [SECRET, 'typed by a person'].entries())
       await o.exceptionAction.create({
         data: {
+          // read back in this order: two rows of the same millisecond have none
+          createdAt: new Date(Date.now() + i * 1000),
           tenantId: f.tenantId,
           exceptionId: ex.id,
           action: 'CLOSE',

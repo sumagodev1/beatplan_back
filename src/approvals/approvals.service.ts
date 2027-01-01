@@ -244,7 +244,8 @@ export class ApprovalsService implements OnModuleInit {
     });
     // Deactivation / exit / transfer of a person: their pending steps are re-routed in the same transaction.
     this.lifecycle?.on(async (tx, e) => {
-      if (e.change !== 'ROLES_CHANGED') await this.rerouteForUser(tx, e.userId, e.change);
+      if (e.change === 'ROLES_CHANGED') return;
+      for (const userId of e.userIds) await this.rerouteForUser(tx, userId, e.change);
     });
   }
 

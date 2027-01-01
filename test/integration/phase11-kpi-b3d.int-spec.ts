@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { inject, vi } from 'vitest';
 import { addDays, type IsoDay, todayIn } from '../../src/common/dates.js';
-import { FactsBackfill } from '../../src/insights/facts/backfill.js';
+import { BACKFILL, FactsBackfill } from '../../src/insights/facts/backfill.js';
 import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { AttendanceFacts } from '../../src/insights/facts/sources/attendance-facts.js';
@@ -141,6 +141,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId: T } });
     expect(await h.app.get(PrismaService).withTenant(T, (tx) => h.app.get(FactsReader).filled(tx))).toEqual({
       from: null,
+      until: null,
       done: false,
     });
     const b = h.app.get(FactsBackfill);
@@ -175,6 +176,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     expect((await state(T))!.from).toBe(first);
     expect(await h.app.get(PrismaService).withTenant(T, (tx) => h.app.get(FactsReader).filled(tx))).toEqual({
       from: first,
+      // as far as it would have gone back in an older organization
+      until: addDays(today, -1 - BACKFILL.days),
       done: true,
     });
     // every person-day from their first day to the day before yesterday, once, nothing else

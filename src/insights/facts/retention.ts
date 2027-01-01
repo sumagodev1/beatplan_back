@@ -52,6 +52,16 @@ const monthOf = (day: IsoDay): IsoDay => `${day.slice(0, 7)}-01`;
 const nextMonth = (m: IsoDay): IsoDay => monthsBefore(m, -1);
 
 /**
+ * First day whose facts the organization keeps (`insights.factsRetentionMonths`). Null = the field is off or no number:
+ * nothing is deleted; never below the field's own minimum.
+ */
+export function factsCutOf(today: IsoDay, p: Awaited<ReturnType<PolicyService['orgEffectiveIn']>>): IsoDay | null {
+  const def = p.field(POLICY_PATH);
+  const kept = Number(p.effective.insights?.factsRetentionMonths);
+  return def && Number.isFinite(kept) ? monthsBefore(today, Math.max(kept, def.minValue ?? kept)) : null;
+}
+
+/**
  * KPI codes of which any version (or the current definition) uses a GPS measure, directly or through a component of a
  * score (§2.7 v2.5): asked from the catalogue, no list of codes. A GPS measure is one whose source needs
  * `gps.timeline.view`.
@@ -159,11 +169,9 @@ export class FactsRetention implements OnModuleInit {
                   retention_waiting_since::text AS since`;
       if (s?.day && s.day >= today) return null;
       const gpsCut = retentionCuts(today, await this.tracking.orgPolicy(tx, tenantId)).summaryFrom;
-      const { effective, field } = await this.policy.orgEffectiveIn(tx, tenantId);
-      const def = field(POLICY_PATH);
-      const kept = Number(effective.insights?.factsRetentionMonths);
-      // the field off or no number: nothing is deleted (never below the field's own minimum)
-      const factsCut = def && Number.isFinite(kept) ? monthsBefore(today, Math.max(kept, def.minValue ?? kept)) : null;
+      const policy = await this.policy.orgEffectiveIn(tx, tenantId);
+      const def = policy.field(POLICY_PATH);
+      const factsCut = factsCutOf(today, policy);
       const dropBefore = def?.maxValue ? monthOf(monthsBefore(today, def.maxValue)) : null;
       // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
       const filled = s?.done ? null : (s?.filled ?? MAX_DAY);

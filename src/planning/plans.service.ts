@@ -31,6 +31,7 @@ import {
   type PlanVersion,
 } from '../generated/prisma/client.js';
 import { REPORTING_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
+import { visitInCategory } from '../visits/visit-states.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import type { PullChange } from '../contracts/sync.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -1373,17 +1374,17 @@ export class PlansService implements OnModuleInit {
 
   /** The open visits of these items get the day and stop number of their item; a visit already begun stays. */
   private async visitsFollow(tx: Tx, c: PlanCtx, itemIds: string[]): Promise<void> {
-    const open = await this.store.openVisitStates(tx);
+    const open = visitInCategory(Prisma.sql`v`, 'OPEN');
     const fixed = await tx.$queryRaw<{ id: string }[]>`
       SELECT i.id::text FROM plan_items i JOIN visits v ON v.id = i.visit_id
-       WHERE i.id = ANY(${itemIds}::uuid[]) AND v.planned_date <> i.date AND NOT v.status = ANY(${open}::text[])`;
+       WHERE i.id = ANY(${itemIds}::uuid[]) AND v.planned_date <> i.date AND NOT ${open}`;
     if (fixed.length) throw itemHasVisit(fixed.map((r) => r.id));
     await tx.$executeRaw`
       UPDATE visits v SET planned_date = i.date, sequence = i.sequence, version = v.version + 1, updated_at = now(),
                           updated_by = ${actorOrNull(c.actorId)}::uuid
         FROM plan_items i
        WHERE i.id = ANY(${itemIds}::uuid[]) AND v.id = i.visit_id AND i.date IS NOT NULL
-         AND (v.planned_date, v.sequence) IS DISTINCT FROM (i.date, i.sequence) AND v.status = ANY(${open}::text[])`;
+         AND (v.planned_date, v.sequence) IS DISTINCT FROM (i.date, i.sequence) AND ${open}`;
   }
 
   async removeItemsIn(tx: Tx, _c: PlanCtx, plan: PlanWithPeriod, itemIds: string[]) {

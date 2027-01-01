@@ -54,7 +54,10 @@ export class VisitsAdminController {
   }
 
   @Get('states')
-  @ApiOperation({ summary: 'States of the published visit workflow (code, category, labels, colour) for filters' })
+  @ApiOperation({
+    summary:
+      'States of the published visit workflow (code, category, labels, colour) for filters, then those of older versions that visits still have',
+  })
   @ApiEnvelope('VisitStateView', { array: true })
   states(@Auth() auth: AuthContext) {
     return this.visits.stateViews(auth);

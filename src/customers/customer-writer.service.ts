@@ -14,6 +14,7 @@ import { TERRITORY_TREE, validOn } from '../hierarchy/hierarchy-sql.js';
 import { applyLogic } from '../form-engine/index.js';
 import { exprContext } from '../forms-runtime/form-runtime.service.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { visitInCategory, visitTransition, visitWorkflows } from '../visits/visit-states.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
@@ -1134,7 +1135,13 @@ export class CustomerWriter implements OnModuleInit {
     for (const v of plan.cancel) {
       const n = await tx.visit.updateMany({
         where: { id: v.id, version: v.version, deletedAt: null },
-        data: { status: v.to, version: { increment: 1 }, updatedBy: ctx.actorId, updatedAt: now },
+        data: {
+          status: v.to,
+          workflowVersion: v.workflowVersion,
+          version: { increment: 1 },
+          updatedBy: ctx.actorId,
+          updatedAt: now,
+        },
       });
       if (n.count !== 1) {
         effects.visitsKept += 1;
@@ -1176,23 +1183,20 @@ export class CustomerWriter implements OnModuleInit {
    * Also used by the deactivation impact preview.
    */
   async cancelPlan(tx: Tx, customerIds: string[], today: IsoDay, actor: { userId: string } | null) {
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const states = wf?.definition.states ?? [];
-    const cat = new Map(states.map((s) => [s.code, s.category]));
-    const open = states.filter((s) => s.category === 'OPEN').map((s) => s.code);
-    const cancel: { id: string; version: number; status: string; to: string }[] = [];
+    const cancel: { id: string; version: number; status: string; to: string; workflowVersion: number }[] = [];
     const kept: string[] = [];
-    if (!open.length || !customerIds.length) return { cancel, kept };
+    if (!customerIds.length) return { cancel, kept };
+    // open, and cancelled, as the version of the workflow says that each visit runs in
+    const open = await tx.$queryRaw<{ id: string }[]>`
+      SELECT v.id::text FROM visits v
+       WHERE v.customer_id = ANY(${customerIds}::uuid[]) AND v.deleted_at IS NULL AND v.planned_date >= ${today}::date
+         AND ${visitInCategory(Prisma.sql`v`, 'OPEN')}`;
+    if (!open.length) return { cancel, kept };
     const visits = await tx.visit.findMany({
-      where: {
-        customerId: { in: customerIds },
-        deletedAt: null,
-        plannedDate: { gte: new Date(`${today}T00:00:00.000Z`) },
-        status: { in: open },
-      },
+      where: { id: { in: open.map((v) => v.id) } },
       orderBy: [{ plannedDate: 'asc' }, { id: 'asc' }],
     });
-    if (!visits.length) return { cancel, kept };
+    const { all, newest } = await visitWorkflows(tx);
     const scopes = RequestContext.get()?.scopes;
     const owned = actor
       ? new Set(
@@ -1205,9 +1209,11 @@ export class CustomerWriter implements OnModuleInit {
         )
       : null;
     for (const v of visits) {
-      const t = wf!.definition.transitions.find(
-        (x) => x.from === v.status && x.action === SYSTEM_CANCEL_ACTION && cat.get(x.to) === 'CANCELLED',
-      );
+      const found =
+        newest &&
+        visitTransition({ own: all.get(v.workflowVersion) ?? newest, newest }, v.status, SYSTEM_CANCEL_ACTION);
+      const ends = found?.definition.states.find((x) => x.code === found.transition.to)?.category === 'CANCELLED';
+      const t = ends ? found.transition : null;
       const ok =
         !!t &&
         !t.evidence?.gps &&
@@ -1215,7 +1221,8 @@ export class CustomerWriter implements OnModuleInit {
           ((!t.permissions?.length || t.permissions.some((k) => !!scopes?.has(k))) &&
             owned!.has(v.id) &&
             this.guardPasses(t.guard, v, actor.userId, today)));
-      if (ok) cancel.push({ id: v.id, version: v.version, status: v.status, to: t.to });
+      if (ok)
+        cancel.push({ id: v.id, version: v.version, status: v.status, to: t.to, workflowVersion: found!.version });
       else kept.push(v.id);
     }
     return { cancel, kept };

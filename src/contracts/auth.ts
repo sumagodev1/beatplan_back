@@ -237,6 +237,8 @@ export const DeviceHeartbeatResponse = z
 /** Phase 4 §7: background-location disclosure acceptance (mobile). */
 export const LocationDisclosureRequest = z
   .object({
+    /** P11-C82: the person this belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     accepted: z.literal(true),
     textVersion: z.string().trim().min(1).max(64),
     /** P11-K37: when the person agreed, by the phone's clock (offline consent). Never refuses the consent */
@@ -255,6 +257,8 @@ export const LocationDisclosureResponse = z
 
 export const ProfileConfirmRequest = z
   .object({
+    /** P11-C82: the person this belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     name: z.string().trim().min(1).max(120).optional(),
     email: Email.optional(),
     /**

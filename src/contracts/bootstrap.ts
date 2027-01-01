@@ -157,6 +157,8 @@ export const BootstrapVisitRules = z
  * CLIENT_IDS: `clientId` on task comments and the profile confirmation, `operationId` of issue comments kept for good.
  * DEVICE_CONSENT_TIME: `deviceAcceptedAt` on both consent routes, `deviceConfirmedAt` on the profile confirmation.
  * UNSENT_COUNTS: `unsent` in the device heartbeat and the sync push (P11-C51).
+ * FOR_USER_ID: `forUserId` on everything a phone keeps and sends later (P11-C82): position batches, the sync push, the
+ *  start of an upload, both consents, the answer about route sharing, the profile confirmation and task comments.
  * LATE_SHIFT_CHECK_IN: a check-in after midnight may be dated the day on which its overnight shift began, also when the
  * day close has already written that day ABSENT (P11-B183).
  */
@@ -164,6 +166,7 @@ export const SERVER_CAPABILITIES = [
   'CLIENT_IDS',
   'DEVICE_CONSENT_TIME',
   'UNSENT_COUNTS',
+  'FOR_USER_ID',
   'LATE_SHIFT_CHECK_IN',
 ] as const;
 
@@ -225,6 +228,15 @@ export const BootstrapResponse = z
       task: WorkflowDefinition.optional(),
       expense_claim: WorkflowDefinition.optional(),
     }),
+    /** Version of the visit workflow in `workflows.visit`; a visit's own version is `VisitRecord.workflowVersion` */
+    workflowVersions: z.object({ visit: z.number().int() }).optional(),
+    /**
+     * Older versions that the user's own open and running visits still use (work under way stays on its version);
+     * usually empty. A visit with a version in neither place: read the bootstrap again.
+     */
+    olderWorkflows: z
+      .object({ visit: z.array(z.object({ version: z.number().int(), definition: WorkflowDefinition })) })
+      .optional(),
     /** Phase 5: position in the reporting / territory tree (null = not placed), breadcrumb top → node itself */
     hierarchy: UserHierarchySummary,
     /** Phase 7 §1: organization settings needed offline */

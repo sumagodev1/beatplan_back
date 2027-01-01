@@ -19,6 +19,7 @@ import { PERM } from '../../rbac/permission-keys.js';
 import { RequiresModule } from '../../saas/entitlement.guard.js';
 import { EntitlementService } from '../../saas/entitlement.service.js';
 import { ACTIVE_SUBSCRIPTION } from '../../saas/module-keys.js';
+import { CardGate, personOf } from '../card-gate.js';
 import { KpiDefinitionsService } from './kpi-definitions.service.js';
 import { KpiBreakdownService } from './breakdown.js';
 import { KpiValuesService } from './values.js';
@@ -35,6 +36,7 @@ export class KpiDefinitionsController {
     private readonly kpis: KpiDefinitionsService,
     private readonly entitlements: EntitlementService,
     private readonly figures: KpiValuesService,
+    private readonly gate: CardGate,
   ) {}
 
   /**
@@ -85,7 +87,8 @@ export class KpiDefinitionsController {
   @ApiEnvelope('KpiValues')
   async preview(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiPreviewRequest, body);
-    return this.figures.preview(auth, authzOf(req), await this.modules(req), input);
+    const modules = await this.modules(req);
+    return this.gate.run(personOf(auth), () => this.figures.preview(auth, authzOf(req), modules, input));
   }
 
   @Patch(':code')
@@ -127,6 +130,7 @@ export class KpisController {
     private readonly entitlements: EntitlementService,
     private readonly figures: KpiValuesService,
     private readonly parts: KpiBreakdownService,
+    private readonly gate: CardGate,
   ) {}
 
   @Get()
@@ -156,7 +160,8 @@ export class KpisController {
   @ApiEnvelope('KpiValues')
   async values(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiValuesRequest, body);
-    return this.figures.values(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.figures.values(auth, authzOf(req), modules, input));
   }
 
   @Post('breakdown')
@@ -171,11 +176,9 @@ export class KpisController {
   @ApiEnvelope('KpiBreakdown')
   async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiBreakdownRequest, body);
-    const { belowBase: _, ...answer } = await this.parts.breakdown(
-      auth,
-      authzOf(req),
-      await modulesOf(this.entitlements, req),
-      input,
+    const modules = await modulesOf(this.entitlements, req);
+    const { belowBase: _, ...answer } = await this.gate.run(personOf(auth), () =>
+      this.parts.breakdown(auth, authzOf(req), modules, input),
     );
     return answer;
   }
@@ -196,6 +199,7 @@ export class MobileKpisController {
     private readonly entitlements: EntitlementService,
     private readonly figures: KpiValuesService,
     private readonly parts: KpiBreakdownService,
+    private readonly gate: CardGate,
   ) {}
 
   @Post('values')
@@ -205,7 +209,8 @@ export class MobileKpisController {
   @ApiEnvelope('KpiValues')
   async values(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiValuesRequest, body);
-    return this.figures.values(auth, authzOf(req), await modulesOf(this.entitlements, req), input);
+    const modules = await modulesOf(this.entitlements, req);
+    return this.gate.run(personOf(auth), () => this.figures.values(auth, authzOf(req), modules, input));
   }
 
   @Post('breakdown')
@@ -217,11 +222,9 @@ export class MobileKpisController {
   @ApiEnvelope('KpiBreakdown')
   async breakdown(@Auth() auth: AuthContext, @Req() req: GuardedRequest, @Body() body: unknown) {
     const input = parseOrThrow(KpiBreakdownRequest, body);
-    const { belowBase: _, ...answer } = await this.parts.breakdown(
-      auth,
-      authzOf(req),
-      await modulesOf(this.entitlements, req),
-      input,
+    const modules = await modulesOf(this.entitlements, req);
+    const { belowBase: _, ...answer } = await this.gate.run(personOf(auth), () =>
+      this.parts.breakdown(auth, authzOf(req), modules, input),
     );
     return answer;
   }

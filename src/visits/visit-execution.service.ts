@@ -1,4 +1,4 @@
-import { type WorkflowDefinition, WorkflowSideEffect } from '../contracts/bootstrap.js';
+import { WorkflowSideEffect } from '../contracts/bootstrap.js';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.schema.js';
@@ -40,7 +40,7 @@ import { VisitEventsHub } from '../sync/visit-events.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { doneTaskStates, productiveBy } from './visit-productive.js';
 import { VisitHandoverService } from './visit-handover.service.js';
-import { visitCategories } from './visit-states.js';
+import { visitMeanings, type VisitWorkflows } from './visit-states.js';
 import {
   missingEvidence,
   purposeRuleOf,
@@ -321,8 +321,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         throw reject('FORBIDDEN', 'You may not join visits', { permission: PERM.visitJoint });
       if (v.userId === c.actor.userId) throw reject('INVALID_TRANSITION', 'This is your own visit');
       if (!(await this.ownerInScope(tx, c.actor.userId, v.userId))) throw reject('NOT_FOUND', 'Record not found');
-      const wf = await loadPublishedWorkflow(tx, 'visit');
-      const cat = wf?.definition.states.find((s) => s.code === v.status)?.category ?? null;
+      const cat = (await visitMeanings(tx, [v.id])).get(v.id)?.category;
       const today = todayIn(await this.ctx.tz(tx, c.tenantId), c.now);
       if (!(cat === 'IN_PROGRESS' || (cat === 'OPEN' && dateToDay(v.plannedDate) === today)))
         throw reject('INVALID_TRANSITION', 'Only a visit in progress, or open today, can be joined', {
@@ -360,7 +359,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     return this.handover.latest(c.tx, visit, c.actor.userId);
   }
 
-  async takeBack(c: VisitHookCtx, h: VisitHandOver, workflow: WorkflowDefinition) {
+  async takeBack(c: VisitHookCtx, h: VisitHandOver, workflows: VisitWorkflows) {
     const pol = await this.policyOf(c.tx, c.tenantId, c.actor.userId);
     const rt = recordedTime(
       c.op.clientTime,
@@ -372,7 +371,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
     );
     // a time the server does not trust proves nothing about before or after the hand-over
     const trusted = !rt.flags.includes('CLOCK_SKEW') && !rt.flags.includes('NO_DEVICE_TIME');
-    await this.handover.takeBack(c, h, workflow, trusted ? rt.at : null, pol.clockSkewToleranceMin * 60_000);
+    await this.handover.takeBack(c, h, workflows, trusted ? rt.at : null, pol.clockSkewToleranceMin * 60_000);
     return { row: visitRow(await c.tx.visit.findUniqueOrThrow({ where: { id: c.op.entityId } })), workedAt: rt.at };
   }
 
@@ -790,7 +789,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
   async enrich(tx: Tx, rows: VisitRow[], viewerId: string): Promise<VisitRow[]> {
     if (!rows.length) return rows;
     const ids = rows.map((r) => r.id);
-    const [outcomes, files, parts, customers, categories] = await Promise.all([
+    const [outcomes, files, parts, customers, meanings] = await Promise.all([
       tx.visitOutcome.findMany({ where: { visitId: { in: ids } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
       tx.fileMetadata.findMany({
         where: { parentType: 'visit', parentId: { in: ids }, deletedAt: null, status: { not: 'DELETED' } },
@@ -803,7 +802,7 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
         where: { id: { in: uniq(rows.map((r) => r.customerId)) } },
         select: { id: true, name: true },
       }),
-      visitCategories(tx, ids),
+      visitMeanings(tx, ids),
     ]);
     const customerNames = new Map(customers.map((c) => [c.id, c.name] as const));
     const names = new Map(
@@ -819,7 +818,8 @@ export class VisitExecutionService implements VisitRules, OnModuleInit {
       return {
         ...r,
         customerName: customerNames.get(r.customerId) ?? null,
-        statusCategory: categories.get(r.id),
+        workflowVersion: meanings.get(r.id)?.version,
+        statusCategory: meanings.get(r.id)?.category,
         outcomes: outcomes
           .filter((o) => o.visitId === r.id)
           .map((o) => ({ code: o.code, value: o.value === null ? null : Number(o.value), note: o.note })),

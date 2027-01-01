@@ -23,7 +23,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import { loadPublishedWorkflow } from '../mobile/workflow.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
-import { ScopeService, type Visible } from '../rbac/scope.service.js';
+import { ScopeService, type Visible, visibleAs } from '../rbac/scope.service.js';
 import { SyncHandlerRegistry } from '../sync/sync-handlers.js';
 import { conflictWith, reject } from '../sync/sync-outcome.js';
 import { AttendanceContext } from './attendance-context.js';
@@ -514,9 +514,12 @@ export class AttendanceCorrectionsService implements OnModuleInit {
     return row;
   }
 
-  async list(auth: AuthContext, q: In<typeof CorrectionListQuery>) {
+  /** `ownOnly`: the caller holds no team permission, so only the person's own requests whatever the scope says. */
+  async list(auth: AuthContext, q: In<typeof CorrectionListQuery>, ownOnly: boolean) {
     return this.prisma.withTenant(auth.tenantId, async (tx) => {
-      const v = this.scope.visible(auth, [PERM.attCorrectionApprove, PERM.attendanceView], 'any');
+      const v = ownOnly
+        ? visibleAs('OWN', auth.userId)
+        : this.scope.visible(auth, [PERM.attCorrectionApprove, PERM.attendanceView], 'any');
       const where = Prisma.sql`WHERE ${this.scope.sql(v, Prisma.sql`c.user_id`)}
         ${q.status ? Prisma.sql`AND c.status = ${q.status}` : Prisma.empty}
         ${q.userId ? Prisma.sql`AND c.user_id = ${q.userId}::uuid` : Prisma.empty}

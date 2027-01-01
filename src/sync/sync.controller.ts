@@ -13,6 +13,7 @@ import { PULL_DATASETS, SyncPullQuery, SyncPushRequest, type SyncPushResponse } 
 import { DevicesService } from '../devices/devices.service.js';
 import { Auth, type AuthContext } from '../common/decorators/auth-context.js';
 import { Idempotent, RequireChannel } from '../common/decorators/route-flags.js';
+import { ForOwnPerson } from '../common/guards/own-person.guard.js';
 import { parseOrThrow } from '../common/validation/parse.js';
 import { ApiEnvelope, ApiZodBody } from '../openapi/api-docs.js';
 import { RequiresModule } from '../saas/entitlement.guard.js';
@@ -51,7 +52,8 @@ export class SyncController {
 
   @Post('push')
   @HttpCode(200)
-  @Idempotent({ repeatable: true })
+  @ForOwnPerson()
+  @Idempotent({ repeatable: true, volatile: ['forUserId'] })
   @ApiOperation({
     summary:
       'Push offline outbox operations (max 100). One result per operation, same order. Idempotent by operationId. ' +
@@ -60,7 +62,8 @@ export class SyncController {
       "recorded: kept in the outbox, never lost). Phase 4: an operation outside the caller's permissions → " +
       'BLOCKED_BY_POLICY / FORBIDDEN details.permission; disclosure not accepted → BLOCKED_BY_POLICY / FORBIDDEN ' +
       'details.reason LOCATION_DISCLOSURE (also not recorded). Phase 10: a build ≥ the platform setting ' +
-      'deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }].',
+      'deviceTimeRequiredFromBuild without deviceTime → 400 VALIDATION_FAILED [{ path: deviceTime, code: REQUIRED }]. ' +
+      'P11-C82: forUserId of somebody else → 409 PERSON_MISMATCH, no operation was looked at.',
   })
   @ApiZodBody('SyncPushRequest')
   @ApiEnvelope('SyncPushResponse')

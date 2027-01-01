@@ -15,16 +15,19 @@ import {
   type WidgetDataRequest,
 } from '../../contracts/dashboards.js';
 import { type FigurePeriod, PERIOD_PRESETS } from '../../contracts/insights.js';
+import { type Terms, termsOf, withTerms } from '../../masters/term-text.js';
 import { TEAM_LIVE_BLOCKS } from '../../monitoring/team-live.service.js';
 import { OrgSetupService } from '../../org-setup/org-setup.service.js';
 import { masterValues } from '../../planning/planning-masters.js';
 import { PrismaService, type Tx } from '../../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../../rbac/authz.service.js';
+import { CardGate, personOf } from '../card-gate.js';
 import { type LoadedKpi, readMeta, textIn, versionOn } from '../kpi/definitions.js';
 import { FigureAccess } from '../kpi/figure-access.js';
 import type { FigureDays } from '../kpi/figure-period.js';
 import { FiguresService } from '../kpi/figures.service.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
+import { CARD_TERM_LABELS, DASHBOARD_TERM_LABELS, titleTermLabels } from '../term-labels.js';
 import { type Card, type CardBase, type CardFilters, openCard, ownCard } from '../widgets/card.js';
 import { configOf, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 import { type FigureCall, FigureCards } from '../widgets/figure-cards.js';
@@ -66,6 +69,8 @@ type Desk = Caller & {
   weekStart: number;
   language: string;
   kpis: LoadedKpi[];
+  /** The organization's words */
+  terms: Terms;
   /** One answer with all cards: none of them may hold up the others by calculating coverage of many people */
   page?: true;
 };
@@ -91,6 +96,7 @@ export class DashboardsService {
     private readonly figures: FiguresService,
     private readonly work: WorkCards,
     private readonly cards: FigureCards,
+    private readonly gate: CardGate,
   ) {}
 
   // ───────────────────────────── layout ─────────────────────────────
@@ -165,6 +171,7 @@ export class DashboardsService {
       weekStart: s.weekStart,
       language: u?.language ?? s.defaultLanguage,
       kpis: await this.definitions.load(tx),
+      terms: await termsOf(tx),
     };
   }
 
@@ -186,9 +193,13 @@ export class DashboardsService {
   private names(d: Desk, list: readonly TemplateRow[]): z.output<typeof DashboardList> {
     return list.map((t) => ({
       key: t.key,
-      title: textIn(t.labels, d.language, t.key),
+      title: this.title(d, t),
       surface: t.surface as 'WEB' | 'MOBILE' | 'BOTH',
     }));
+  }
+
+  private title(d: Desk, t: TemplateRow): string {
+    return textIn(withTerms(t.labels, DASHBOARD_TERM_LABELS.get(t.key), d.terms), d.language, t.key);
   }
 
   private layoutOf(d: Desk, t: TemplateRow, cards: readonly WidgetRow[], mine: Choice): Layout {
@@ -200,16 +211,18 @@ export class DashboardsService {
     const sorted = [...cards].sort((a, b) => (place(a.id) === place(b.id) ? 0 : place(a.id) - place(b.id)));
     return {
       key: t.key,
-      title: textIn(t.labels, d.language, t.key),
+      title: this.title(d, t),
       version: t.version,
       period: { preset: mine.period ?? DEFAULT_PERIOD },
       filters: DASHBOARD_FILTERS.filter((f) => cards.some((w) => filtersOf(w, c.viewer).includes(f))),
       widgets: sorted.map((w) => {
         const e = WIDGET_CATALOGUE[w.widget];
+        const base = withTerms(e.labels, CARD_TERM_LABELS[w.widget], d.terms);
+        const own = w.labels && withTerms(w.labels, titleTermLabels(t.key, w.widget), d.terms);
         return {
           id: w.id,
           widget: w.widget,
-          title: textIn(w.labels ?? e.labels, d.language, textIn(e.labels, d.language, w.widget)),
+          title: textIn(own ?? base, d.language, textIn(base, d.language, w.widget)),
           size: w.size,
           config: this.settings(w, c),
           usesPeriod: !!e.period && !w.config.period,
@@ -239,7 +252,11 @@ export class DashboardsService {
    * One card (§8.2). Everything is checked again with every request: the dashboard is still mine, the card is still on
    * it, its keys and module, and every chosen id. Whatever is wrong answers 404, so an id says nothing about itself.
    */
-  async data(c: Caller, id: string, input: Request): Promise<Data> {
+  data(c: Caller, id: string, input: Request): Promise<Data> {
+    return this.gate.run(personOf(c.auth), () => this.one(c, id, input));
+  }
+
+  private async one(c: Caller, id: string, input: Request): Promise<Data> {
     const found = await this.prisma.withTenant(c.auth.tenantId, async (tx) => {
       const [w] = (await tx.dashboardWidget.findMany({ where: { id } })).flatMap(widgetRow);
       const row = w && (await tx.dashboardWidget.findUnique({ where: { id }, select: { template: true } }));
@@ -273,13 +290,19 @@ export class DashboardsService {
     const wanted = layout.widgets.filter((w) => !w.hidden).map((w) => byId.get(w.id)!);
     const period = { preset: q.period ?? layout.period.preset };
     const data: z.output<typeof MobileDashboard>['data'] = [];
+    // the phone waits for the whole page, so its cards share one waiting time
+    const until = this.gate.until();
     let next = 0;
     const worker = async () => {
       for (let i = next++; i < wanted.length; i = next++) {
         const w = wanted[i]!;
         try {
           const ask = { period, page: 1, ...(q.nodeId ? { nodeId: q.nodeId } : {}) };
-          data[i] = { id: w.id, data: await this.card(desk, t, w, ask), error: null };
+          data[i] = {
+            id: w.id,
+            data: await this.gate.run(personOf(c.auth), () => this.card(desk, t, w, ask), until),
+            error: null,
+          };
         } catch (e) {
           if (!(e instanceof AppError)) this.log.error(e instanceof Error ? e.stack : String(e), `card ${w.widget}`);
           data[i] = { id: w.id, data: null, error: e instanceof AppError ? e.code : 'INTERNAL_ERROR' };

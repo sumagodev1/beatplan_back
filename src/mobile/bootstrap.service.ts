@@ -6,6 +6,7 @@ import { type BootstrapResponse, SERVER_CAPABILITIES } from '../contracts/bootst
 import type { Tx } from '../prisma/prisma.service.js';
 import { purposeLimits } from '../visits/purpose-limits.js';
 import { purposeRuleOf, visitPolicyOf } from '../visits/visit-rules.js';
+import { olderVisitWorkflows } from '../visits/visit-states.js';
 import { PolicyService } from '../policy/policy.service.js';
 import { NavigationService } from '../rbac/navigation.service.js';
 import type { AuthContext } from '../common/decorators/auth-context.js';
@@ -103,6 +104,8 @@ export class BootstrapService {
           ...(task ? { task: task.definition } : {}),
           ...(claim ? { expense_claim: claim.definition } : {}),
         },
+        workflowVersions: { visit: visit.version },
+        olderWorkflows: { visit: await olderVisitWorkflows(tx, user.id, visit.version) },
         visitRules: await this.visitRules(tx, effective),
         // Position in the reporting and territory trees (stored offline; Profile screen), PHASE5 §7.
         hierarchy: await this.hierarchy.summary(tx, user.id),

@@ -646,8 +646,10 @@ export class ReportReader {
     };
     const behind = new Set<string>();
     const gap = this.gap(run, ds);
-    // what the closure froze is complete, whatever is still being filled today
-    const frozen = (key: string) => run.edition === 'CLOSED' && ds.frozen?.includes(key) === true;
+    // what the closure froze is complete, whatever is still being filled today, until its first days are deleted
+    const { kept, created } = run.c.since;
+    const whole = !kept || (run.days.from > created ? run.days.from : created) >= kept;
+    const frozen = (key: string) => run.edition === 'CLOSED' && whole && ds.frozen?.includes(key) === true;
     this.summed(run, ds).forEach((c, i) => {
       const hidden = t[`h${i}`] === true;
       out.hidden ||= hidden;

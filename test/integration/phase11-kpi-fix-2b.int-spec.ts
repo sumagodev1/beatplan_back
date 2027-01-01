@@ -312,6 +312,7 @@ describeDb('Phase 11 B4b — KPI-FIX step 2b: a real closure, then late data (§
         from: 'IN_PROGRESS',
         to: f.visitDone.status,
         category: 'DONE',
+        action: 'complete',
         missedReason: null,
         notes: null,
       }),

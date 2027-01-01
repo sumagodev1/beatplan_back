@@ -52,6 +52,8 @@ export const FilePresignUploadRequest = z
     capturedAt: z.iso.datetime({ offset: true }).optional(),
     lat: Lat.optional(),
     lng: Lng.optional(),
+    /** P11-C82: the person this work belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
   })
   .meta({ id: 'FilePresignUploadRequest' });
 export type FilePresignUploadRequest = z.infer<typeof FilePresignUploadRequest>;

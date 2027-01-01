@@ -25,6 +25,18 @@ describe('ReportGate', () => {
     await expect(g.run('a', () => Promise.resolve(1))).resolves.toBe(1);
   });
 
+  it('the people of one organization never have the last place, however many they are', async () => {
+    const g = gate(2, 3);
+    const w = open();
+    const running = [g.run('A|1', w.work), g.run('A|2', w.work)];
+    await expect(g.run('A|3', w.work)).rejects.toMatchObject({ details: { scope: 'SERVER', max: 2 } });
+    running.push(g.run('B|1', w.work));
+    await expect(g.run('B|2', w.work)).rejects.toMatchObject({ details: { scope: 'SERVER', max: 3 } });
+    w.end();
+    await Promise.all(running);
+    await expect(g.run('A|3', () => Promise.resolve(1))).resolves.toBe(1);
+  });
+
   it('a run that fails frees its place too', async () => {
     const g = gate(1, 1);
     await expect(g.run('a', () => Promise.reject(new Error('x')))).rejects.toThrow('x');

@@ -7,6 +7,7 @@ import { dateToDay, dayToDate, type IsoDay, startOfDayIn } from '../common/dates
 import { paged } from '../common/http/envelope.js';
 import { OutboxService } from '../common/outbox/outbox.service.js';
 import type { WorkflowDefinition } from '../contracts/bootstrap.js';
+import { visitTransition, type VisitWorkflows } from './visit-states.js';
 import { VISIT_ACTION_MAX_DOCUMENTS, VISIT_ACTION_MAX_PHOTOS } from '../contracts/records.js';
 import type { SyncPushResult } from '../contracts/sync.js';
 import type {
@@ -177,7 +178,7 @@ export class VisitHandoverService implements OnModuleInit {
   async takeBack(
     c: VisitHookCtx,
     h: VisitHandOver,
-    wf: WorkflowDefinition,
+    workflows: VisitWorkflows,
     workedAt: Date | null,
     toleranceMs: number,
   ): Promise<void> {
@@ -190,8 +191,8 @@ export class VisitHandoverService implements OnModuleInit {
     const stop = (cause: HandOverCause, refusal?: { code: string; reason: string }) => {
       throw new HandedOverOutcome(held, cause, workedAt, refusal ?? null);
     };
-    const category = (code: string) => wf.states.find((s) => s.code === code)?.category ?? null;
-    const now = category(v.status);
+    const category = (d: WorkflowDefinition, code: string) => d.states.find((s) => s.code === code)?.category ?? null;
+    const now = category(workflows.own.definition, v.status);
     if (v.checkInAt || now === 'IN_PROGRESS' || now === 'DONE') stop('STARTED');
     if (now !== 'OPEN') stop('NOT_ACCEPTED', { code: 'INVALID_TRANSITION', reason: 'VISIT_CLOSED' });
     if (!workedAt) stop('TIME_REFUSED');
@@ -210,8 +211,8 @@ export class VisitHandoverService implements OnModuleInit {
     if (told) stop(told.cause as HandOverCause);
     const since = await this.heldSince(tx, visitId, c.actor.userId, h);
     if (workedAt!.getTime() < since.getTime() - toleranceMs) stop('TIME_REFUSED');
-    const t = op.op === 'ACTION' ? wf.transitions.find((x) => x.from === v.status && x.action === op.action) : null;
-    const to = t ? category(t.to) : null;
+    const t = op.op === 'ACTION' && op.action ? visitTransition(workflows, v.status, op.action) : null;
+    const to = t && category(t.definition, t.transition.to);
     // notes, or "missed" set by the first person, do not take planned work from the new one
     if (to !== 'IN_PROGRESS' && to !== 'DONE')
       stop('NOT_ACCEPTED', { code: 'INVALID_TRANSITION', reason: 'NO_WORK_STARTED' });

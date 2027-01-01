@@ -1,7 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { addDays, type IsoDay, todayIn } from '../../common/dates.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
+import { PolicyService } from '../../policy/policy.service.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { TrackingAdminService } from '../../tracking/tracking-admin.service.js';
+import { retentionCuts } from '../../tracking/tracking-policy.js';
+import { FactsReader } from '../facts/facts-reader.js';
+import { factsCutOf } from '../facts/retention.js';
 import { type KpiFormula, measureOf, ownMeasures } from './catalogue.js';
 import { type LoadedKpi, UPGRADE_RELEASE } from './definitions.js';
 import { calculate, type Leaf, type LeafValue, type Score, type Term } from './figure-math.js';
@@ -74,14 +80,23 @@ export type Loaded = {
 };
 /** First day of a row in a range; null = it has none there; undefined = the range itself. */
 export type FirstDay = (key: string, r: Range) => IsoDay | null | undefined;
+/** "2027-02-01" … "2027-04-30": nothing but whole calendar months. */
+const wholeMonths = (r: { from: IsoDay; to: IsoDay }): boolean =>
+  r.from.endsWith('-01') && addDays(r.to, 1).endsWith('-01');
+
 export type FactsSince = {
   /** Day the organization was created: before it nothing happened, its sums are 0 */
   created: IsoDay;
   /** Day of the Phase 11 upgrade; null = the organization is younger, every day of it is complete */
   upgraded: IsoDay | null;
-  /** First complete day after an upgrade; older days are being filled, down to `oldest` */
+  /** First complete day while the days before an upgrade are being filled; null = nothing is being filled */
   complete: IsoDay | null;
+  /** Older days are gone for good or will never be filled */
   oldest: IsoDay | null;
+  /** First day whose facts are kept, closed copies too (`insights.factsRetentionMonths`) */
+  kept: IsoDay | null;
+  /** First day whose location data is kept person by person (`gps.summaryRetentionMonths`) */
+  gps: IsoDay;
 };
 /** Days the backfill of an upgraded organization goes back (§2.6). */
 export const BACKFILL_DAYS = 400;
@@ -93,11 +108,16 @@ const worst = (list: (Missing | null)[]): Missing | null =>
 
 @Injectable()
 export class FigureEngine {
-  constructor(readonly reader: FigureReader) {}
+  constructor(
+    readonly reader: FigureReader,
+    private readonly facts: FactsReader,
+    private readonly policy: PolicyService,
+    private readonly tracking: TrackingAdminService,
+  ) {}
 
   /**
    * Since when the daily facts are complete. The upgrade wrote a version of every KPI, so its day is known without a
-   * setting; the first rollover filled the day before it. The older days come with the backfill (module B3d).
+   * setting; the first rollover filled the day before it. The older days come with the backfill, whose frontier is stored.
    */
   async since(tx: Tx, c: FigureClock, kpis: readonly LoadedKpi[]): Promise<FactsSince> {
     const t = await tx.tenant.findUniqueOrThrow({ where: { id: c.tenantId }, select: { createdAt: true } });
@@ -105,20 +125,28 @@ export class FigureEngine {
     for (const k of kpis)
       for (const v of k.versions) if (v.release === UPGRADE_RELEASE && (!at || v.createdAt < at)) at = v.createdAt;
     const upgraded = at && t.createdAt < at ? todayIn(c.timezone, at) : null;
+    const { from, until, done } = await this.facts.filled(tx);
+    const kept = factsCutOf(c.today, await this.policy.orgEffectiveIn(tx, c.tenantId));
+    const filled = upgraded && (until ?? addDays(upgraded, -BACKFILL_DAYS));
     return {
       created: todayIn(c.timezone, t.createdAt),
       upgraded,
-      complete: upgraded && addDays(upgraded, -1),
-      oldest: upgraded && addDays(upgraded, -BACKFILL_DAYS),
+      complete: upgraded && !done ? (from ?? addDays(upgraded, -1)) : null,
+      oldest: filled && (!kept || filled > kept) ? filled : kept,
+      kept,
+      gps: retentionCuts(c.today, await this.tracking.orgPolicy(tx, c.tenantId)).summaryFrom,
     };
   }
 
   /** Is a part of the range not there? Days before the organization existed are no gap (§2.2 v2.3). */
-  gap(s: FactsSince, r: { from: IsoDay; to: IsoDay }, today: IsoDay): Missing | null {
+  gap(s: FactsSince, r: { from: IsoDay; to: IsoDay; edition?: Range['edition'] }, today: IsoDay): Missing | null {
     const from = r.from > s.created ? r.from : s.created;
     const to = r.to < today ? r.to : today;
-    if (from > to || !s.complete || from >= s.complete) return null;
-    return from < s.oldest! ? 'RETENTION' : 'BUILDING';
+    if (from > to) return null;
+    // the closure copied every day of the week, and the copy goes with the facts of its days
+    if (r.edition === 'CLOSED') return s.kept && from < s.kept ? 'RETENTION' : null;
+    if (s.oldest && from < s.oldest) return 'RETENTION';
+    return s.complete && from < s.complete ? 'BUILDING' : null;
   }
 
   async load(
@@ -139,9 +167,8 @@ export class FigureEngine {
       leftOut: new Set(),
       rowGap: (key, r) => {
         if (!ready) return 'BUILDING';
-        if (r.edition === 'CLOSED') return null;
         const from = first?.(key, r);
-        return from === null ? null : this.gap(since, { from: from ?? r.from, to: r.to }, c.today);
+        return from === null ? null : this.gap(since, { ...r, from: from ?? r.from }, c.today);
       },
     };
     if (!asks.length) return out;
@@ -160,7 +187,7 @@ export class FigureEngine {
     const day = new Set<string>();
     const daily: Range[] = [];
     for (const [k, r] of ranges) {
-      const gap = ready ? (r.edition === 'CLOSED' ? null : this.gap(since, r, c.today)) : 'BUILDING';
+      const gap = ready ? this.gap(since, r, c.today) : 'BUILDING';
       const keys = [...used.get(k)!];
       const period = keys.filter((m) => measureOf(m)?.grain === 'PERIOD');
       const mine = keys.filter((m) => measureOf(m)?.grain === 'DAY');
@@ -184,7 +211,60 @@ export class FigureEngine {
     }
     if (daily.length)
       merge(out.sums, await this.reader.sums(tx, c, scoped, daily, [...day], rows, [...located.values()]));
+    if (daily.length) {
+      const { subject } = scoped;
+      const nodes =
+        !rows && subject.kind === 'NODE' && subject.treeKey === REPORTING_TREE
+          ? new Map([[subject.id, TOTAL]])
+          : rows?.by === 'NODE' && rows.itself && rows.treeKey === REPORTING_TREE && subject.kind === 'ORG'
+            ? new Map(rows.ids.map((id) => [id, id]))
+            : null;
+      if (nodes) await this.fromMonths(tx, since, scoped, nodes, daily, [...located.values()], out.sums);
+    }
     return out;
+  }
+
+  /**
+   * A long trend of a reporting node keeps its location data after the days are emptied (§2.6 v2.5), also where many nodes
+   * are asked at once, each for itself (targets). `nodes`: under which key the sums of each are. All conditions belong
+   * together, because the stored sums have no people whose permission could be asked:
+   *   - everybody's data is open to the caller (organization scope, no depth) and nothing is filtered;
+   *   - whole months that lie completely before the cut. The month of the cut still has days: its stored sum minus these
+   *     days would show the deleted ones, on a quiet day those of one person.
+   */
+  private async fromMonths(
+    tx: Tx,
+    since: FactsSince,
+    { filters, limit }: Scoped,
+    nodes: ReadonlyMap<string, string>,
+    ranges: readonly Range[],
+    located: readonly Located[],
+    sums: Sums,
+  ): Promise<void> {
+    if (limit || Object.values(filters).some(Boolean)) return;
+    const open = located.filter((g) => !g.open);
+    const sumsOf = (r: Range, key: string) => sums.get(rangeKey(r))?.get(key);
+    const gone = (r: Range, key: string, g: Located, m: string) =>
+      isLocation(m) && sumsOf(r, key)?.[locatedKey(g, m)]?.v === null;
+    const keys = [...nodes.values()];
+    const old = ranges.filter(
+      (r) =>
+        r.edition === 'LIVE' &&
+        r.to < since.gps &&
+        wholeMonths(r) &&
+        open.some((g) => g.measures.some((m) => keys.some((key) => gone(r, key, g, m)))),
+    );
+    if (!old.length) return;
+    const measures = [...new Set(open.flatMap((g) => g.measures.filter(isLocation)))];
+    const months = await this.reader.keptMonths(tx, [...nodes.keys()], old, measures);
+    for (const [node, key] of nodes)
+      for (const r of old)
+        for (const g of open)
+          for (const m of g.measures) {
+            const kept = months.get(node)?.get(rangeKey(r))?.[m];
+            if (!gone(r, key, g, m) || !kept || kept.v === null) continue;
+            sumsOf(r, key)![locatedKey(g, m)] = kept;
+          }
   }
 
   /**

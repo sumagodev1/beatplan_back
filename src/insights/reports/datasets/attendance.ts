@@ -6,7 +6,7 @@ import { Prisma } from '../../../generated/prisma/client.js';
 import { REPORTING_TREE, TERRITORY_TREE } from '../../../hierarchy/hierarchy-sql.js';
 import { FigureEngine } from '../../kpi/figure-engine.js';
 import { among, codesOf, inDays, ReportDatasets } from '../report-datasets.js';
-import { dailyFacts, lostSql } from '../report-facts.js';
+import { dailyFacts, factsFrom, lostSql } from '../report-facts.js';
 import { placeOn } from '../report-reader.js';
 import type { ReportDataset, ReportRun } from '../report-types.js';
 
@@ -139,14 +139,14 @@ const attendanceMonths = (engine: FigureEngine): ReportDataset => {
     },
     // somebody who was placed in the month and has no stored day of it at all; with one, the row is there
     missing(run) {
-      const { complete, created } = run.c.since;
+      const { created } = run.c.since;
       const unfilled = months(run).filter((m) => m.why);
       return Prisma.sql`
         SELECT p.user_id, p.day
           FROM (SELECT pa.user_id, pa.node_id, GREATEST(pa.effective_from, m.d0, ${created}::date) AS day, m.d0, m.d1
                   FROM unnest(${unfilled.map((m) => m.from)}::date[], ${unfilled.map((m) => m.to)}::date[]) AS m(d0, d1)
                   JOIN node_user_assignments pa ON pa.tree_key = ${REPORTING_TREE} AND pa.is_primary
-                   AND pa.effective_from <= m.d1 AND pa.effective_from < ${complete}::date
+                   AND pa.effective_from <= m.d1 AND pa.effective_from < ${factsFrom(run)}
                    AND (pa.effective_to IS NULL OR pa.effective_to >= GREATEST(m.d0, ${created}::date))) p
          WHERE p.day <= p.d1 AND ${attendanceEmployeeSql(Prisma.sql`p.user_id`)}
            AND NOT EXISTS (SELECT 1 FROM kpi_daily_facts f

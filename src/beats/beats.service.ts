@@ -19,7 +19,7 @@ import { CustomersService } from '../customers/customers.service.js';
 import { Prisma, type Beat, type BeatAssignment, type DataScope } from '../generated/prisma/client.js';
 import { customerActiveSql } from './beat-records.js';
 import { TERRITORY_TREE } from '../hierarchy/hierarchy-sql.js';
-import { loadPublishedWorkflow } from '../mobile/workflow.js';
+import { visitInCategory } from '../visits/visit-states.js';
 import { CODE_COUNTERS, nextSequenceCode } from '../org-setup/code-sequence.js';
 import { OrgSetupService } from '../org-setup/org-setup.service.js';
 import { TransferService } from '../people/transfer.service.js';
@@ -484,15 +484,11 @@ export class BeatsService implements OnModuleInit {
   /** Open visits planned from `from` for these customers by these employees (visit workflow OPEN / IN_PROGRESS). */
   private async openVisits(tx: Tx, customerIds: string[], userIds: string[], from: IsoDay): Promise<number> {
     if (!customerIds.length || !userIds.length) return 0;
-    const wf = await loadPublishedWorkflow(tx, 'visit');
-    const open = (wf?.definition.states ?? [])
-      .filter((s) => s.category === 'OPEN' || s.category === 'IN_PROGRESS')
-      .map((s) => s.code);
-    if (!open.length) return 0;
     const [r] = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM visits v
        WHERE v.customer_id = ANY(${customerIds}::uuid[]) AND v.user_id = ANY(${userIds}::uuid[])
-         AND v.deleted_at IS NULL AND v.planned_date >= ${from}::date AND v.status IN (${Prisma.join(open)})`;
+         AND v.deleted_at IS NULL AND v.planned_date >= ${from}::date
+         AND (${visitInCategory(Prisma.sql`v`, 'OPEN')} OR ${visitInCategory(Prisma.sql`v`, 'IN_PROGRESS')})`;
     return Number(r?.n ?? 0);
   }
 

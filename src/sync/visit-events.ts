@@ -16,6 +16,8 @@ export type VisitTransitionEvent = {
   to: string;
   /** workflow category of the new state (OPEN / IN_PROGRESS / DONE / MISSED / CANCELLED …) */
   category: string | null;
+  /** the workflow action that led there */
+  action: string;
   missedReason: string | null;
   notes: string | null;
 };

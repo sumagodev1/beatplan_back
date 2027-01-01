@@ -76,7 +76,8 @@ const adherence = (engine: FigureEngine, figures: FiguresService): ReportDataset
       return {
         ...d,
         closed,
-        why: closed || run.beatId ? null : engine.gap(run.c.since, d, run.c.today),
+        // a closed week is complete until its copy is deleted, day by day, with the facts of its days
+        why: run.beatId ? null : engine.gap(run.c.since, { ...d, edition: closed ? 'CLOSED' : 'LIVE' }, run.c.today),
         // of a day of a closed week the definition that the week was closed with (§2.7)
         formula: kpi
           ? kpiTotal(

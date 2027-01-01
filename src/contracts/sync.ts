@@ -71,6 +71,8 @@ export const SyncPushRequest = z
       .max(SYNC_MAX_OPERATIONS),
     /** Phase 9 (§3.2, optional): the phone's clock when it sent the batch — skew correction of late offline times */
     deviceTime: z.iso.datetime({ offset: true }).optional(),
+    /** P11-C82: the person this work belongs to. Only compared: anybody else signed in → 409 PERSON_MISMATCH */
+    forUserId: z.uuid().optional(),
     /** P11-C51: what stays on the phone besides these operations */
     unsent: UnsentWork.optional().catch(undefined),
   })

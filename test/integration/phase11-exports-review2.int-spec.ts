@@ -254,7 +254,7 @@ describeDb('Phase 11 B7b — review of f8a7fb3 (a24b): filters with a name, colu
     await drop('two2');
     await h.app
       .get(PrismaService)
-      .withTenant(org.f.tenantId, (tx) => h.app.get(ExportAccessService).dropRefused(tx, org.f.tenantId, ids.two2!));
+      .withTenant(org.f.tenantId, (tx) => h.app.get(ExportAccessService).dropRefused(tx, org.f.tenantId, [ids.two2!]));
     const j = await h.owner.exportJob.findUniqueOrThrow({ where: { id: made.id } });
     expect(j.status).not.toBe('READY');
   });

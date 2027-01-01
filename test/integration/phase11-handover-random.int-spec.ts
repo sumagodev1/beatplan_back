@@ -280,6 +280,7 @@ describeDb('Phase 11 — P11-C48: random hand-over chains', () => {
             from: v.status,
             to: t.to,
             category: cat(t.to),
+            action: t.action,
             missedReason: null,
             notes: null,
           });
