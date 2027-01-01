@@ -6,6 +6,7 @@ import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
 import type { MasterEntry } from '../../planning/planning-masters.js';
 import { saidPct } from '../../planning/target-rules.js';
 import { targetValuesSql } from '../../planning/target-workflow.js';
+import { withoutNestedLoops } from '../../prisma/without-nested-loops.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { KpiDirection, KpiFormula } from './catalogue.js';
 import { plainUnit, type UnitSource } from './target-unit.js';
@@ -236,14 +237,18 @@ export class FigureTargets {
     ids: string[],
   ): Promise<Map<string, Side>> {
     const of = Prisma.sql`t.period_id = ${periodId}::uuid AND t.type_code = ${type.code}`;
-    const rows = await tx.$queryRaw<{ id: string; target: string; actual: string | null; frozen: boolean }[]>`
+    // the shares are read once, not again for each target of the period
+    const rows = await withoutNestedLoops(
+      tx,
+      () => tx.$queryRaw<{ id: string; target: string; actual: string | null; frozen: boolean }[]>`
       SELECT id::text, round(COALESCE(k.target, live.v), 2)::text AS target, round(k.actual, 2)::text AS actual,
              k.frozen IS NOT NULL AS frozen
         FROM (${targetValuesSql(kind, ids, of)}) live
         FULL JOIN (SELECT subject_id AS id, CASE WHEN ${type.alone} THEN target_value END AS target, actual_value AS actual, frozen FROM kpi_snapshots
                     WHERE period_id = ${periodId}::uuid AND subject_kind = ${kind} AND kpi_code = ${type.kpiKey}
                       AND frozen AND subject_id = ANY(${ids}::uuid[])) k USING (id)
-       WHERE COALESCE(k.target, live.v) IS NOT NULL`;
+       WHERE COALESCE(k.target, live.v) IS NOT NULL`,
+    );
     return new Map(rows.map(({ id, ...side }) => [id, side]));
   }
 }

@@ -640,6 +640,24 @@ export class FigureReader {
     return out;
   }
 
+  /**
+   * The sums of daily measures of each of these people over each range, as a relation for a statement that goes on with
+   * them (the sum of many targets): `i` = number of the range, `u` = the person, and for measure number n the columns
+   * `m<n>` (text; NULL = one of its days lost its source) and, of a measure of the organization, `x<n>` (newest day
+   * without it). Whoever has no fact in a range has no row. Everybody asked for counts, also with location data: who may
+   * be asked for is decided before.
+   */
+  personSums(c: FigureClock, ranges: Range[], measures: readonly string[], ids: string[]): Prisma.Sql {
+    const cols = measures.map((m, i) => this.sumOf(m, i));
+    const everybody: Scoped = { subject: { kind: 'ORG' }, filters: {}, limit: null };
+    const inner = cols.flatMap((x) => x.inner);
+    const { added, join } = this.pieces(c, everybody, ranges, { by: 'USER', ids }, inner, undefined);
+    return Prisma.sql`SELECT r.i, a.k AS u, ${Prisma.join(
+      cols.map((x, i) => x.outer(i)),
+      ', ',
+    )} FROM (${added}) a ${join} GROUP BY r.i, a.k`;
+  }
+
   /** The rows that were a child of `under` (null = a top node) on every day of these ranges. */
   private async steady(tx: Tx, rows: RowsOf & { by: 'CHILD' }, ranges: readonly Range[]): Promise<Steady> {
     const from = ranges.map((r) => r.from).reduce((a, b) => (a < b ? a : b));
@@ -1054,8 +1072,16 @@ export class FigureReader {
   ): Promise<Map<string, IsoDay>> {
     const rows =
       of.kind === 'USER'
-        ? await tx.$queryRaw<{ id: string; d: IsoDay | null }[]>`
-            SELECT u.id::text AS id, (${this.personStart()})::text AS d FROM users u WHERE u.id = ANY(${[...ids]}::uuid[])`
+        ? await withoutNestedLoops(
+            tx,
+            // `personStart` of many: the placements are read once, not again for each person
+            () => tx.$queryRaw<{ id: string; d: IsoDay | null }[]>`
+              SELECT u.id::text AS id, LEAST((u.created_at AT TIME ZONE t.timezone)::date, pa.d)::text AS d
+                FROM users u JOIN tenants t ON t.id = u.tenant_id
+                LEFT JOIN (SELECT user_id, min(effective_from) AS d FROM node_user_assignments
+                            WHERE user_id = ANY(${[...ids]}::uuid[]) GROUP BY 1) pa ON pa.user_id = u.id
+               WHERE u.id = ANY(${[...ids]}::uuid[])`,
+          )
         : await tx.$queryRaw<{ id: string; d: IsoDay | null }[]>`
             SELECT h.descendant_id::text AS id, min(h.valid_from)::text AS d FROM hierarchy_closure_history h
              WHERE h.tree_key = ${of.treeKey} AND h.depth = 0 AND h.descendant_id = ANY(${[...ids]}::uuid[])

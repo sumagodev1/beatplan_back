@@ -5,9 +5,9 @@ import type { IsoDay } from '../common/dates.js';
 import { AppError } from '../common/errors/app-error.js';
 import { derive, kpiAccess, type KpiFormula, PLANNED_SOURCES } from '../insights/kpi/catalogue.js';
 import { type LoadedKpi, readMeta, versionOn } from '../insights/kpi/definitions.js';
-import type { Opening } from '../insights/kpi/figure-access.js';
-import type { FirstDay } from '../insights/kpi/figure-engine.js';
-import { TOTAL } from '../insights/kpi/figure-reader.js';
+import type { FigureAccess, Opening } from '../insights/kpi/figure-access.js';
+import { type FirstDay, measuresOf } from '../insights/kpi/figure-engine.js';
+import { isLocation, TOTAL } from '../insights/kpi/figure-reader.js';
 import {
   type FigureContext,
   type FigurePlan,
@@ -20,6 +20,7 @@ import type { Tx } from '../prisma/prisma.service.js';
 import type { EffectiveAuthz } from '../rbac/authz.service.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { achievementOf } from './target-rules.js';
+import { addable, addUpTargets, firstDayOf, sumKey, type SumPart, type TargetSum } from './target-sums.js';
 
 /**
  * Why a value of the targets API is missing (the reasons of the figures, §2.8 / §2.8b). NOT_OPEN (P11-C81): the caller
@@ -89,6 +90,11 @@ export type ManyAsk = {
 };
 /** null = the subject is not open to the caller by the rule of the figures (§2.8): every value is NOT_OPEN. */
 export type TargetAnswer = { items: Map<string, TargetFigure>; kpis: KpiFigure[]; located: TargetLocated } | null;
+
+type TypeAsk = Parameters<FiguresService['plan']>[2];
+type OpenTo = (w: FigureWays) => Promise<Map<string, Opening | null>>;
+/** The openings of each set of keys */
+type Ways = Map<string, Map<string, Opening | null>>;
 
 /** Codes of the figures this class adds to the request; no KPI of an organization can have them (codes are snake_case). */
 const OWN = '#';
@@ -195,24 +201,14 @@ export class TargetFigures {
     const items = new Map<string, Map<string, TargetFigure>>();
     const seen = new Set<string>();
     const of = a.kind === 'NODE' ? { kind: a.kind, treeKey: REPORTING_TREE } : { kind: a.kind };
-    const opened = new Map<string, Map<string, Opening | null>>();
     const all = [...new Set(a.types.flatMap((t) => t.ids))];
-    const openTo = async (w: FigureWays) => {
-      const key = JSON.stringify(w);
-      let m = opened.get(key);
-      if (!m)
-        opened.set(key, (m = await f.access.openMany(tx, c.auth, c.surfaces, w.own, of, all, c.today, w.standIn)));
-      return m;
-    };
+    const openTo = this.opener(tx, c, of, all);
     // the subject itself: with none of its figures open, the target is still known by the other rule (NOT_OPEN)
     const also = a.also ?? [];
     for (const [id, o] of await openTo({ own: [...also, ...c.alsoKeys], standIn: null }))
       if (o) items.set(id, new Map());
     const starts = await f.engine.reader.startsOf(tx, of, all);
-    const first: FirstDay = (key, r) => {
-      const start = starts.get(key);
-      return start && start > r.from ? (start > r.to ? null : start) : r.from;
-    };
+    const first: FirstDay = (key, r) => firstDayOf(starts.get(key), r);
     for (const type of a.types) {
       const plan = codes.has(plannedCode(type.code)) ? [plannedCode(type.code)] : [];
       const ask = {
@@ -222,34 +218,12 @@ export class TargetFigures {
         period: { periodId: a.periodId },
         targetType: type.code,
       };
-      // which keys the figures of this type need: the plan names them, whoever asks
-      const sets = new Map<string, FigureWays>();
-      const probe = (w: FigureWays) => {
-        sets.set(JSON.stringify(w), w);
-        return null;
-      };
-      await f.plan(tx, c, ask, { opening: probe, also }).catch((err) => {
-        if (!(err instanceof AppError) || err.code !== 'NOT_FOUND') throw err;
-      });
-      const ways = new Map<string, Map<string, Opening | null>>();
-      for (const [key, w] of sets) ways.set(key, await openTo(w));
-      // subjects with the same ways in are one question
-      const groups = new Map<string, string[]>();
-      for (const id of new Set(type.ids)) {
-        const key = JSON.stringify([...ways.values()].map((m) => m.get(id) ?? null));
-        groups.set(key, [...(groups.get(key) ?? []), id]);
-      }
+      const { ways, groups } = await this.doors(tx, c, ask, also, [...new Set(type.ids)], openTo);
       for (const ids of groups.values()) {
         const put = (id: string, v: TargetFigure) => items.get(id)?.set(type.code, v);
-        let p: FigurePlan;
-        try {
-          const opening = (w: FigureWays) => ways.get(JSON.stringify(w))?.get(ids[0]!) ?? null;
-          p = await f.plan(tx, c, ask, { opening, also });
-        } catch (err) {
-          if (err instanceof AppError && err.code === 'NOT_FOUND') for (const id of ids) put(id, shut());
-          if (err instanceof AppError && (err.code === 'NOT_FOUND' || err.code === 'VALIDATION_FAILED')) continue;
-          throw err;
-        }
+        const p = await this.planOf(tx, c, ask, also, ways, ids[0]!);
+        if (p === 'SHUT') for (const id of ids) put(id, shut());
+        if (typeof p === 'string') continue;
         const e = await f.evaluate(
           tx,
           p,
@@ -272,6 +246,183 @@ export class TargetFigures {
       }
     }
     return { items, seen: [...seen].sort() };
+  }
+
+  /**
+   * The sums of the targets of many people by type and period (`sumKey`), each person as in `many`; `planned`: with the
+   * planned side. null = the KPI of a type cannot be added up by the database (`addable`): ask `many`. A type whose
+   * values cannot be added (AVG) has no target and no actual in a sum, so without location data, whose viewer is
+   * recorded, nothing of it is calculated.
+   */
+  async sums(
+    tx: Tx,
+    c0: FigureContext,
+    a: {
+      periodIds: readonly string[];
+      /** `additive`: its values can be added (aggregation SUM) */
+      types: readonly { code: string; kpiKey: string | null; additive: boolean }[];
+      /** Never the caller's own id */
+      ids: readonly string[];
+      surfaces: readonly string[];
+      also?: readonly string[];
+      planned: boolean;
+    },
+  ): Promise<Map<string, TargetSum | null>> {
+    const f = this.figures();
+    const c = { ...c0 };
+    c.surfaces = a.surfaces.filter((k) => c.viewer.permissions.has(k));
+    c.kpis = [...c.kpis.filter((k) => !k.code.startsWith(OWN)), ...this.added(c, a.types)];
+    const codes = new Set(c.kpis.map((k) => k.code));
+    const out = new Map<string, TargetSum | null>();
+    const ids = [...new Set(a.ids)];
+    if (!ids.length) return out;
+    const also = a.also ?? [];
+    const openTo = this.opener(tx, c, { kind: 'USER' }, ids);
+    const base = await openTo({ own: [...also, ...c.alsoKeys], standIn: null });
+    const inside = ids.filter((id) => base.get(id));
+    const outside = ids.filter((id) => !base.get(id));
+    const starts = await f.engine.reader.startsOf(tx, { kind: 'USER' }, ids);
+    /** People of a group by its number: the same people are one group, whatever the type and period */
+    const groups: string[][] = [];
+    const numbers = new Map<string, number>();
+    const numberOf = (key: string, people: string[]) => {
+      if (!numbers.has(key)) numbers.set(key, groups.push(people) - 1);
+      return numbers.get(key)!;
+    };
+    const parts: SumPart[] = [];
+    for (const type of a.types) {
+      const mine: SumPart[] = [];
+      let all = true;
+      for (const periodId of a.periodIds) {
+        const ask = {
+          codes: [PCT, ...(a.planned && codes.has(plannedCode(type.code)) ? [plannedCode(type.code)] : [])],
+          subject: { kind: 'ORG' as const },
+          filters: {},
+          period: { periodId },
+          targetType: type.code,
+        };
+        const shutPart = {
+          ...{ periodId, type: type.code, shut: true, actual: null, planned: null, frozen: null },
+          located: false,
+        };
+        if (outside.length) mine.push({ ...shutPart, group: numberOf('outside', outside) });
+        if (!inside.length) continue;
+        const { ways, groups: same } = await this.doors(tx, c, ask, also, inside, openTo);
+        for (const [key, people] of same) {
+          const group = numberOf(JSON.stringify([[...ways.keys()], key]), people);
+          const p = await this.planOf(tx, c, ask, also, ways, people[0]!);
+          if (typeof p === 'string') {
+            mine.push({ ...shutPart, shut: p === 'SHUT', group });
+            continue;
+          }
+          const part = this.partOf(p, type);
+          all &&= [part.actual, part.planned?.live, part.planned?.closed].every((x) => !x || addable(x));
+          mine.push({ ...part, periodId, type: type.code, group });
+        }
+      }
+      if (all) parts.push(...mine);
+      else for (const id of a.periodIds) out.set(sumKey(id, type.code), null);
+    }
+    const of = new Map<string, number[]>(ids.map((id) => [id, []]));
+    for (const g of new Set(parts.map((p) => p.group))) for (const id of groups[g]!) of.get(id)!.push(g);
+    const people = ids.map((id) => ({ id, groups: of.get(id)!, start: starts.get(id) ?? null }));
+    for (const [key, v] of await addUpTargets(tx, f.engine, c, parts, people)) out.set(key, v);
+    return out;
+  }
+
+  /** What `values` would be asked for each person of this plan. */
+  private partOf(
+    p: FigurePlan,
+    { code, additive }: { code: string; additive: boolean },
+  ): Omit<SumPart, 'periodId' | 'type' | 'group'> {
+    const ask = (of: string, edition: 'LIVE' | 'CLOSED') => {
+      const i = p.items.find((x) => x.kpi.code === of);
+      const all = i ? this.figures().asksOf(p, i) : [];
+      return all.find((x) => x.id === `${of}|main|${edition}`) ?? null;
+    };
+    const type = p.items.find((i) => i.kpi.code === PCT)?.type;
+    const actual = ask(PCT, 'LIVE');
+    const planned = additive ? ask(plannedCode(code), 'LIVE') : null;
+    const located = !!actual && measuresOf(actual).some(isLocation);
+    return {
+      shut: p.omitted.some((o) => o.code === PCT && SHUT.has(o.reason)),
+      actual: additive || located ? actual : null,
+      located,
+      planned: planned && { live: planned, closed: ask(plannedCode(code), 'CLOSED') },
+      frozen: type ? { kpiKey: type.kpiKey, alone: type.alone } : null,
+    };
+  }
+
+  /** `FigureAccess.openMany` for these subjects, each set of keys once. */
+  private opener(tx: Tx, c: FigureContext, of: Parameters<FigureAccess['openMany']>[4], ids: string[]): OpenTo {
+    const opened = new Map<string, Map<string, Opening | null>>();
+    return async (w) => {
+      const key = JSON.stringify(w);
+      let m = opened.get(key);
+      if (!m) {
+        m = await this.figures().access.openMany(tx, c.auth, c.surfaces, w.own, of, ids, c.today, w.standIn);
+        opened.set(key, m);
+      }
+      return m;
+    };
+  }
+
+  /** Which keys the figures of a type need (the plan names them, whoever asks), and the subjects with the same ways in. */
+  private async doors(
+    tx: Tx,
+    c: FigureContext,
+    ask: TypeAsk,
+    also: readonly string[],
+    ids: readonly string[],
+    openTo: OpenTo,
+  ): Promise<{ ways: Ways; groups: Map<string, string[]> }> {
+    const sets = new Map<string, FigureWays>();
+    const probe = (w: FigureWays) => {
+      sets.set(JSON.stringify(w), w);
+      return null;
+    };
+    await this.figures()
+      .plan(tx, c, ask, { opening: probe, also })
+      .catch((err) => {
+        if (!(err instanceof AppError) || err.code !== 'NOT_FOUND') throw err;
+      });
+    const ways: Ways = new Map();
+    for (const [key, w] of sets) ways.set(key, await openTo(w));
+    // subjects with the same ways in are one question. An opening is one object for everybody it opens
+    const numbers = new Map<Opening | null, number>();
+    const groups = new Map<string, string[]>();
+    for (const id of ids) {
+      const key = [...ways.values()]
+        .map((m) => {
+          const o = m.get(id) ?? null;
+          if (!numbers.has(o)) numbers.set(o, numbers.size);
+          return numbers.get(o);
+        })
+        .join();
+      const g = groups.get(key);
+      if (g) g.push(id);
+      else groups.set(key, [id]);
+    }
+    return { ways, groups };
+  }
+
+  /** The plan of everybody who has the same ways in as `id`; SHUT = no figure is open, NONE = there is no such figure. */
+  private async planOf(
+    tx: Tx,
+    c: FigureContext,
+    ask: TypeAsk,
+    also: readonly string[],
+    ways: Ways,
+    id: string,
+  ): Promise<FigurePlan | 'SHUT' | 'NONE'> {
+    try {
+      const opening = (w: FigureWays) => ways.get(JSON.stringify(w))?.get(id) ?? null;
+      return await this.figures().plan(tx, c, ask, { opening, also });
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'NOT_FOUND') return 'SHUT';
+      if (err instanceof AppError && err.code === 'VALIDATION_FAILED') return 'NONE';
+      throw err;
+    }
   }
 
   /** The keys behind the figures of these target types: that of the targets and those of each KPI, in every version. */

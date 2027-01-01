@@ -50,6 +50,18 @@ export async function calculate(
   return out;
 }
 
+/** The arithmetic of `calculate` for one leaf inside a larger statement: `measure` = the sum of a measure as a number. */
+export function leafSql(f: KpiFormula, measure: (key: string) => Prisma.Sql): Prisma.Sql {
+  const terms = (w: Record<string, number> | undefined) => {
+    const all = Object.entries(w ?? {}).map(([m, weight]) => Prisma.sql`${weight}::numeric * ${measure(m)}`);
+    return all.length ? Prisma.sql`(${Prisma.join(all, ' + ')})` : Prisma.sql`0::numeric`;
+  };
+  const top = Prisma.sql`${f.scale}::numeric * ${terms(f.numerator)}`;
+  if (!f.denominator) return Prisma.sql`round(${top}, 2)`;
+  const under = terms(f.denominator);
+  return Prisma.sql`CASE WHEN ${under} > 0 THEN round(round(${top}, 30) / ${under}, 2) END`;
+}
+
 export type Change = { value: string; previous: string; percent: boolean };
 /** Change of a figure from the two values as sent (§8.2a): points for a percentage, else per cent (null on base 0). */
 export async function changes(tx: Tx, list: Change[]): Promise<(string | null)[]> {

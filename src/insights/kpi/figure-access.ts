@@ -209,11 +209,12 @@ export class FigureAccess {
       // 20 000 people. Who sees everything asks for no scope
       const rows = await (seesAll(visible) ? ask() : withoutNestedLoops(tx, ask));
       const limit = this.limitOf(visible, of.kind === 'NODE' ? { ...of, id: '' } : { kind: 'USER', id: '' });
+      // one object for everybody it opens: who has the same ways in is then known without comparing them
+      const opening: Opening = { visible, limit };
       for (const r of rows) {
         const best = out.get(r.id);
         // as in `open`: the first way in without a depth, else the deepest
-        if (!best || (best.limit && (!limit || limit.maxDepth > best.limit.maxDepth)))
-          out.set(r.id, { visible, limit });
+        if (!best || (best.limit && (!limit || limit.maxDepth > best.limit.maxDepth))) out.set(r.id, opening);
       }
     }
     return out;

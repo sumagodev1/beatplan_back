@@ -26,6 +26,7 @@ import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
 import { readMeta } from '../insights/kpi/definitions.js';
 import { targetUnit, unitSources } from '../insights/kpi/target-unit.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
+import type { TargetSum } from './target-sums.js';
 import { withoutNestedLoops } from '../prisma/without-nested-loops.js';
 import { PERM } from '../rbac/permission-keys.js';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -1315,7 +1316,11 @@ export class TargetsService implements OnModuleInit {
       if (others.length) {
         const byType = new Map<string, string[]>();
         for (const id of others)
-          for (const t of targets.get(id)!) byType.set(t.typeCode, [...(byType.get(t.typeCode) ?? []), id]);
+          for (const t of targets.get(id)!) {
+            const of = byType.get(t.typeCode);
+            if (of) of.push(id);
+            else byType.set(t.typeCode, [id]);
+          }
         const r = await this.figures.many(tx, c, {
           kind,
           periodId: period.id,
@@ -1345,6 +1350,31 @@ export class TargetsService implements OnModuleInit {
         );
     }
     return { values, located: [...located].sort() };
+  }
+
+  /**
+   * The targets of many people added up by type and period (`sumKey`), each one as `reportItems` has it. Never the caller,
+   * whose own figures follow another rule. null = ask `reportItems`: the KPI of this type cannot be added up by the
+   * database.
+   */
+  async reportSums(
+    tx: Tx,
+    c: FigureContext,
+    periods: readonly PlanningPeriod[],
+    ids: readonly string[],
+    typeCodes: readonly string[],
+    o: { surfaces: readonly string[]; also?: readonly string[]; planned: boolean },
+  ): Promise<Map<string, TargetSum | null>> {
+    const types = await this.types(tx);
+    return this.figures.sums(tx, c, {
+      periodIds: periods.map((p) => p.id),
+      types: typeCodes.map((code) => {
+        const { kpiKey, aggregation } = this.typeOf(types, code);
+        return { code, kpiKey, additive: aggregation !== 'AVG' };
+      }),
+      ids,
+      ...o,
+    });
   }
 
   /** Planned commitments of the subject's monthly plans (node subjects), by metric: the planned side of a type without one. */

@@ -214,4 +214,21 @@ describeDb('Phase 11 — the level of an achievement follows the direction of it
         await h.owner.kpiVersion.update({ where: { id: v.id }, data: { definition: v.definition as object } });
     }
   });
+
+  // last: the second KPI stays
+  it('another KPI of the same kind does not judge the cards, they go by the one the tile shows', async () => {
+    const formula = { kind: 'TARGET' as const, numerator: { actual: 1 }, denominator: { target: 1 }, scale: 100 };
+    const thresholds = { good: 20, warn: 10 };
+    await o.kpi('a_second_share', 'PERCENT', [{ formula, from: '2026-11-01', thresholds }]);
+    const first = { tenantId: o.tenantId, code: 'a_second_share' };
+    await h.owner.kpiDefinition.updateMany({ where: first, data: { sortOrder: -1 } });
+    for (const who of PEOPLE) {
+      const a = await show<{ items: Line[] }>(
+        'target_achievement',
+        { types: [MOST], periodKind: 'WEEK' },
+        { userId: o.p[who]! },
+      );
+      expect(line(a.items[0]), who).toEqual(AS_LIMIT[who]);
+    }
+  });
 });

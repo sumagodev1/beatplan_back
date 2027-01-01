@@ -22,34 +22,48 @@ export function targetInForceSql(alias: Prisma.Sql): Prisma.Sql {
  * the share of the nearest target counts (the lowest node, then the one published last, then by id). `which` filters the
  * targets (alias `t`), always to those in force; `ids` null = every owner.
  */
-export function targetValuesSql(kind: 'NODE' | 'USER', ids: readonly string[] | null, which: Prisma.Sql): Prisma.Sql {
+export const targetValuesSql = (kind: 'NODE' | 'USER', ids: readonly string[] | null, which: Prisma.Sql): Prisma.Sql =>
+  valuesSql(kind, ids, which, false);
+
+/** `targetValuesSql` of people in each of several periods at once: also the column period_id. */
+export const targetValuesOfPeriodsSql = (ids: readonly string[], periodIds: readonly string[], which: Prisma.Sql) =>
+  valuesSql('USER', ids, Prisma.sql`t.period_id = ANY(${[...periodIds]}::uuid[]) AND ${which}`, true);
+
+function valuesSql(
+  kind: 'NODE' | 'USER',
+  ids: readonly string[] | null,
+  which: Prisma.Sql,
+  periods: boolean,
+): Prisma.Sql {
   const owner = kind === 'USER' ? Prisma.sql`x.user_id` : Prisma.sql`x.node_id`;
   const asked = (id: Prisma.Sql) => (ids ? Prisma.sql`${id} = ANY(${ids}::uuid[])` : Prisma.sql`${id} IS NOT NULL`);
   const live = Prisma.sql`t.deleted_at IS NULL AND ${targetInForceSql(Prisma.sql`t`)} AND ${which}`;
-  // how deep the target's node lies: looked up for a few owners, read once for everybody
-  const deep = ids
-    ? {
-        value: Prisma.sql`(SELECT max(hc.depth) FROM hierarchy_closure hc
+  // how deep the target's node lies: looked up for one owner, read once for several and for several periods
+  const deep =
+    ids?.length === 1 && !periods
+      ? {
+          value: Prisma.sql`(SELECT max(hc.depth) FROM hierarchy_closure hc
                      WHERE hc.tree_key = ${REPORTING_TREE} AND hc.descendant_id = t.node_id)`,
-        from: Prisma.empty,
-      }
-    : {
-        value: Prisma.sql`deep.depth`,
-        from: Prisma.sql`LEFT JOIN (SELECT hc.descendant_id, max(hc.depth) AS depth FROM hierarchy_closure hc
+          from: Prisma.empty,
+        }
+      : {
+          value: Prisma.sql`deep.depth`,
+          from: Prisma.sql`LEFT JOIN (SELECT hc.descendant_id, max(hc.depth) AS depth FROM hierarchy_closure hc
                  WHERE hc.tree_key = ${REPORTING_TREE} GROUP BY hc.descendant_id) deep ON deep.descendant_id = t.node_id`,
-      };
+        };
+  const period = periods ? Prisma.sql`period_id, ` : Prisma.empty;
   const shares = Prisma.sql`
-    SELECT DISTINCT ON (type_code, id) type_code, id,
+    SELECT DISTINCT ON (${period}type_code, id) ${period}type_code, id,
            CASE WHEN type_code IN (
                   SELECT mv.code FROM master_values mv JOIN master_lists ml ON ml.id = mv.list_id
                    WHERE ml.key = 'target_type' AND ml.deleted_at IS NULL AND mv.deleted_at IS NULL
                      AND mv.metadata ->> 'aggregation' = 'AVG')
-                THEN value ELSE sum(value) OVER (PARTITION BY type_code, id) END AS v
-      FROM (SELECT t.type_code, ${owner} AS id, x.value, t.published_at, t.id AS target_id,
+                THEN value ELSE sum(value) OVER (PARTITION BY ${period}type_code, id) END AS v
+      FROM (SELECT ${periods ? Prisma.sql`t.period_id, ` : Prisma.empty}t.type_code, ${owner} AS id, x.value, t.published_at, t.id AS target_id,
                    ${deep.value} AS depth
               FROM targets t JOIN target_allocations x ON x.target_id = t.id AND x.deleted_at IS NULL ${deep.from}
              WHERE ${live} AND ${asked(owner)}) s
-     ORDER BY type_code, id, depth DESC NULLS LAST, published_at DESC NULLS LAST, target_id`;
+     ORDER BY ${period}type_code, id, depth DESC NULLS LAST, published_at DESC NULLS LAST, target_id`;
   if (kind === 'USER') return shares;
   // one live target per period, node and type (index targets_one_live)
   return Prisma.sql`

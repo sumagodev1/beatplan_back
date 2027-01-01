@@ -10,9 +10,21 @@ import type { Tx } from './prisma.service.js';
  * `hashOnly`: no merge joins either, for many rows with the same key joined with a table of which only a few rows count.
  * For each of the many a merge join goes back and reads on to the next row that counts, which can be the end of the table
  * (without statistics: 50 people joined with the tree read it up to 350 times).
+ *
+ * `hashGroups`: rows are added up by hashing, for very many rows in few groups. Where PostgreSQL expects a handful of rows
+ * it sorts them first, which for a year of days of everybody goes to the disk.
  */
-export function withoutNestedLoops<T>(tx: Tx, ask: () => Promise<T>, o: { hashOnly?: boolean } = {}): Promise<T> {
-  return without(tx, ['enable_nestloop', ...(o.hashOnly ? ['enable_mergejoin'] : [])], ask);
+export function withoutNestedLoops<T>(
+  tx: Tx,
+  ask: () => Promise<T>,
+  o: { hashOnly?: boolean; hashGroups?: boolean } = {},
+): Promise<T> {
+  const ways = [
+    'enable_nestloop',
+    ...(o.hashOnly ? ['enable_mergejoin'] : []),
+    ...(o.hashGroups ? ['enable_sort'] : []),
+  ];
+  return without(tx, ways, ask);
 }
 
 /**
