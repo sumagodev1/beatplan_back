@@ -23,6 +23,7 @@ import {
   type TargetAllocation,
 } from '../generated/prisma/client.js';
 import { REPORTING_TREE } from '../hierarchy/hierarchy-sql.js';
+import { readMeta } from '../insights/kpi/definitions.js';
 import { targetUnit, unitSources } from '../insights/kpi/target-unit.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { PERM } from '../rbac/permission-keys.js';
@@ -1075,7 +1076,8 @@ export class TargetsService implements OnModuleInit {
       const plan = def?.definition.plannedSource
         ? { planned: this.kpi.planned(def, m) }
         : plannedOfCommits(commits, tg.typeCode);
-      return { typeCode: tg.typeCode, type, target: tg.value, ...plan, actual, ...achievementOf(tg.value, actual) };
+      const reached = achievementOf(tg.value, actual, readMeta(def?.definition).direction);
+      return { typeCode: tg.typeCode, type, target: tg.value, ...plan, actual, ...reached };
     });
     const kpis = defs.map((d) => ({ code: d.code, labels: d.labels, unit: d.unit, value: this.kpi.value(d, m) }));
     return { items, kpis };

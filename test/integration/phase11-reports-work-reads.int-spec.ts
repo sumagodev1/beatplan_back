@@ -2,6 +2,7 @@ import { addDays } from '../../src/common/dates.js';
 import { Prisma } from '../../src/generated/prisma/client.js';
 import { closureRebuildTree } from '../../src/hierarchy/hierarchy-sql.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { addFixViewer, type KpiFix } from '../fixtures/kpi-fix.js';
 import {
   createHarness,
   DEMO_PASSWORD,
@@ -26,7 +27,14 @@ const ONLY: Record<string, string[]> = {
   'one customer': ['RPT-15'],
   '50 people': REPORTS.filter((x) => x !== 'RPT-21'),
   'the top node': REPORTS.filter((x) => x !== 'RPT-21'),
+  'a manager of everybody': ['RPT-14', 'RPT-16', 'RPT-23'],
+  'a manager of 50 people': ['RPT-14', 'RPT-16', 'RPT-23'],
 };
+/** What a manager needs for the reports of figures: location data is open to them for their own people only */
+const MANAGER = [
+  ...['portal.org.access', 'report.standard.view', 'visit.record.view', 'att.record.view', 'customer.record.view'],
+  ...['task.record.view', 'gps.timeline.view', 'target.record.view'],
+];
 type Org = Awaited<ReturnType<typeof seedTestTenant>>;
 
 /**
@@ -35,7 +43,7 @@ type Org = Awaited<ReturnType<typeof seedTestTenant>>;
  */
 describeDb('Phase 11 — how much a report of work or figures reads', () => {
   let h: Harness;
-  const orgs = {} as Record<'large' | 'small', { t: Org; admin: WebSession }>;
+  const orgs = {} as Record<'large' | 'small' | 'boss' | 'lead', { t: Org; admin: WebSession }>;
   let one: string;
   let areas: { org: string; territory: string };
 
@@ -125,10 +133,15 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
       },
       { timeout: 120_000 },
     );
-    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
-      await h.owner.$executeRawUnsafe(`DELETE FROM ${x} WHERE tenant_id = '${tenantId}'`);
+    await nothingOpen(tenantId);
     const night = { rolloverDay: new Date(`${today}T00:00:00Z`) };
     await h.owner.kpiFactState.upsert({ where: { tenantId }, create: { tenantId, ...night }, update: night });
+  };
+
+  /** Work that the job has not added up yet is calculated by the answer itself: not what is measured here */
+  const nothingOpen = async (tenantId: string) => {
+    for (const x of ['kpi_dirty_marks', 'kpi_range_marks', 'kpi_period_marks'])
+      await h.owner.$executeRawUnsafe(`DELETE FROM ${x} WHERE tenant_id = '${tenantId}'`);
   };
 
   /** The people, and 500 customers for all of them */
@@ -211,6 +224,17 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
       await fillWork(org, area, few);
       if (name === 'large') areas = area;
     }
+    const { t } = orgs.large;
+    const places = { boss: t.nodeIds.ORG_REPORTING!.root!, lead: areas.org };
+    for (const [i, k] of (['boss', 'lead'] as const).entries()) {
+      const mobile = `900000784${i}`;
+      await addFixViewer(h, { tenantId: t.tenantId, T: t } as unknown as KpiFix, {
+        ...{ name: `Manager ${k}`, mobile, grants: [{ scope: 'REPORTING_SUBTREE', keys: MANAGER }] },
+        places: [['ORG_REPORTING', places[k], addDays(t.today, -400)]],
+      });
+      orgs[k] = { t, admin: await webLogin(h, t.code, mobile, DEMO_PASSWORD) };
+    }
+    await nothingOpen(t.tenantId);
   }, 300_000);
   afterAll(async () => h?.close());
 
@@ -267,7 +291,7 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
         const all = held!.n;
         const part = how === 'with' ? all / 2 : 1.5 * all;
         if (how === 'without') await forget();
-        const { large, small } = orgs;
+        const { large, small, boss, lead } = orgs;
         const customerId = (
           await h.owner.customer.findFirstOrThrow({ where: { tenantId: large.t.tenantId, code: 'FEW-7' } })
         ).id;
@@ -291,6 +315,8 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
                 : { nodeId: large.t.nodeIds.ORG_REPORTING!.root! },
               whole,
             ],
+            ['a manager of everybody', boss, {}, whole],
+            ['a manager of 50 people', lead, {}, part],
             ['a small organization', small, {}, all / 5],
           ] as const) {
             if (ONLY[who] && !ONLY[who].includes(code)) continue;
@@ -344,16 +370,20 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
     // more than any other claim, so that they are the first rows of everybody
     for (const [n, userId] of Object.entries(people)) {
       await h.owner.expenseClaim.updateMany({ where: { tenantId, userId }, data: { totalAmount: 500 } });
-      for (const [name, start, items] of CLAIMS)
-        await h.owner.expenseClaim.create({
+      for (const [name, start, items] of CLAIMS) {
+        const { currency, status, workflowVersion } = like;
+        const claim = await h.owner.expenseClaim.create({
           data: {
-            ...{ tenantId, userId, number: `${n}: ${name}`, totalAmount: 900, currency: like.currency },
-            ...{ periodFrom: day(start), periodTo: day(0), status: like.status, workflowVersion: like.workflowVersion },
-            items: {
-              create: items.map((ago, i) => ({ tenantId, typeCode: `TYPE_${i}`, date: day(ago), amount: 450 })),
-            },
+            ...{ tenantId, userId, number: `${n}: ${name}`, totalAmount: 900, currency, status, workflowVersion },
+            ...{ periodFrom: day(start), periodTo: day(0) },
           },
         });
+        await h.owner.expenseItem.createMany({
+          data: items.map((ago, i) => ({
+            ...{ tenantId, claimId: claim.id, typeCode: `TYPE_${i}`, date: day(ago), amount: 450 },
+          })),
+        });
+      }
     }
     const rows = async (filters: object) => {
       const r = await h
@@ -381,7 +411,7 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
       [people.other, 'Person 8', 'other'],
     ] as const) {
       const own = await rows({ userId });
-      expect(own.list).toEqual(all.list.filter((r) => r.cells.person === name));
+      expect(own.list).toEqual(all.list.filter((r) => (r.cells.person as { name: string }).name === name));
       expect(own.total).toBe(own.list.length);
       const made = own.list.map((r) => String(r.cells.claim)).filter((x) => x.startsWith(`${n}: `));
       expect(made.sort()).toEqual(CLAIMS.flatMap(([x, , , stands]) => (stands ? [`${n}: ${x}`] : [])).sort());

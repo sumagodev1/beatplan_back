@@ -458,7 +458,11 @@ export class FiguresService {
         if (!input.targetType)
           broken ??= invalid('Choose the type of target', [{ path: 'targetType', code: 'REQUIRED', params: { code } }]);
         const found = types.get(input.targetType ?? '');
-        if (found) type = targetTypeOf(found, types.values(), (code) => unitSourceOf(byCode.get(code)));
+        const directionOf = (code: string) => {
+          const k = byCode.get(code);
+          return k && this.versionFor(c, k, main)?.direction;
+        };
+        if (found) type = targetTypeOf(found, types.values(), (code) => unitSourceOf(byCode.get(code)), directionOf);
         else
           broken ??= invalid('Unknown type of target', [
             { path: 'targetType', code: 'NOT_IN_LIST', params: { list: 'target_type' } },

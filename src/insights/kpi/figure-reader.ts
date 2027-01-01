@@ -266,7 +266,11 @@ export const childOn = (treeKey: string, under: string | null, node: Prisma.Sql,
     : Prisma.sql`NOT EXISTS (SELECT 1 FROM hierarchy_closure_history ch WHERE ch.tree_key = ${treeKey}
          AND ch.descendant_id = ${node} AND ch.depth > 0 AND ${onDay('ch', day)})`;
 
-/** `childOn` for the rows of a breakdown, which are read beforehand: only one that moved is looked up for each fact. */
+/**
+ * `childOn` for the rows of a breakdown, which are read beforehand: only one that moved is looked up for each fact. When
+ * none moved there is nothing to ask, as all days read are within those of `steady`; a condition with a sub-select would
+ * keep PostgreSQL from adding up in parallel.
+ */
 const childOfRows = (
   rows: RowsOf & { by: 'CHILD' },
   steady: Steady | undefined,
@@ -275,6 +279,7 @@ const childOfRows = (
 ): Prisma.Sql => {
   const dated = childOn(rows.treeKey, rows.under, row, day);
   if (!steady) return dated;
+  if (steady.ids.length === rows.ids.length) return Prisma.sql`TRUE`;
   const read = Prisma.sql`${day} BETWEEN ${steady.from}::date AND ${steady.to}::date`;
   return Prisma.sql`(CASE WHEN ${read} AND ${row} = ANY(${steady.ids}::uuid[]) THEN TRUE ELSE ${dated} END)`;
 };
@@ -624,15 +629,12 @@ export class FigureReader {
     const steady = rows?.by === 'CHILD' && ranges.length ? await this.steady(tx, rows, ranges) : undefined;
     // rows of nodes join facts with the tree, and without statistics PostgreSQL would read all of it for each fact. The
     // facts of an area are found by its nodes (`withAreas`), so hash joins are right for a small one too. Not for one
-    // person, whose few facts are looked up, nor where it is looked up person by person whose locations count (`open`):
-    // each look-up would read the tree
+    // person, whose few facts are looked up
     const byNode = (rows?.by === 'CHILD' || rows?.by === 'NODE') && !personOf(s);
     const joined = <T>(hashed: boolean, ask: () => Promise<T>) =>
       hashed ? withoutNestedLoops(tx, ask, { hashOnly: true }) : ask();
     if ((day.length || located.length) && ranges.length)
-      await joined(byNode && located.every((g) => !g.open), () =>
-        this.daily(tx, c, s, ranges, day, rows, located, out, steady),
-      );
+      await joined(byNode, () => this.daily(tx, c, s, ranges, day, rows, located, out, steady));
     if (period.length)
       for (const r of ranges) await joined(byNode, () => this.period(tx, c, s, r, period, rows, out, steady));
     return out;

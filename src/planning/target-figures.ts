@@ -366,7 +366,7 @@ export class TargetFigures {
     if (cut || v.hiddenPeople)
       return { ...base, actual, reason: 'PARTIAL', ...(v.hiddenPeople ? { hiddenPeople: true as const } : {}) };
     // target and actual as sent, 2 decimals (P11-C60)
-    return { ...base, actual, ...achievementOf(target, actual) };
+    return { ...base, actual, ...achievementOf(target, actual, v.direction) };
   }
 
   private figure(

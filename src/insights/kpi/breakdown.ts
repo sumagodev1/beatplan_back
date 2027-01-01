@@ -446,6 +446,9 @@ export class KpiBreakdownService {
   /** Open for every one of the figures; without any figure for one of the report's own openings (none = nobody). */
   private openTo(figures: readonly Visible[], report: readonly Visible[]): OpenRows {
     const { scope } = this.figures.access;
+    // most figures of a report are open in the same way: one condition for them, not the same one again for each
+    const once = (all: readonly Visible[]) => [...new Map(all.map((v) => [JSON.stringify(v), v])).values()];
+    [figures, report] = [once(figures), once(report)];
     const of = (one: (v: Visible) => Prisma.Sql) =>
       figures.length
         ? andAll(figures.map(one))
@@ -504,7 +507,8 @@ export class KpiBreakdownService {
     const c = p.c;
     const days = this.counted(p, d);
     const { all } = visible;
-    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
+    // `IS TRUE`: the open nodes are found once, not joined (see hiddenPeople)
+    const open = Prisma.sql`(${visible.node(treeKey, Prisma.sql`n.id`, c.today)}) IS TRUE`;
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
     // a closed week: also every child on the path the week was closed with, where the structure was corrected since (§2.7)
@@ -568,7 +572,8 @@ export class KpiBreakdownService {
     const c = p.c;
     const days = this.counted(p, d);
     const { all } = visible;
-    const open = visible.node(treeKey, Prisma.sql`n.id`, c.today);
+    // `IS TRUE`: the open nodes are found once, not joined (see hiddenPeople)
+    const open = Prisma.sql`(${visible.node(treeKey, Prisma.sql`n.id`, c.today)}) IS TRUE`;
     const from = days?.from ?? d.from;
     const to = days?.to ?? addDays(d.from, -1);
     const deep = self ? Prisma.sql`TRUE` : Prisma.sql`h.depth > 0`;
@@ -667,7 +672,9 @@ export class KpiBreakdownService {
 
   /**
    * Work of people who are not in scope today, on days that count for this subject; it does not depend on `q` or page.
-   * Figures with the same scope are asked together, and who is not in scope is found once, not again for every fact.
+   * Figures with the same scope are asked together, and who is not in scope is found once, not again for every fact:
+   * `IS TRUE` keeps the list a list. As a join it was read again for every fact when the tables had no statistics (88
+   * million people read for a manager of 2,100).
    */
   private async hiddenPeople(tx: Tx, p: FigurePlan): Promise<boolean> {
     const groups = new Map<string, FigurePlan['items']>();
@@ -679,7 +686,7 @@ export class KpiBreakdownService {
     for (const items of groups.values()) {
       const [one] = items;
       const open = this.figures.access.scope.figureUserSql(one!.opening.visible, Prisma.sql`u.id`, p.c.today);
-      const others = Prisma.sql`f.user_id IN (SELECT u.id FROM users u WHERE NOT ${open})`;
+      const others = Prisma.sql`(f.user_id IN (SELECT u.id FROM users u WHERE NOT ${open})) IS TRUE`;
       if ((await this.working(tx, { ...p, items }, this.figures.scopedOf(p, one!), others, 1)).length) return true;
     }
     return false;
