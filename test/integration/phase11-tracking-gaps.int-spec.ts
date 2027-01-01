@@ -212,7 +212,9 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
    * as an organization that came after they were made: of that one PostgreSQL expects hardly a row. With `all` that last
    * one is asked beside all other indexes, the way the application asks: where one row is expected, each of them looks as
    * good as the right one, and a smaller one better. With 25 000 customers of another organization the one with `lat` has a
-   * level more than the one of who made them, which holds one value 25 000 times.
+   * level more than the one of who made them, which holds one value 25 000 times. That is so only while these are all the
+   * customers there are, in indexes made new: with those of other specs beside them PostgreSQL expects several rows of an
+   * unknown organization, the one with `lat` is the cheapest by far, and there is nothing left to see.
    */
   const indexConditions = async (
     sql: Prisma.Sql,
@@ -241,8 +243,10 @@ describeDb('Phase 11 — stored tracking gaps (RPT-07)', () => {
     const asked = h.owner.$transaction(async (tx) => {
       if (!column) {
         await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`DELETE FROM customers WHERE tenant_id <> ${org.tenantId}::uuid`;
         await tx.$executeRaw`INSERT INTO customers (id, tenant_id, code, name, lat, lng, updated_at)
           SELECT gen_random_uuid(), ${org.tenantId}::uuid, 'NEAR-' || g, 'Shop', 20 + g % 150 * 0.002, 73, now() FROM generate_series(1, 25000) g`;
+        await tx.$executeRaw`REINDEX TABLE customers`;
       }
       if (how === 'without this organization') await tx.$executeRawUnsafe(`ANALYZE ${table}`);
       if (how === 'none')
