@@ -1,3 +1,4 @@
+import { BUSY_RETRY_SECONDS, toErrorEnvelope } from '../common/errors/error-envelope.js';
 import type { AppConfig } from '../config/config.schema.js';
 import { CardGate, CardLostError } from './card-gate.js';
 
@@ -115,6 +116,18 @@ describe('CardGate', () => {
     const g = gate({ each: 1, all: 2 });
     await expect(g.run('a', () => Promise.reject(new Error('x')))).rejects.toThrow('x');
     await expect(g.run('a', () => Promise.resolve(1))).resolves.toBe(1);
+  });
+
+  it('a card that is given up answers 503 "busy, try again", as every lost connection', async () => {
+    const lost = gate()
+      .run('a', () => new Promise<void>(() => undefined))
+      .catch((e: unknown) => toErrorEnvelope(e, 'r'));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await lost).toMatchObject({
+      status: 503,
+      retryAfterSeconds: BUSY_RETRY_SECONDS,
+      body: { error: { code: 'INTERNAL_ERROR', retryable: true, details: { reason: 'SERVER_BUSY' } } },
+    });
   });
 
   it('a card that never ends is given up, and its place is free once', async () => {

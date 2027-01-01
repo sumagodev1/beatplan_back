@@ -18,8 +18,13 @@ export const organizationOf = (person: string) => person.split('|', 1)[0]!;
 /** How many of `all` places the people of one organization can take together: one stays for the others. */
 export const placesOfOne = (all: number) => Math.max(1, all - 1);
 
-/** The card was given up, so that its place is free again. */
-export class CardLostError extends Error {}
+/**
+ * The card was given up, so that its place is free again: its connection went silent, so it is answered as every lost
+ * connection of the database (`isDatabaseBusy`): 503 SERVER_BUSY, try again.
+ */
+export class CardLostError extends Error {
+  readonly kind = 'ConnectionClosed';
+}
 
 /**
  * How many cards, figures, calendars and maps are calculated at once on this server (P11-K81). Each of them holds a database connection
