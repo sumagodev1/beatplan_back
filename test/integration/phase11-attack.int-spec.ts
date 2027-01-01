@@ -429,7 +429,7 @@ describeDb('Phase 11 — nothing outside the scope, in every report, dataset and
     return out;
   };
 
-  it('the lists are those of the server: all 23 standard reports and all 17 datasets are there', () => {
+  it('the lists are those of the server: the standard reports and the datasets are there', () => {
     expect(cases.filter((c) => c.code).length).toBeGreaterThanOrEqual(22);
     expect(cases.filter((c) => c.dataset).length).toBeGreaterThanOrEqual(17);
   });
