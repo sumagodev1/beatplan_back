@@ -28,16 +28,31 @@ export async function visitMeanings(
   return new Map(rows.map((r) => [r.id, { version: r.version, category: r.category ?? undefined }]));
 }
 
-/** The older versions this person's own unfinished visits still run in, newest first. */
+/** Most versions that the phone gets only for the names of their states (a definition has up to 50 states) */
+const VERSIONS_FOR_NAMES = 10;
+
+/**
+ * The older versions a phone needs, newest first: those the person's own unfinished visits still run in, and of every
+ * state that the newest version does not know the last version that has it. The phone looks up the name of a visit of
+ * somebody else (a team member's day, a customer's activity) by its code, in this order (P11-B221). Which visits the
+ * person may see does not matter: the names are settings of the organization, and no visit is read for them.
+ */
 export async function olderVisitWorkflows(tx: Tx, userId: string, newest: number): Promise<Version[]> {
-  const used = await tx.$queryRaw<{ version: number }[]>`
-    SELECT DISTINCT v.workflow_version AS version FROM visits v
+  const needed = await tx.$queryRaw<{ version: number }[]>`
+    SELECT v.workflow_version AS version FROM visits v
      WHERE v.user_id = ${userId}::uuid AND v.deleted_at IS NULL AND v.workflow_version <> ${newest}
        AND (${visitInCategory(Prisma.sql`v`, 'OPEN')} OR ${visitInCategory(Prisma.sql`v`, 'IN_PROGRESS')})
+    UNION
+    (SELECT DISTINCT max(wd.version) FROM workflow_definitions wd, jsonb_array_elements(wd.definition -> 'states') s
+      WHERE wd.key = 'visit' GROUP BY s ->> 'code' HAVING NOT bool_or(wd.version = ${newest})
+      ORDER BY 1 DESC LIMIT ${VERSIONS_FOR_NAMES})
      ORDER BY 1 DESC`;
-  if (!used.length) return [];
-  const { all } = await visitWorkflows(tx);
-  return used.flatMap((u) => all.get(u.version) ?? []);
+  if (!needed.length) return [];
+  const { all } = await visitWorkflows(
+    tx,
+    needed.map((n) => n.version),
+  );
+  return [...all.values()];
 }
 
 type Version = { version: number; definition: WorkflowDefinition };
@@ -70,10 +85,13 @@ export function visitTransition(
   return { ...w.newest, transition: fits[0]! };
 }
 
-/** Every version of the visit workflow, by its number, and the one published last. */
-export async function visitWorkflows(tx: Tx): Promise<{ all: Map<number, Version>; newest: Version | null }> {
+/** Every version of the visit workflow (or `only` these), by its number, newest first, and the one published last. */
+export async function visitWorkflows(
+  tx: Tx,
+  only?: number[],
+): Promise<{ all: Map<number, Version>; newest: Version | null }> {
   const rows = await tx.workflowDefinition.findMany({
-    where: { key: 'visit' },
+    where: { key: 'visit', ...(only ? { version: { in: only } } : {}) },
     select: { version: true, definition: true, isPublished: true },
     orderBy: { version: 'desc' },
   });

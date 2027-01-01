@@ -231,8 +231,10 @@ export const BootstrapResponse = z
     /** Version of the visit workflow in `workflows.visit`; a visit's own version is `VisitRecord.workflowVersion` */
     workflowVersions: z.object({ visit: z.number().int() }).optional(),
     /**
-     * Older versions that the user's own open and running visits still use (work under way stays on its version);
-     * usually empty. A visit with a version in neither place: read the bootstrap again.
+     * Older versions, newest first: those that the user's own open and running visits still use (work under way stays on
+     * its version), and for every state that the newest version does not know the last one that has it (at most 10), so
+     * that a visit of somebody else, which names only its code, can be shown (P11-B221): look the code up in
+     * `workflows.visit`, then here in this order. An own visit with a version in neither place: read the bootstrap again.
      */
     olderWorkflows: z
       .object({ visit: z.array(z.object({ version: z.number().int(), definition: WorkflowDefinition })) })
