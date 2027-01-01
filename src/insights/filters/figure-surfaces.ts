@@ -144,7 +144,7 @@ async function dashboardSets(c: SurfaceContext, key: string | undefined): Promis
         if (a.allowed) add([...keysOf(f, formulas, a.leftOut), ...(also ? [also] : [])], false);
       }
     } else if (e.anyOf) for (const k of openingKeys(w, c.viewer)) add([k], true);
-    else add(e.requires, true);
+    else add(e.requires, !e.subject);
   }
   return sets;
 }

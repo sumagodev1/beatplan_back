@@ -21,7 +21,7 @@ import { PermissionCatalogueService } from '../../rbac/catalogue.service.js';
 import { TenantConfigService } from '../../tenants/tenant-config.service.js';
 import { KpiDefinitionsService } from '../kpi/kpi-definitions.service.js';
 import { CARD_TERM_LABELS, DASHBOARD_TERM_LABELS, titleTermLabels } from '../term-labels.js';
-import { ALERT_ACCESS, CONFIG, COUNT_ACCESS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
+import { ALERT_ACCESS, CONFIG, COUNT_ACCESS, TARGET_TYPE_FIELDS, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 import { DASHBOARD_TEMPLATES, FALLBACK_TEMPLATE, type TemplateSeed, widgetRows } from './defaults.js';
 import { type TemplateRow, templateRow, type WidgetRow, widgetsOf } from './store.js';
 
@@ -290,10 +290,9 @@ export class DashboardAdminService {
           ...(e.anyOf ? { anyOf: [...e.anyOf] } : {}),
           module: e.module,
           fields: e.fields.map(({ options, ...f }) => {
-            const list = f.key === 'targetType' ? types : options;
+            const list = TARGET_TYPE_FIELDS.has(f.key) ? types : options;
             return { ...f, ...(list ? { options: [...list] } : {}), default: defaults[f.key] ?? null };
           }),
-          ...(e.waits ? { available: false as const } : {}),
         };
       }),
       optionKeys: {

@@ -228,7 +228,7 @@ export class TargetShortfall implements OnModuleInit {
       const kpiKey = keyOf(code);
       if (!v || !kpiKey) return null;
       // lower is better: the target is a limit. Below it nothing is missing, and for going over it the notice has no
-      // words (its title says "shortfall"), so these types have none (GAPS, P11-B214)
+      // words (its title says "shortfall"), so these types have none (GAPS, P11-B216)
       const kpi = kpis.get(kpiKey);
       if (kpi && (versionOn(kpi.versions, today) ?? readMeta(kpi.definition)).direction === 'DOWN') return null;
       const unit = targetUnit(v.metadata.unit, unitSourceOf(kpi), '').trim();

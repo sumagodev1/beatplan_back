@@ -261,11 +261,11 @@ describeDb('Phase 11 B5 — dashboards', () => {
   // ───────────────────────────── layout ─────────────────────────────
 
   describe('layout', () => {
-    it('only cards whose keys I hold, in the order of the organization; the targets are not there yet', async () => {
+    it('only cards whose keys I hold, in the order of the organization', async () => {
       const widgets = async (who: string, key: string) => (await layout(who, key)).widgets.map((w) => w.widget);
       expect(await widgets('manager', 'MANAGER')).toEqual([
-        ...['team_live', 'attendance_today', 'visits_today', 'kpi_row', 'visit_trend', 'ranking'],
-        ...['approvals_waiting', 'alerts'],
+        ...['team_live', 'attendance_today', 'visits_today', 'kpi_row', 'visit_trend', 'target_achievement'],
+        ...['ranking', 'approvals_waiting', 'alerts'],
       ]);
       expect(await widgets('narrow', 'MANAGER')).toEqual([
         ...['team_live', 'visits_today', 'kpi_row', 'visit_trend', 'alerts'],

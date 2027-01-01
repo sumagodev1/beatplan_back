@@ -31,6 +31,7 @@ import { CARD_TERM_LABELS, DASHBOARD_TERM_LABELS, titleTermLabels } from '../ter
 import { type Card, type CardBase, type CardFilters, openCard, ownCard } from '../widgets/card.js';
 import { configOf, WIDGET_CATALOGUE } from '../widgets/catalogue.js';
 import { type FigureCall, FigureCards } from '../widgets/figure-cards.js';
+import { TargetCards } from '../widgets/target-cards.js';
 import { WorkCards } from '../widgets/work-cards.js';
 import { DEFAULT_PERIOD } from './defaults.js';
 import {
@@ -96,6 +97,7 @@ export class DashboardsService {
     private readonly figures: FiguresService,
     private readonly work: WorkCards,
     private readonly cards: FigureCards,
+    private readonly targets: TargetCards,
     private readonly gate: CardGate,
   ) {}
 
@@ -431,6 +433,18 @@ export class DashboardsService {
       }
       case 'my_target':
         return only(await this.cards.myTarget(await figures()));
+      case 'target_achievement': {
+        const q = configOf('target_achievement', w.config);
+        const { data, ignored } = await this.targets.achievement(await figures(), q);
+        return { data, more: ignored };
+      }
+      case 'target_trend': {
+        const q = configOf('target_trend', w.config);
+        const type = await this.targetType(d, q.type);
+        says(type);
+        const { data, ignored } = await this.targets.trend(await figures(), q, type?.code ?? null);
+        return { data, more: ignored };
+      }
       case 'team_live': {
         const { depth } = configOf('team_live', w.config);
         const opening = openingKeys(w, c.viewer);
@@ -484,10 +498,6 @@ export class DashboardsService {
         return work((card) => this.work.myPending(card));
       case 'my_attendance':
         return work((card) => this.work.myAttendance(card));
-      // their data comes with B4b; `shows` keeps them out of every layout until then
-      case 'target_achievement':
-      case 'target_trend':
-        throw notFound();
     }
   }
 

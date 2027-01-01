@@ -160,10 +160,13 @@ const F = {
     options: PERIOD_PRESETS,
   },
   length: { key: 'length', type: 'INT', labels: L('Rows', 'पंक्तियाँ', 'ओळी'), min: 5, max: 20 },
-  /** Its options are the codes of the master list `target_type` */
+  /** Its options are the codes of the master list `target_type` (`TARGET_TYPE_FIELDS`) */
   targetType: { key: 'targetType', type: 'CHOICE', labels: L('Type of target', 'लक्ष्य का प्रकार', 'लक्ष्याचा प्रकार') },
   window: { key: 'windowDays', type: 'INT', labels: L('Days back', 'पिछले दिन', 'मागील दिवस'), min: 1, max: 7 },
 } satisfies Record<string, FieldView | ((max: number) => FieldView)>;
+
+/** Settings whose options are the organization's types of target */
+export const TARGET_TYPE_FIELDS: ReadonlySet<string> = new Set(['targetType', 'type', 'types']);
 
 // ───────────────────────────── the catalogue ─────────────────────────────
 
@@ -180,12 +183,12 @@ export type WidgetEntry = {
   own?: true;
   /** KPI codes of the settings: the card is shown when one of them may be seen */
   codes?: (config: Record<string, unknown>) => string[];
-  /** Follows the period of the dashboard unless it has one of its own */
+  /** Follows the period of the dashboard unless it has one of its own (targets: the week or month its last day is in) */
   period?: true;
   /** Has pages */
   paged?: true;
-  /** Not built yet: in the settings, in no layout (the targets come with B4b) */
-  waits?: true;
+  /** Without KPI codes, but with a subject that is found as for figures: its filters follow the same rule */
+  subject?: true;
 };
 const PEOPLE: readonly DashboardFilter[] = ['nodeId', 'territoryNodeId', 'teamId', 'userId'];
 const ALL: readonly DashboardFilter[] = [...PEOPLE, 'customerId'];
@@ -263,16 +266,24 @@ export const WIDGET_CATALOGUE: Record<WidgetKey, WidgetEntry> = {
     requires: [PERM.targetView],
     module: 'targets',
     filters: PEOPLE,
-    fields: [{ key: 'periodKind', type: 'CHOICE', labels: L('Period', 'अवधि', 'कालावधी'), options: ['MONTH', 'WEEK'] }],
-    waits: true,
+    fields: [
+      // no type chosen = all of them
+      { ...F.targetType, key: 'types', type: 'KINDS', min: 0 },
+      { key: 'periodKind', type: 'CHOICE', labels: L('Period', 'अवधि', 'कालावधी'), options: ['MONTH', 'WEEK'] },
+    ],
+    period: true,
+    subject: true,
   },
   target_trend: {
     labels: L('Targets by month', 'महीनेवार लक्ष्य', 'महिन्यानुसार लक्ष्ये'),
     requires: [PERM.targetView],
     module: 'targets',
     filters: PEOPLE,
-    fields: [{ key: 'months', type: 'INT', labels: L('Months', 'महीने', 'महिने'), min: 3, max: 12 }],
-    waits: true,
+    fields: [
+      { ...F.targetType, key: 'type' },
+      { key: 'months', type: 'INT', labels: L('Months', 'महीने', 'महिने'), min: 3, max: 12 },
+    ],
+    subject: true,
   },
   node_comparison: {
     labels: L('Comparison', 'तुलना', 'तुलना'),
