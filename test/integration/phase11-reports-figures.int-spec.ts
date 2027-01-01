@@ -6,7 +6,7 @@ import type { KpiFormula } from '../../src/insights/kpi/catalogue.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { FiguresService } from '../../src/insights/kpi/figures.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { FactsRetention } from '../../src/insights/facts/retention.js';
+import { FactsRetention, RETENTION } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import { EntitlementService } from '../../src/saas/entitlement.service.js';
 import { D, type Value } from '../fixtures/figure-org.js';
@@ -741,7 +741,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
     };
     const state = { where: { tenantId } };
     const before = await h.owner.kpiFactState.findUnique(state);
-    const filled = { backfillDoneAt: new Date(), productiveDoneAt: new Date() };
+    // an earlier night is done: the first one only notes its day
+    const filled = { backfillDoneAt: new Date(), productiveDoneAt: new Date(), retentionDay: D('2026-01-01') };
     await h.owner.kpiFactState.upsert({ ...state, create: { tenantId, ...filled }, update: filled });
     const retention = h.app.get(FactsRetention);
     try {
@@ -754,6 +755,8 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
       retention.limits.deletes = true;
       const [now] = await h.owner.$queryRaw<{ day: string }[]>`
         SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date::text AS day`;
+      // the step `marks` of the same run would have worked them off; here the facts are written directly
+      await h.owner.kpiDirtyMark.deleteMany({ where: { tenantId, date: { lt: D('2026-01-01') } } });
       await h.app.get(InsightsFactsJob).runTenant(tenantId, { day: now!.day, hhmm: '03:00', only: ['retention'] });
       const left = (w: typeof CUT) =>
         h.owner.kpiDailyFact.count({
@@ -775,7 +778,7 @@ describeDb('Phase 11 B6a — reports say what the figures say', () => {
         none,
       ]);
     } finally {
-      retention.limits.deletes = false;
+      retention.limits.deletes = RETENTION.deletes;
       const { createdAt, policyDefaults } = t;
       await h.owner.tenant.update({
         where,

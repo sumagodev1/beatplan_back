@@ -27,6 +27,14 @@ export type FactContext = {
   dynKeys: string[];
 };
 
+/**
+ * The day up to which retention emptied the location figures of the facts (`gps_emptied_before`; none = no day): no
+ * writer puts one back before it, whatever the organization keeps today (P11-B218). Without their sources they would be
+ * 0, and the answer is RETENTION. Read by the statement itself, so a night that goes on beside it is seen.
+ */
+export const emptiedBeforeSql = (tenantId: string): Prisma.Sql => Prisma.sql`COALESCE(
+  (SELECT k.gps_emptied_before FROM kpi_fact_state k WHERE k.tenant_id = ${tenantId}::uuid), '-infinity'::date)`;
+
 /** Columns this module writes (B3b). */
 export const B3B_COLUMNS = [
   'planned_visits',

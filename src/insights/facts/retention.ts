@@ -1,5 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { addDays, addMonths, daysBetween, type IsoDay } from '../../common/dates.js';
+import { addDays, addMonths, daysBetween, type IsoDay, todayIn } from '../../common/dates.js';
 import { logger } from '../../common/logging/logger.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { REPORTING_TREE } from '../../hierarchy/hierarchy-sql.js';
@@ -28,10 +28,10 @@ export const RETENTION = {
   /** a rest of 1 … this many people hides a measure of a node month (§2.6 v2.5, P11-C57) */
   smallRest: 4,
   /**
-   * Parts 2–5 (emptying GPS figures, deleting facts and partitions) stay off until the figures read `kpi_node_months`
-   * (B4a reader, P11-B73): until then a deleted month would only be gone from every report. Part 1 runs.
+   * Parts 2–5 (emptying GPS figures, deleting facts and partitions) run: the figures read `kpi_node_months`, and the
+   * months that are still whole are written once more before (P11-C62). With `false` only part 1 runs (P11-B73).
    */
-  deletes: false,
+  deletes: true,
   /**
    * B3d security review S2: nights the step waits for node sums it cannot make yet (backfill not done, a person-day set
    * aside, an error while writing them or while reading the KPI definitions); then the deletion period wins and the
@@ -50,6 +50,9 @@ export function monthsBefore(day: IsoDay, n: number): IsoDay {
 }
 const monthOf = (day: IsoDay): IsoDay => `${day.slice(0, 7)}-01`;
 const nextMonth = (m: IsoDay): IsoDay => monthsBefore(m, -1);
+/** The first month of which no day lies before `emptied`. */
+export const firstWhole = (emptied: IsoDay): IsoDay =>
+  emptied === monthOf(emptied) ? emptied : nextMonth(monthOf(emptied));
 
 /**
  * First day whose facts the organization keeps (`insights.factsRetentionMonths`). Null = the field is off or no number:
@@ -96,7 +99,8 @@ export function gpsKpiCodes(defs: readonly { code: string; definition: unknown }
  *   4. every fact of the days before `insights.factsRetentionMonths` deleted (daily facts and period facts through
  *      their purge functions, node months of older months);
  *   5. the monthly partitions older than the longest time any organization may keep facts (the field's maximum).
- * Parts 2–5 run only with {@link RETENTION.deletes} on (off until the node-months reader is in, P11-B73).
+ * Parts 2–5 run only with {@link RETENTION.deletes} on. What they delete can't be made again: only figures, never a
+ * source record (visits, attendance, orders).
  * Each part works in short transactions; when the budget runs out the next run goes on, and the night counts as done
  * only after the last part. The counts go to the job log; no audit row per value.
  */
@@ -132,16 +136,23 @@ export class FactsRetention implements OnModuleInit {
       // second review: after today's figures of every organization, with the budget of the whole round (the first night
       // of deletion would otherwise take up to the budget per organization before the figures of the next one)
       late: true,
-      runChunked: (inTx, tenantId, day, hhmm, _now, round) => this.run(inTx, tenantId, day, hhmm, round),
+      runChunked: (inTx, tenantId, day, hhmm, now, round) => this.run(inTx, tenantId, day, hhmm, round, now),
     });
   }
 
+  /**
+   * `day`: the day of the night. A run started by hand may name a day that has not begun for the organization; every part
+   * then works as on its own today. The first night of an organization (`retention_day` is NULL, as after the update that
+   * brings the deletion) only notes that today: an update in the daytime deletes nothing within minutes, the next night
+   * (from {@link RETENTION.at} of the next organization day) is the first that deletes (P11-B218).
+   */
   async run(
     inTx: StepTx,
     tenantId: string,
-    today: IsoDay,
+    day: IsoDay,
     hhmm: string,
     round: StepRound = { startedMs: performance.now() },
+    now: Date = new Date(),
   ): Promise<Record<string, number>> {
     if (hhmm < RETENTION.at) return {};
     const over = () => performance.now() - round.startedMs > this.limits.budgetMs;
@@ -159,6 +170,9 @@ export class FactsRetention implements OnModuleInit {
           filled: string | null;
           done: boolean;
           since: string | null;
+          walk: string | null;
+          emptied: string | null;
+          zone: string;
         }[]
       >`
         INSERT INTO kpi_fact_state (tenant_id) VALUES (${tenantId}::uuid)
@@ -166,8 +180,19 @@ export class FactsRetention implements OnModuleInit {
         RETURNING retention_day::text AS day, node_months_through::text AS months,
                   (SELECT min(f.date)::text FROM kpi_daily_facts f WHERE f.edition = 'LIVE') AS first,
                   backfill_from::text AS filled, backfill_done_at IS NOT NULL AS done,
-                  retention_waiting_since::text AS since`;
+                  retention_waiting_since::text AS since, node_months_day::text AS walk,
+                  gps_emptied_before::text AS emptied,
+                  (SELECT t.timezone FROM tenants t WHERE t.id = kpi_fact_state.tenant_id) AS zone`;
+      const own = todayIn(s!.zone, now);
+      const today = day < own ? day : own;
       if (s?.day && s.day >= today) return null;
+      if (!s?.day && this.limits.deletes) {
+        // its own today, also when the run names an earlier day: the job would otherwise delete a few minutes later
+        await tx.$executeRaw`
+          UPDATE kpi_fact_state SET retention_day = ${own}::date, updated_at = now() WHERE tenant_id = ${tenantId}::uuid`;
+        logger.info({ tenantId, today: own }, 'insights.facts retention begins with the next night');
+        return null;
+      }
       const gpsCut = retentionCuts(today, await this.tracking.orgPolicy(tx, tenantId)).summaryFrom;
       const policy = await this.policy.orgEffectiveIn(tx, tenantId);
       const def = policy.field(POLICY_PATH);
@@ -176,6 +201,7 @@ export class FactsRetention implements OnModuleInit {
       // B3d review: the months the backfill has filled completely (every day from backfill_from on holds facts)
       const filled = s?.done ? null : (s?.filled ?? MAX_DAY);
       return {
+        today,
         gpsCut,
         factsCut,
         dropBefore,
@@ -183,9 +209,12 @@ export class FactsRetention implements OnModuleInit {
         first: s?.first ?? null,
         filled,
         since: s?.since ?? null,
+        walk: s?.walk ?? null,
+        emptied: s?.emptied ?? null,
       };
     });
     if (!plan) return {};
+    const { today } = plan;
     round.worked = true;
     const out: Record<string, number> = {};
     const add = (k: string, n: number) => {
@@ -202,9 +231,9 @@ export class FactsRetention implements OnModuleInit {
         if (Object.keys(out).length) logger.info({ tenantId, today, ...out }, 'insights.facts retention (no deletes)');
         return out;
       }
-      if (complete) complete = await this.gpsNull(inTx, plan.gpsCut, over, add);
+      if (complete) complete = await this.gpsNull(inTx, tenantId, plan.gpsCut, over, add);
       if (complete) complete = await this.snapshots(inTx, tenantId, plan.gpsCut, clock, over, add);
-      if (complete && plan.factsCut) complete = await this.purge(inTx, plan.factsCut, over, add);
+      if (complete && plan.factsCut) complete = await this.purge(inTx, tenantId, plan.factsCut, over, add);
       if (complete && plan.dropBefore) {
         const r = await inTx(async (tx) => {
           const [x] = await tx.$queryRaw<{ dropped: number; busy: number }[]>`
@@ -237,25 +266,45 @@ export class FactsRetention implements OnModuleInit {
 
   /**
    * Part 1: every month from the one after `node_months_through` (or the first stored month) whose first day is before
-   * the GPS cut — the night the cut enters a month, the month is still whole. One month per transaction; a month
-   * already written is kept. `filled`: the backfill has filled every day from here on (null = all of them); a month
-   * before it waits (B3d review: its sums would miss the days still to come), and so does a month with a person-day
-   * set aside (B3d code review) or whose sums end in an error (second review S2) — and the rest of the night: no GPS
-   * figure is emptied before its month's node sums exist. B3d security review S2: the deletion period wins — after
-   * {@link RETENTION.waitDays} nights of waiting ({@link WaitClock}, only with deletion on) the month is passed without
-   * node sums (logged, `nodeMonthsSkipped`), and so is every month after it that cannot be made in the same night: the
+   * the GPS cut — the night the cut enters a month, the month is still whole. One month per transaction. With deletion
+   * on, every night first goes back to the first month of which no day was emptied yet ({@link firstWhole}) and writes
+   * the months from there once more, so a correction that came after a month was written reaches its sums; a month that
+   * has lost a day keeps the sums it had that night (`computed_at`): without its days they cannot be made again.
+   * `filled`: the backfill has filled every day from here on (null = all of them); a month before it waits (B3d
+   * review: its sums would miss the days still to come), and so does a month with a person-day set aside (B3d code
+   * review) or whose sums end in an error (second review S2) — and the rest of the night: no GPS figure is emptied
+   * before its month's node sums exist. B3d security review S2: the deletion period wins — after {@link
+   * RETENTION.waitDays} nights of waiting ({@link WaitClock}, only with deletion on) the month is passed without node
+   * sums (logged, `nodeMonthsSkipped`), and so is every month after it that cannot be made in the same night: the
    * clock is reset only when a night is done, so several bad months wait once.
    */
   private async nodeMonths(
     inTx: StepTx,
     tenantId: string,
     today: IsoDay,
-    p: { gpsCut: IsoDay; months: IsoDay | null; first: IsoDay | null; filled: IsoDay | null },
+    p: {
+      gpsCut: IsoDay;
+      months: IsoDay | null;
+      first: IsoDay | null;
+      filled: IsoDay | null;
+      walk: IsoDay | null;
+      emptied: IsoDay | null;
+    },
     clock: WaitClock,
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
-    const { gpsCut, months: through, first, filled } = p;
+    const { gpsCut, first, filled } = p;
+    let through = p.months;
+    if (this.limits.deletes && p.walk !== today) {
+      through = p.emptied && monthsBefore(firstWhole(p.emptied), 1);
+      await inTx(
+        (tx) => tx.$executeRaw`
+          UPDATE kpi_fact_state SET node_months_through = ${through}::date, node_months_day = ${today}::date,
+                 updated_at = now()
+           WHERE tenant_id = ${tenantId}::uuid`,
+      );
+    }
     if (!first && !through) return true;
     const passed = (m: IsoDay) => monthDone(tenantId, m);
     for (let m = through ? nextMonth(through) : monthOf(first!); m < gpsCut; m = nextMonth(m)) {
@@ -270,6 +319,16 @@ export class FactsRetention implements OnModuleInit {
             })
           : 0;
       let waiting: string | null = filled && filled > m ? 'backfill' : aside > 0 ? 'setAside' : null;
+      // corrections of the month that the job has not calculated yet: its next runs do, so one night is enough (an
+      // organization that does not operate has nobody to do it: then the sums are written without them)
+      if (!waiting && this.limits.deletes && (await this.hasMarks(inTx, m, last)) && !(await clock.waited(1))) {
+        add('nodeMonthsWaiting', 1);
+        logger.info(
+          { tenantId, month: m, why: 'marks' },
+          'insights.facts retention waits for corrections of the month',
+        );
+        return false;
+      }
       if (!waiting)
         try {
           add(
@@ -305,8 +364,22 @@ export class FactsRetention implements OnModuleInit {
     return true;
   }
 
-  /** The node sums of one month of the reporting tree (§2.6 v2.5): the facts and the tree of the month, {@link nodeMonths}. */
+  /** Is a day of the month still marked to be calculated again? (one that was set aside has its own wait) */
+  private async hasMarks(inTx: StepTx, m: IsoDay, last: IsoDay): Promise<boolean> {
+    const [r] = await inTx(
+      (tx) => tx.$queryRaw<{ any: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM kpi_dirty_marks k
+                        WHERE k.date BETWEEN ${m}::date AND ${last}::date AND k.reason NOT LIKE 'failed:%') AS any`,
+    );
+    return !!r?.any;
+  }
+
+  /**
+   * The node sums of one month of the reporting tree (§2.6 v2.5): the facts and the tree of the month, {@link nodeMonths}.
+   * They replace those of an earlier night together: a node is only allowed its sum beside the sums below it.
+   */
   async writeNodeMonths(tx: Tx, tenantId: string, m: IsoDay, last: IsoDay): Promise<number> {
+    await tx.$executeRaw`DELETE FROM kpi_node_months WHERE tenant_id = ${tenantId}::uuid AND month = ${m}::date`;
     const days = await tx.$queryRaw<PersonDay[]>`
       SELECT f.user_id::text AS "user", f.date::text AS "date", f.org_node_id::text AS "node",
              f.distance_km::float8 AS distance_km, f.expected_minutes, f.tracked_minutes
@@ -328,35 +401,45 @@ export class FactsRetention implements OnModuleInit {
       SELECT ${tenantId}::uuid, ${REPORTING_TREE}, x.node, ${m}::date, x.people, round(x.km::numeric, 3), x.ex, x.tr
         FROM unnest(${rows.map((r) => r.node)}::uuid[], ${rows.map((r) => r.people)}::int[],
                     ${col('distance_km')}::float8[], ${col('expected_minutes')}::bigint[],
-                    ${col('tracked_minutes')}::bigint[]) AS x(node, people, km, ex, tr)
-      ON CONFLICT DO NOTHING`;
+                    ${col('tracked_minutes')}::bigint[]) AS x(node, people, km, ex, tr)`;
   }
 
-  /** Part 2: one day at a time, oldest first, the GPS figures of the LIVE days before the cut become NULL. */
+  /**
+   * Part 2: one day at a time, oldest first, the GPS figures of the LIVE days before the cut become NULL. The cut is
+   * stored before the first of them: from then on the months it runs through are never written again.
+   */
   private async gpsNull(
     inTx: StepTx,
+    tenantId: string,
     gpsCut: IsoDay,
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
     const any = Prisma.raw(GPS_COLUMNS.map((x) => `f.${x} IS NOT NULL`).join(' OR '));
-    for (;;) {
-      const n = await inTx(async (tx) => {
-        const [d] = await tx.$queryRaw<{ d: string | null }[]>`
-          SELECT min(f.date)::text AS d FROM kpi_daily_facts f
-           WHERE f.edition = 'LIVE' AND f.date < ${gpsCut}::date
-             AND (${any})`;
-        if (!d?.d) return null;
-        return tx.$executeRaw`
-          UPDATE kpi_daily_facts f
-             SET ${Prisma.raw(GPS_COLUMNS.map((x) => `${x} = NULL`).join(', '))}
-           WHERE f.edition = 'LIVE' AND f.date = ${d.d}::date
-             AND (${any})`;
-      });
-      if (n === null) return true;
-      add('gpsDaysEmptied', n);
-      if (over()) return false;
+    // the days once for all: looking for the oldest again after each day would read every emptied day again
+    const due = await inTx(async (tx) => {
+      await tx.$executeRaw`
+        UPDATE kpi_fact_state SET gps_emptied_before = GREATEST(gps_emptied_before, ${gpsCut}::date), updated_at = now()
+         WHERE tenant_id = ${tenantId}::uuid`;
+      return tx.$queryRaw<{ d: string }[]>`
+        SELECT DISTINCT f.date::text AS d FROM kpi_daily_facts f
+         WHERE f.edition = 'LIVE' AND f.date < ${gpsCut}::date
+           AND (${any}) ORDER BY 1`;
+    });
+    for (const [i, { d }] of due.entries()) {
+      add(
+        'gpsDaysEmptied',
+        await inTx(
+          (tx) => tx.$executeRaw`
+            UPDATE kpi_daily_facts f
+               SET ${Prisma.raw(GPS_COLUMNS.map((x) => `${x} = NULL`).join(', '))}
+             WHERE f.edition = 'LIVE' AND f.date = ${d}::date
+               AND (${any})`,
+        ),
+      );
+      if (over() && i < due.length - 1) return false;
     }
+    return true;
   }
 
   /**
@@ -413,13 +496,20 @@ export class FactsRetention implements OnModuleInit {
     }
   }
 
-  /** Part 4: every fact older than `insights.factsRetentionMonths`. */
+  /** Part 4: every fact older than `insights.factsRetentionMonths`. The day is stored first, for a longer time set later. */
   private async purge(
     inTx: StepTx,
+    tenantId: string,
     factsCut: IsoDay,
     over: () => boolean,
     add: (k: string, n: number) => void,
   ): Promise<boolean> {
+    await inTx(
+      (tx) => tx.$executeRaw`
+        UPDATE kpi_fact_state SET facts_deleted_before = GREATEST(facts_deleted_before, ${factsCut}::date),
+               updated_at = now()
+         WHERE tenant_id = ${tenantId}::uuid`,
+    );
     for (;;) {
       const n = await inTx(async (tx) => {
         const [r] = await tx.$queryRaw<{ n: number }[]>`
@@ -488,11 +578,11 @@ class WaitClock {
   ) {}
 
   /** true = waited long enough, go on without; false = wait (the clock starts now if it does not run yet). */
-  async waited(): Promise<boolean> {
+  async waited(nights: number = RETENTION.waitDays): Promise<boolean> {
     if (!this.deletes) return false;
     // third look: a start after today (a clock moved back, a hand edit) counts as "starts today" and is stored so, or
     // the wait would last until that day plus the nights of the rule
-    if (this.since && this.since <= this.today) return daysBetween(this.since, this.today) >= RETENTION.waitDays;
+    if (this.since && this.since <= this.today) return daysBetween(this.since, this.today) >= nights;
     this.since = this.today;
     await this.inTx(
       (t) => t.$executeRaw`

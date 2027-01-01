@@ -7,7 +7,7 @@ import { FactsReader } from '../../src/insights/facts/facts-reader.js';
 import { FactsService } from '../../src/insights/facts/facts.service.js';
 import { AttendanceFacts } from '../../src/insights/facts/sources/attendance-facts.js';
 import { AttendanceContext } from '../../src/attendance/attendance-context.js';
-import { FactsRetention, monthsBefore } from '../../src/insights/facts/retention.js';
+import { FactsRetention, monthsBefore, RETENTION } from '../../src/insights/facts/retention.js';
 import { InsightsFactsJob } from '../../src/jobs/insights-jobs.js';
 import type { TenantStep } from '../../src/jobs/tenant-steps.job.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -143,6 +143,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       from: null,
       until: null,
       done: false,
+      deleted: null,
+      emptied: null,
     });
     const b = h.app.get(FactsBackfill);
     const f = h.app.get(FactsService);
@@ -179,6 +181,8 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       // as far as it would have gone back in an older organization
       until: addDays(today, -1 - BACKFILL.days),
       done: true,
+      deleted: null,
+      emptied: null,
     });
     // every person-day from their first day to the day before yesterday, once, nothing else
     const want = await h.owner.$queryRaw<{ k: string }[]>`
@@ -713,7 +717,7 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     await h.owner.$executeRaw`INSERT INTO kpi_period_marks (tenant_id, period_id) VALUES (${T}::uuid, ${wO}::uuid)`;
     await h.owner.$executeRaw`
       INSERT INTO kpi_node_months (tenant_id, tree_key, node_id, month, people, tracked_minutes)
-      VALUES (${T}::uuid, 'ORG_REPORTING', ${P}::uuid, ${O}::date, 5, 10)`;
+      VALUES (${T}::uuid, 'ORG_REPORTING', ${P}::uuid, ${monthsBefore(O, 1)}::date, 5, 10)`;
     const snap = (pid: string, kind: string, subject: string, code: string, frozen: boolean) =>
       h.owner.$executeRaw`
         INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, target_value,
@@ -748,9 +752,9 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
     try {
       // before 02:00 nothing happens
       expect(await job.runTenant(T, { day: today, hhmm: '01:30', only: ['retention'] })).toEqual({});
-      // P11-B73: by default (no node-months reader yet) only the node months are written; nothing is emptied or
-      // deleted, and the night stays open
-      expect(retention.limits.deletes).toBe(false);
+      // P11-B73: with deletion off only the node months are written; nothing is emptied or deleted, and the night
+      // stays open
+      retention.limits.deletes = false;
       // B3d review: while the backfill has not filled a month, its node sums wait (and so does the rest of the night)
       expect(await job.runTenant(T, { day: today, hhmm: '02:20', only: ['retention'] })).toEqual({
         nodeMonthsWaiting: 1,
@@ -768,14 +772,19 @@ describeDb('Phase 11 B3d — backfill, retention, node months, productive', () =
       expect(await counts()).toEqual({ ...before, nodeMonths: before.nodeMonths + 2 });
       expect((await h.owner.kpiFactState.findUniqueOrThrow({ where: { tenantId: T } })).retentionDay).toBeNull();
       retention.limits.deletes = true;
+      // the first night with it on only notes its day (P11-B218); the next one deletes
+      const open = await counts();
+      expect(await job.runTenant(T, { day: today, hhmm: '02:35', only: ['retention'] })).toEqual({});
+      expect(await counts()).toEqual(open);
+      await h.owner.kpiFactState.update({ where: { tenantId: T }, data: { retentionDay: D(addDays(today, -1)) } });
       r = await job.runTenant(T, { day: today, hhmm: '02:40', only: ['retention'] });
     } finally {
-      retention.limits.deletes = false;
+      retention.limits.deletes = RETENTION.deletes;
       await h.owner.tenant.update({ where: { id: T }, data: { status: 'ACTIVE' } });
     }
     expect(off).toEqual({ nodeMonths: 2 });
-    expect(r).toMatchObject({ factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1 });
-    expect(r.nodeMonths).toBeUndefined();
+    // the first night that deletes writes the months that are still whole once more (P11-C62)
+    expect(r).toMatchObject({ factPartitionsDropped: 1, periodFactsPurged: 2, nodeMonthsPurged: 1, nodeMonths: 2 });
     expect(r.snapshotsEmptied).toBe(2);
     // node months of M: C all three; P minus C = the one person: distance and expected NULL, tracked stored
     const nm = await h.owner.kpiNodeMonth.findMany({ where: { tenantId: T }, orderBy: { people: 'asc' } });

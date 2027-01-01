@@ -1,7 +1,7 @@
 import type { IsoDay } from '../../../common/dates.js';
 import { Prisma } from '../../../generated/prisma/client.js';
 import type { RetentionCuts } from '../../../tracking/tracking-policy.js';
-import type { FactContext } from '../facts-sql.js';
+import { type FactContext, emptiedBeforeSql } from '../facts-sql.js';
 
 /** Columns this statement writes (B3c, PHASE11_CONTRACT §2.4): tasks, approvals, claims, distance. */
 export const WORK_COLUMNS = [
@@ -20,7 +20,8 @@ export const WORK_COLUMNS = [
  * the record's workflow version (§2.2). All 0 for a day after today (v2.3). `distance_km`: the daily summary; today's
  * distance is written afterwards from the raw positions ({@link FactsService}); a past day without a summary is 0 (a
  * stored value stays), also when its raw positions are deleted — only the minutes depend on those (§2.6). A day older
- * than the summaries that retention keeps (`cuts.summaryFrom`) keeps its stored value, NULL included.
+ * than the summaries that retention keeps (`cuts.summaryFrom`) keeps its stored value, NULL included; so does every day
+ * retention has emptied, also when the organization keeps them longer since ({@link emptiedBeforeSql}).
  */
 export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], cuts: RetentionCuts): Prisma.Sql {
   // each source read for these people only, through its (tenant, person, …) index (P11-B112, as writeFactsSql)
@@ -75,7 +76,8 @@ export function writeWorkSql(c: FactContext, userIds: string[], days: IsoDay[], 
        SET tasks_due = COALESCE(tk.due, 0), tasks_closed = COALESCE(tk.closed, 0),
            tasks_on_time = COALESCE(tk.on_time, 0), approvals_decided = COALESCE(ap.decided, 0),
            approval_minutes = COALESCE(ap.minutes, 0), expense_approved = COALESCE(ex.approved, 0),
-           distance_km = CASE WHEN ds.km IS NOT NULL THEN ds.km
+           distance_km = CASE WHEN p.date < ${emptiedBeforeSql(c.tenantId)} THEN f.distance_km
+                              WHEN ds.km IS NOT NULL THEN ds.km
                               WHEN p.date < ${cuts.summaryFrom}::date THEN f.distance_km
                               ELSE COALESCE(f.distance_km, 0) END
       FROM p

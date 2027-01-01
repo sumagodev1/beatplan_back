@@ -561,7 +561,7 @@ export const POLICY_FIELDS: PolicyFieldSeed[] = [
     path: 'gps.summaryRetentionMonths',
     kind: 'number',
     default: 13,
-    label: 'Keep daily distance summaries for',
+    label: 'Keep distance and tracking figures for',
     min: 1,
     max: 36,
     unit: 'months',
