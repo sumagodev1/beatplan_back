@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { renamedTitle, type Terms, type TermText } from '../../masters/term-text.js';
 import type { Tx } from '../../prisma/prisma.service.js';
 import type { Labels } from '../reports/report-types.js';
 import { L } from './datasets/fields.js';
@@ -6,7 +7,7 @@ import { L } from './datasets/fields.js';
 /** Prefix of the stored name of a system view: its key; the name shown comes from `labels` in the person's language */
 export const SYSTEM_PREFIX = 'system:';
 
-type SystemView = { key: string; labels: Labels; query: Record<string, unknown> };
+type SystemView = { key: string; labels: Labels; term?: TermText; query: Record<string, unknown> };
 
 /**
  * The seeded system views (PHASE11_CONTRACT §1.3, §5.4): builder views that every holder of report.standard.view (and the
@@ -38,6 +39,11 @@ export const SYSTEM_VIEWS: readonly SystemView[] = [
   {
     key: 'customer_onboarding',
     labels: L('Customer onboarding and verification', 'ग्राहक जोड़ना और सत्यापन', 'ग्राहक नोंदणी व पडताळणी'),
+    term: {
+      en: '{{term.customer}} onboarding and verification',
+      hi: '{{term.customer}} जोड़ना और सत्यापन',
+      mr: '{{term.customer}} नोंदणी व पडताळणी',
+    },
     query: {
       dataset: 'customer',
       columns: ['code', 'name', 'type', 'territory', 'assigned', 'status', 'verification', 'created_at'].map(
@@ -71,11 +77,12 @@ export const SYSTEM_VIEWS: readonly SystemView[] = [
 
 const byName = new Map(SYSTEM_VIEWS.map((v) => [`${SYSTEM_PREFIX}${v.key}`, v]));
 
-/** The name of a view for the person: a system view's label in their language, any other view its own name */
-export function viewName(row: { name: string; isSystem: boolean }, language: string): string {
+/** The name of a view for the person: a system view's label in their language with the organization's words, any other view its own name */
+export function viewName(row: { name: string; isSystem: boolean }, language: string, terms: Terms): string {
   const v = row.isSystem ? byName.get(row.name) : undefined;
   if (!v) return row.name;
-  return v.labels[language as keyof Labels] || v.labels.en;
+  const renamed = v.term ? renamedTitle([v.term], language, terms) : null;
+  return renamed ?? (v.labels[language as keyof Labels] || v.labels.en);
 }
 
 /**

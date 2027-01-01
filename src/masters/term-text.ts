@@ -11,13 +11,18 @@ export type TermText = { en: string; hi: string; mr: string };
 export const SHIPPED_TERMS: Record<string, TermText> = {
   attendance: { en: 'Attendance', hi: 'उपस्थिति', mr: 'हजेरी' },
   beat: { en: 'Beat', hi: 'बीट', mr: 'बीट' },
+  beat_plan: { en: 'Beat plan', hi: 'बीट प्लान', mr: 'बीट प्लॅन' },
+  claims: { en: 'Expense claims', hi: 'खर्च दावे', mr: 'खर्च दावे' },
+  customer: { en: 'Customer', hi: 'ग्राहक', mr: 'ग्राहक' },
   customers: { en: 'Customers', hi: 'ग्राहक', mr: 'ग्राहक' },
+  employee: { en: 'Employee', hi: 'कर्मचारी', mr: 'कर्मचारी' },
   order: { en: 'Order', hi: 'ऑर्डर', mr: 'ऑर्डर' },
   target: { en: 'Target', hi: 'लक्ष्य', mr: 'लक्ष्य' },
   task: { en: 'Task', hi: 'कार्य', mr: 'काम' },
   tasks: { en: 'Tasks', hi: 'कार्य', mr: 'कामे' },
   team: { en: 'Team', hi: 'टीम', mr: 'टीम' },
   territories: { en: 'Territories', hi: 'क्षेत्र', mr: 'क्षेत्रे' },
+  territory: { en: 'Territory', hi: 'क्षेत्र', mr: 'क्षेत्र' },
   visit: { en: 'Visit', hi: 'विज़िट', mr: 'भेट' },
   visits: { en: 'Visits', hi: 'विज़िट', mr: 'भेटी' },
 };
@@ -27,8 +32,9 @@ const shipped: Terms = (key, language) => (SHIPPED_TERMS[key] as Texts)[language
 /** Inside an English text a word is written small ("Planned site visits"); abbreviations stay ("Open RFQs"). */
 const inside = (word: string, language: string): string =>
   language === 'en' ? word.replace(/(?<!\p{L})\p{Lu}(?=\p{Ll})/gu, (x) => x.toLowerCase()) : word;
+const WORD = /\{\{term\.(\w+)\}\}/g;
 const fill = (text: string, language: string, terms: Terms): string =>
-  text.replace(/\{\{term\.(\w+)\}\}/g, (_, key: string, at: number) => {
+  text.replace(WORD, (_, key: string, at: number) => {
     const word = terms(key, language);
     return at === 0 ? word : inside(word, language);
   });
@@ -61,6 +67,21 @@ export function withTerms(stored: Texts, text: TermText | undefined, terms: Term
   return Object.fromEntries(
     Object.entries(stored).map(([l, x]) => [l, x === plain[l] ? fill((text as Texts)[l]!, l, terms) : x]),
   );
+}
+
+/**
+ * A title with the organization's words as it writes them ("Planned vs Actual Doctor Calls"), from the first of `texts`
+ * with a word that is another one in this language; null = no such word, the stored title stays. So a stored title may
+ * use a word of its own for the platform's ("संघ कामगिरी" for the term "टीम").
+ */
+export function renamedTitle(texts: readonly TermText[], language: string, terms: Terms): string | null {
+  const l = language in SHIPPED_TERMS.visit! ? language : 'en';
+  for (const t of texts) {
+    const text = (t as Texts)[l]!;
+    if ([...text.matchAll(WORD)].some(([, key]) => terms(key!, l) !== shipped(key!, l)))
+      return text.replace(WORD, (_, key: string) => terms(key, l));
+  }
+  return null;
 }
 
 /**

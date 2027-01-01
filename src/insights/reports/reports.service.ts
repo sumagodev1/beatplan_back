@@ -270,7 +270,7 @@ export class ReportsService {
   private head(def: ReportDef, t: ReportTexts) {
     return {
       code: def.code,
-      title: t.text(def.labels, def.term),
+      title: t.title(def),
       description: t.text(def.descriptions) || null,
       group: { code: def.group.key, label: t.text(def.group.labels) },
     };
@@ -554,7 +554,7 @@ export class ReportsService {
     const hidden = why.length > 0 || totals.hidden || kpis.hidden || tiles.some((t) => t.hiddenPeople);
     return {
       code: run.def.code,
-      title: texts.text(run.def.labels, run.def.term),
+      title: texts.title(run.def),
       subject: subjectOf(ds),
       period: run.days,
       currency: run.c.currency,
@@ -601,7 +601,7 @@ export class ReportsService {
     const ignored = this.ignoredByTiles(run);
     return {
       code: run.def.code,
-      title: texts.text(run.def.labels, run.def.term),
+      title: texts.title(run.def),
       subject: subjectOf(ds),
       period: run.days,
       currency: run.c.currency,

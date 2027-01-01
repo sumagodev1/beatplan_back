@@ -254,7 +254,7 @@ export class ReportExportSource implements ExportSource<Definition, Grant, Curso
     };
     return {
       definition,
-      title: report.texts.text(def.labels, def.term) || def.code,
+      title: report.texts.title(def) || def.code,
       columns: report.run.columns.flatMap((c) => this.columns(report, c)),
       filters: asked.filters as Prisma.InputJsonObject,
       info: [

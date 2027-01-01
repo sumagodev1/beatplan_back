@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ReportQuery } from '../../contracts/builder.js';
+import { SHIPPED_TERMS, type Terms } from '../../masters/term-text.js';
 import { CORE_DATASETS } from './datasets/core.js';
 import { SYSTEM_PREFIX, SYSTEM_VIEWS, viewName } from './system-views.js';
 
@@ -36,8 +37,13 @@ describe('system views (§1.3, §5.4)', () => {
   });
 
   it('show their label in the person’s language; other views keep their own name', () => {
-    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: true }, 'mr')).toBe('राहिलेल्या पंचच्या दुरुस्त्या');
-    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: true }, 'xx')).toBe('Missed-punch corrections');
-    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: false }, 'en')).toBe('system:corrections');
+    const plain: Terms = (key, l) => SHIPPED_TERMS[key]![l as 'en'];
+    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: true }, 'mr', plain)).toBe(
+      'राहिलेल्या पंचच्या दुरुस्त्या',
+    );
+    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: true }, 'xx', plain)).toBe(
+      'Missed-punch corrections',
+    );
+    expect(viewName({ name: `${SYSTEM_PREFIX}corrections`, isSystem: false }, 'en', plain)).toBe('system:corrections');
   });
 });

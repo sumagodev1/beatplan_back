@@ -88,7 +88,7 @@ export class ReportSettingsService {
 
 const view = (r: LoadedReport, t: ReportTexts): View => ({
   code: r.def.code,
-  title: t.text(r.def.labels, r.def.term),
+  title: t.title(r.def),
   hidden: r.hidden,
   columns: r.def.columns.map((c) => ({ key: c.key, label: t.text(c.labels, c.term) })),
   defaultColumns: r.defaultColumns,
