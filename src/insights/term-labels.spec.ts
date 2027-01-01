@@ -111,7 +111,11 @@ describe('names of reports and supplied views with the words of the organization
   const title = (code: string, l: string, words: Record<string, string>) =>
     renamedTitle(REPORT_TERM_LABELS.get(code)!, l, (key, lang) => words[key] ?? SHIPPED_TERMS[key]![lang as 'en']);
 
+  /** Texts that are on purpose not the delivered name around the word: "missed" would bend with its gender. */
+  const OTHER_TEXT = ['RPT-11 hi', 'RPT-11 mr'];
+
   it('each text is the delivered name around the word, in each language', () => {
+    const others: string[] = [];
     expect([...REPORT_TERM_LABELS.keys()].filter((c) => !STANDARD_REPORTS.some((r) => r.code === c))).toEqual([]);
     for (const { name, labels, term, texts } of named)
       for (const text of texts ?? []) {
@@ -120,9 +124,10 @@ describe('names of reports and supplied views with the words of the organization
         expect(plainText(text).en.toLowerCase(), name).toBe(labels.en.toLowerCase());
         for (const l of LANGUAGES) {
           const [before, after] = text[l].split(/\{\{term\.\w+\}\}/);
-          expect(labels[l]!.startsWith(before!) && labels[l]!.endsWith(after!), `${name} ${l} ${labels[l]}`).toBe(true);
+          if (!labels[l]!.startsWith(before!) || !labels[l]!.endsWith(after!)) others.push(`${name} ${l}`);
         }
       }
+    expect(others).toEqual(OTHER_TEXT);
   });
 
   it('no name with such a word was forgotten', () => {
@@ -140,6 +145,9 @@ describe('names of reports and supplied views with the words of the organization
     expect(title('RPT-08', 'en', { beat: 'Route', beat_plan: 'Journey Plan' })).toBe('Journey Plan Adherence');
     expect(title('RPT-09', 'en', { visits: 'Doctor Calls' })).toBe('Planned vs Actual Doctor Calls');
     expect(title('RPT-16', 'mr', { team: 'पथक' })).toBe('पथक कामगिरी');
+    expect(title('RPT-11', 'hi', { visits: 'जॉब' })).toBe('छूटा हुआ काम (जॉब)');
+    expect(title('RPT-11', 'mr', { visits: 'जॉब' })).toBe('चुकलेले काम (जॉब)');
+    expect(title('RPT-11', 'en', { visits: 'Jobs' })).toBe('Missed Jobs');
     // a language of the organization without texts of its own reads the English one
     expect(title('RPT-10', 'gu', { customer: 'Outlet' })).toBe('Outlet Coverage');
   });

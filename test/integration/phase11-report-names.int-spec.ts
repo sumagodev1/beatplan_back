@@ -25,6 +25,7 @@ const NAMES: Record<string, { en: string; hi: string; mr: string }> = {
     mr: 'नियोजित विरुद्ध प्रत्यक्ष फेऱ्या',
   },
   'RPT-10': { en: 'Outlet Coverage', hi: 'दुकान कवरेज', mr: 'दुकान कव्हरेज' },
+  'RPT-11': { en: 'Missed Doctor Calls', hi: 'छूटा हुआ काम (मुलाकातें)', mr: 'चुकलेले काम (फेऱ्या)' },
   'RPT-15': { en: 'Job Completion', hi: 'जॉब पूर्णता', mr: 'जॉब पूर्णता' },
   'RPT-24': { en: 'Bills', hi: 'बिल', mr: 'बिले' },
   // a word nobody renamed: the name as it was delivered

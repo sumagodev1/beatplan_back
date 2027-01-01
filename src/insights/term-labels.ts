@@ -65,6 +65,8 @@ export const titleTermLabels = (dashboard: string, widget: WidgetKey): TermText 
 /**
  * Titles of the standard reports (`renamedTitle`): used only in a language in which the organization chose another word.
  * Of two texts the first with such a word counts: the plan has a word of its own, and the beat inside it another.
+ * RPT-11 in Hindi and Marathi: "missed" bends with the gender of the word, so it belongs to "काम" and the word stands in
+ * brackets (language check; the delivered names stay).
  */
 export const REPORT_TERM_LABELS: ReadonlyMap<string, readonly TermText[]> = new Map([
   ['RPT-01', [T('Daily {{term.attendance}}', 'दैनिक {{term.attendance}}', 'दैनंदिन {{term.attendance}}')]],
@@ -88,7 +90,7 @@ export const REPORT_TERM_LABELS: ReadonlyMap<string, readonly TermText[]> = new 
     ],
   ],
   ['RPT-10', [T('{{term.customer}} Coverage', '{{term.customer}} कवरेज', '{{term.customer}} कव्हरेज')]],
-  ['RPT-11', [T('Missed {{term.visits}}', 'छूटी हुई {{term.visits}}', 'चुकलेल्या {{term.visits}}')]],
+  ['RPT-11', [T('Missed {{term.visits}}', 'छूटा हुआ काम ({{term.visits}})', 'चुकलेले काम ({{term.visits}})')]],
   ['RPT-12', [T('Unplanned {{term.visits}}', 'अनियोजित {{term.visits}}', 'अनियोजित {{term.visits}}')]],
   ['RPT-13', [T('{{term.visit}} Outcome Analysis', '{{term.visit}} परिणाम विश्लेषण', '{{term.visit}} निष्कर्ष विश्लेषण')]],
   ['RPT-14', [T('{{term.employee}} Productivity', '{{term.employee}} उत्पादकता', '{{term.employee}} उत्पादकता')]],
