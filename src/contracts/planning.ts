@@ -903,7 +903,10 @@ export const TargetAchievement = z
     reason: z.enum(['NO_BASE', 'RETENTION', 'BUILDING', 'SCOPE', 'PARTIAL', 'NOT_OPEN']).optional(),
     /** Only GPS measures: people the caller can't see are left out of the actual */
     hiddenPeople: z.literal(true).optional(),
-    /** A closed week whose frozen node actual the caller may not read: the live actual within the caller's scope */
+    /**
+     * A closed week without a frozen actual for the caller, so this is the live one: the frozen actual of a node that the
+     * caller may not read (the live one is within their scope), or an owner for whom the closure kept none
+     */
     closedValueAvailable: z.literal(false).optional(),
     /**
      * (Phase 11, P11-B98) Why `planned` is empty: NO_BASE = the type has no planned KPI of its own and the period covers

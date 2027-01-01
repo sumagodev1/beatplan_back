@@ -136,11 +136,14 @@ export class FigureTargets {
           // the frozen actual of a node holds its whole team, with location data (§2.8b) and below the caller's depth:
           // they get the live one, of the people they may see. The frozen actual of a person is that person's
           const denied = side.frozen && (cut || (kind === 'NODE' && !!live?.people && !!counts));
+          // a closed week that kept nothing for this owner (a week closed by an older version) answers with the present
+          // value and says so; values are never frozen afterwards
+          const unkept = denied || (!side.frozen && !!s.closed);
           const actual = side.frozen && !denied ? side.actual : (live?.value ?? null);
           const cell: Cell | undefined = live && {
             ...live,
             ...(side.frozen && !denied && live.people ? { people: { ...live.people, left: undefined } } : {}),
-            ...(denied ? { closedMissing: true } : {}),
+            ...(unkept ? { closedMissing: true } : {}),
           };
           behind.push(cell);
           const key = rows ? owner : TOTAL;
@@ -152,7 +155,7 @@ export class FigureTargets {
                 value: null,
                 reason,
                 ...(cell?.people ? { people: cell.people } : {}),
-                ...(denied ? { closedMissing: true } : {}),
+                ...(unkept ? { closedMissing: true } : {}),
               });
             continue;
           }
@@ -226,7 +229,7 @@ export class FigureTargets {
 
   /**
    * Targets in force of these owners. What the closure froze counts first: always the actual, and the target where it kept
-   * one (it keeps targets of visits only until B4b, the others are today's).
+   * one (the only type measured with its KPI, `TargetType.alone`).
    */
   private async sides(
     tx: Tx,

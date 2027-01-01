@@ -123,7 +123,8 @@ export function weekFigures(t: Record<string, number | null | string>, direction
  * 1. still-PLANNED visit items of the week → PENDING exceptions (bulk);
  * 2. per-employee summary (Planned, Completed, Missed, Pending, Carried Forward, Sales, Collection, Coverage %,
  *    Productive %, Adherence %, week target / Achievement % / Gap) frozen in `week_summaries` + `kpi_snapshots`
- *    (week-end state; Carried Forward = moved during the week + open work carried at closure);
+ *    (week-end state; Carried Forward = moved during the week + open work carried at closure); people and nodes with a
+ *    target in force also keep the actual of each target's KPI in `kpi_snapshots`, whether they had a plan or not;
  * 3. open MISSED / PENDING / ABSENCE work of the week is carried forward automatically to the same weekday of the
  *    next week (system decision; added to the live next-week plan or waiting for its generation) — pending work never
  *    disappears;
@@ -293,11 +294,13 @@ export class WeekClosureService implements OnModuleInit {
       where: { id: periodId },
       data: { status: 'CLOSED', closedAt: new Date(), closedBy: actorId },
     });
-    // 7. node targets keep their actual too (§2.7 P11-C61): the closed value of each node with a target. KPIs without a
-    //    closed value (tasks, attendance, GPS, claims) are read live: every open mark of the week is calculated in full
-    //    first, so a late change (a task closed just before) is never frozen with its old value (P11-B93)
+    // 7. every target keeps its actual (§2.7 P11-C61): the closed value of each node and each person with a target, also of
+    //    a person without any plan. KPIs without a closed value (tasks, attendance, GPS, claims) are read live: every
+    //    open mark of the week is calculated in full first, so a late change (a task closed just before) is never
+    //    frozen with its old value (P11-B93)
     await step('openMarks', () => this.facts.writeMarkedDays(tx, tenantId, today, from, to));
-    const nodeSnapshots = await step('nodeSnapshots', () => this.freezeNodes(tx, tenantId, period));
+    const nodeSnapshots = await step('nodeSnapshots', () => this.freezeTargets(tx, tenantId, period, 'NODE'));
+    const personSnapshots = await step('personSnapshots', () => this.freezeTargets(tx, tenantId, period, 'USER'));
     const [t] = await tx.$queryRaw<Record<string, unknown>[]>`
       SELECT COALESCE(sum(planned), 0) AS planned, COALESCE(sum(completed), 0) AS completed,
              COALESCE(sum(missed), 0) AS missed, COALESCE(sum(pending), 0) AS pending,
@@ -321,6 +324,7 @@ export class WeekClosureService implements OnModuleInit {
       closedFacts: copied.days,
       closedPeriodFacts: copied.periods,
       nodeSnapshots,
+      personSnapshots,
       timings,
     };
     const done = await tx.weekClosure.update({
@@ -665,43 +669,67 @@ export class WeekClosureService implements OnModuleInit {
   }
 
   /**
-   * Frozen snapshots of the nodes with a target in force in the week (§2.7 P11-C61): for the KPI of each type, the
-   * node's value of the closed week (whole node, CLOSED facts, definition at closure) and, when the type is the only one
-   * with this KPI, its target. Runs after the period is CLOSED with its time.
+   * Frozen snapshots of the nodes, or people, with a target in force in the week (§2.7 P11-C61): for the KPI of each type,
+   * the value of the closed week (a node: whole; CLOSED facts, definition at closure) and, when the type is the only one
+   * with this KPI, its target. One rule for both, so the people of a node add up to its frozen value. What `freeze` has
+   * kept for a person with a plan stays. Runs after the period is CLOSED with its time.
    */
-  private async freezeNodes(tx: Tx, tenantId: string, period: PlanningPeriod): Promise<number> {
+  private async freezeTargets(
+    tx: Tx,
+    tenantId: string,
+    period: PlanningPeriod,
+    kind: 'NODE' | 'USER',
+  ): Promise<number> {
     const types = await this.targetTypes(tx);
     const targets = await tx.$queryRaw<{ id: string; type_code: string; v: Prisma.Decimal }[]>`
-      SELECT id::text, type_code, v FROM (${targetValuesSql('NODE', null, Prisma.sql`t.period_id = ${period.id}::uuid`)}) a`;
+      SELECT id::text, type_code, v FROM (${targetValuesSql(kind, null, Prisma.sql`t.period_id = ${period.id}::uuid`)}) a`;
     if (!targets.length) return 0;
     const kpiOf = new Map(types.map((t) => [t.code, t.kpiKey]));
     const alone = new Set(this.aloneTypes(types).map((t) => t.code));
-    const wanted = targets.filter((t) => kpiOf.get(t.type_code));
-    const nodeIds = [...new Set(wanted.map((t) => t.id))];
+    const skip = new Set<string>();
+    if (kind === 'USER') {
+      const kept = await tx.$queryRaw<{ key: string }[]>`
+        SELECT subject_id::text || '|' || kpi_code AS key FROM kpi_snapshots
+         WHERE period_id = ${period.id}::uuid AND subject_kind = 'USER' AND frozen
+           AND kpi_code = ANY(${[...kpiOf.values()]}::text[])`;
+      for (const k of kept) skip.add(k.key);
+    }
+    // a KPI that is switched off when the week closes is not part of what a person's week shows later (as in `freeze`)
+    const off = new Set(
+      kind === 'USER'
+        ? (await tx.kpiDefinition.findMany({ where: { active: false }, select: { code: true } })).map((d) => d.code)
+        : [],
+    );
+    const wanted = targets.filter((t) => {
+      const code = kpiOf.get(t.type_code);
+      return code && !off.has(code) && !skip.has(`${t.id}|${code}`);
+    });
+    if (!wanted.length) return 0;
+    const ids = [...new Set(wanted.map((t) => t.id))];
     const codes = [...new Set(wanted.map((t) => kpiOf.get(t.type_code)!))];
-    // the whole node, CLOSED facts and the definition at closure (B4a); a score without the components whose module is
-    // off, a figure of a module that is off null. Figures without a closed copy (tasks, activities, new customers, GPS)
-    // are the live value of now, which step 2 calculated for every open mark of the week (P11-B91)
+    // CLOSED facts and the definition at closure (B4a); a score without the components whose module is off, a figure of a
+    // module that is off null. Figures without a closed copy (tasks, activities, new customers, GPS) are the live value
+    // of now, which step 7 calculated for every open mark of the week (P11-B91)
     const modules = new Set(await this.entitlements.enabledModules(tenantId));
     const values = await this.modules
       .get(FiguresService, { strict: false })
-      .closedNodeValues(tx, tenantId, period.id, nodeIds, codes, modules);
-    const rows = new Map<string, { node: string; code: string; actual: string | null; target: number | null }>();
+      .closedValues(tx, tenantId, period.id, kind, ids, codes, modules);
+    const rows = new Map<string, { id: string; code: string; actual: string | null; target: number | null }>();
     for (const t of wanted) {
       const code = kpiOf.get(t.type_code)!;
       const key = `${t.id}|${code}`;
       const target = alone.has(t.type_code) ? Number(t.v) : null;
-      rows.set(key, { node: t.id, code, actual: values.get(key) ?? null, target: rows.get(key)?.target ?? target });
+      rows.set(key, { id: t.id, code, actual: values.get(key) ?? null, target: rows.get(key)?.target ?? target });
     }
     const list = [...rows.values()];
     return tx.$executeRaw`
       INSERT INTO kpi_snapshots (id, tenant_id, period_id, subject_kind, subject_id, kpi_code, actual_value, target_value,
                                  gap, achievement_pct, computed_at, frozen)
-      SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, 'NODE', x.node, x.code, round(x.a, 2), x.t,
+      SELECT gen_random_uuid(), ${tenantId}::uuid, ${period.id}::uuid, ${kind}, x.id, x.code, round(x.a, 2), x.t,
              CASE WHEN x.t IS NOT NULL AND x.a IS NOT NULL THEN round(x.t - round(x.a, 2), 2) END,
              ${achievementSql(Prisma.sql`x.t`, Prisma.sql`round(x.a, 2)`, lowerIsBetter(Prisma.sql`x.code`))}, now(), TRUE
-        FROM unnest(${list.map((r) => r.node)}::uuid[], ${list.map((r) => r.code)}::text[],
-                    ${list.map((r) => r.actual)}::numeric[], ${list.map((r) => r.target)}::numeric[]) AS x(node, code, a, t)
+        FROM unnest(${list.map((r) => r.id)}::uuid[], ${list.map((r) => r.code)}::text[],
+                    ${list.map((r) => r.actual)}::numeric[], ${list.map((r) => r.target)}::numeric[]) AS x(id, code, a, t)
       ON CONFLICT (tenant_id, period_id, subject_kind, subject_id, kpi_code) DO UPDATE
         SET actual_value = EXCLUDED.actual_value, target_value = EXCLUDED.target_value, gap = EXCLUDED.gap,
             achievement_pct = EXCLUDED.achievement_pct, computed_at = EXCLUDED.computed_at, frozen = TRUE

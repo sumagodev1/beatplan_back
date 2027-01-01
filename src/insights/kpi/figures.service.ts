@@ -298,21 +298,22 @@ export class FiguresService {
   }
 
   /**
-   * For the closure of a week (§2.7), not for a request: the figures of whole nodes, with the definitions the week is
-   * closed with. They come from the CLOSED facts; a figure of which the closure keeps no copy (location data, tasks, new
+   * For the closure of a week (§2.7), not for a request: the figures of whole nodes or people, with the definitions the
+   * week is closed with. They come from the CLOSED facts; a figure of which the closure keeps no copy (location data, tasks, new
    * customers …) from the live ones, which are then the values at the closure. Nobody is looking, so there is no scope, no key and no access log: the caller
    * must not show them to anybody without the checks of `plan`. To be called in the transaction that closed the week,
-   * after its facts were copied. `nodeId|code` → value; null = no value.
+   * after its facts were copied. `id|code` → value; null = no value.
    */
-  async closedNodeValues(
+  async closedValues(
     tx: Tx,
     tenantId: string,
     periodId: string,
-    nodeIds: readonly string[],
+    kind: 'NODE' | 'USER',
+    ids: readonly string[],
     kpiCodes: readonly string[],
     modules: ReadonlySet<string>,
   ): Promise<Map<string, string | null>> {
-    const keys = [...new Set(nodeIds)];
+    const keys = [...new Set(ids)];
     const out = new Map<string, string | null>(keys.flatMap((id) => kpiCodes.map((code) => [`${id}|${code}`, null])));
     const p = await tx.planningPeriod.findUnique({ where: { id: periodId } });
     if (!p || p.kind !== 'WEEK' || p.status !== 'CLOSED') throw new Error('Not a closed week');
@@ -336,9 +337,19 @@ export class FiguresService {
       return [{ id: code, range, formula, formulas, leftOut: a.leftOut, counts: null }];
     });
     if (!asks.length || !keys.length) return out;
-    const rows: RowsOf = { by: 'NODE', treeKey: REPORTING_TREE, ids: keys };
+    const rows: RowsOf =
+      kind === 'NODE' ? { by: 'NODE', treeKey: REPORTING_TREE, ids: keys } : { by: 'USER', ids: keys };
+    // the days before a person came are no gap of theirs, as in the rows of a request (`TargetFigures.many`)
+    const starts = kind === 'USER' ? await this.engine.reader.startsOf(tx, { kind }, keys) : null;
+    const first: FirstDay | undefined =
+      starts === null
+        ? undefined
+        : (key, d) => {
+            const start = starts.get(key);
+            return start && start > d.from ? (start > d.to ? null : start) : d.from;
+          };
     const scoped: Scoped = { subject: { kind: 'ORG' }, filters: {}, limit: null };
-    const loaded = await this.engine.load(tx, c, await this.engine.since(tx, c, kpis), scoped, asks, rows);
+    const loaded = await this.engine.load(tx, c, await this.engine.since(tx, c, kpis), scoped, asks, rows, first);
     for (const [code, cells] of await this.engine.cells(tx, loaded, asks, keys))
       if (!periodic.has(code) || loaded.stored.has(rangeKey({ ...days, edition: 'CLOSED' })))
         for (const [id, cell] of cells) out.set(`${id}|${code}`, cell.value);

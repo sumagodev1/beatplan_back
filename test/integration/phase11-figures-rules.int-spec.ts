@@ -683,10 +683,11 @@ describeDb('Phase 11 B4a — rules of a request (§2.7, §8.2a)', () => {
       });
       const closed = async (codes: string[], nodes: string[], modules = ['visits', 'beat_planning'], id = periodId) => {
         const values = await h.app.get(PrismaService).withTenant(o.tenantId, (tx) =>
-          h.app.get(FiguresService).closedNodeValues(
+          h.app.get(FiguresService).closedValues(
             tx,
             o.tenantId,
             id,
+            'NODE',
             nodes.map((x) => n[x]!),
             codes,
             new Set(modules),

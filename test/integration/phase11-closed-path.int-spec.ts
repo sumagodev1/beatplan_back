@@ -349,10 +349,11 @@ describeDb('Phase 11 B4b — closed weeks: visits of their own version, the stor
     expect(north.rows.map((r) => [r.key.name, r.values[1]!.value])).toEqual([['South', '0.00']]);
     // the closure's own reading of whole nodes (cb0b204) gives the same
     const values2 = await tx((t) =>
-      h.app.get(FiguresService).closedNodeValues(
+      h.app.get(FiguresService).closedValues(
         t,
         f.tenantId,
         f.periods.week,
+        'NODE',
         NODES.map((x) => f.nodes[x]),
         CODES,
         new Set(['visits', 'beat_planning', 'customers']),
