@@ -522,12 +522,20 @@ export class FilesService {
   }
 
   async presignDownload(auth: AuthContext, id: string) {
-    const { f, decided } = await this.prisma.withTenant(auth.tenantId, async (tx) => {
+    const r = await this.prisma.withTenant(auth.tenantId, async (tx) => {
       const f = await this.loadVisible(tx, auth, id);
       if (f.status !== 'READY')
         throw new AppError('CONFLICT', 'The file is not available', { reason: 'NOT_READY', status: f.status });
+      const parent = f.parentType && f.parentId ? this.parents.get(f.parentType) : undefined;
+      if (parent?.stillOpen && !(await parent.stillOpen(tx, auth, f.parentId!))) {
+        await this.drop(tx, auth, f);
+        // answered after the commit: the file stays deleted
+        return new AppError('EXPORT_SCOPE_CHANGED', 'Your access has changed. Please create the file again');
+      }
       return { f, decided: await this.deliverable(tx, auth, f) };
     });
+    if (r instanceof AppError) throw r;
+    const { f, decided } = r;
     // the copy is made outside the transaction (store reads and writes)
     const shown = await this.delivered(decided);
     if (shown === 'GONE') throw new AppError('NOT_FOUND', 'File not found');
@@ -561,6 +569,20 @@ export class FilesService {
       expiresAt: s.expiresAt.toISOString(),
       ...(shown.positionRemoved ? { positionRemoved: true as const } : {}),
     };
+  }
+
+  /** The file of an export that the person may not have any more; `purge` removes the object. */
+  private async drop(tx: Tx, auth: AuthContext, f: FileMetadata): Promise<void> {
+    await tx.fileMetadata.update({ where: { id: f.id }, data: { status: 'DELETED', deletedAt: new Date() } });
+    await tx.exportJobSubject.deleteMany({ where: { jobId: f.parentId! } });
+    await this.audit.record(tx, {
+      tenantId: auth.tenantId,
+      actorUserId: auth.userId,
+      action: 'file.download_denied',
+      entity: 'file',
+      entityId: f.id,
+      metadata: { purpose: f.purpose, parent: { type: f.parentType, id: f.parentId }, code: 'EXPORT_SCOPE_CHANGED' },
+    });
   }
 
   /**

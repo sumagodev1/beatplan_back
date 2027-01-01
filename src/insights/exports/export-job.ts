@@ -125,6 +125,12 @@ export async function expireExports(tx: Tx, tenantId: string, now: Date): Promis
   const ids = rows.map((r) => r.id);
   await tx.exportJobSubject.deleteMany({ where: { jobId: { in: ids } } });
   await tx.exportJob.updateMany({ where: { id: { in: ids } }, data: { status: 'EXPIRED', reason: 'EXPIRED' } });
+  // the lists of the synchronous CSV files (P11-B215) go with their files
+  await tx.$executeRaw`
+    DELETE FROM export_job_subjects s USING export_jobs j
+     WHERE j.id = s.job_id AND j.source IS NULL
+       AND NOT EXISTS (SELECT 1 FROM file_metadata f
+                        WHERE f.parent_type = ${EXPORT_PARENT} AND f.parent_id = s.job_id AND f.status <> 'DELETED')`;
   return ids.length;
 }
 
