@@ -34,7 +34,7 @@ import { BuilderService, type BuilderContext } from './builder.service.js';
 import { datasetOpen, fieldOpen, loadDatasets } from './catalogue.js';
 import type { Query } from './query-plan.js';
 import { ensureSystemViews, viewName } from './system-views.js';
-import { cutName, VIEW_NAME_MAX } from './view-name.js';
+import { freeViewName } from './view-name.js';
 
 type View = z.input<typeof SavedView>;
 type Standard = z.output<typeof StandardViewQuery>;
@@ -633,7 +633,8 @@ export class ViewsService {
         }
         const checked = await this.checked(tx, m, row.source, row.reportCode, query);
         await this.room(tx, m);
-        const name = input.name ?? (await this.freeName(tx, m, viewName(row, m.language, m.terms)));
+        const name =
+          input.name ?? (await freeViewName(tx, { ownerUserId: m.auth.userId }, viewName(row, m.language, m.terms)));
         const copy = await tx.savedReportView.create({
           data: {
             tenantId: auth.tenantId,
@@ -648,24 +649,6 @@ export class ViewsService {
         return { view: this.head(m, copy, await this.owners(tx, [copy])), dropped: masked.dropped };
       }),
     );
-  }
-
-  /**
-   * The name itself when free, else "Name (2)", "Name (3)", … among the person's views; never longer than a typed one
-   * (the organization's word inside the name of a supplied view can be that long alone).
-   */
-  private async freeName(tx: Tx, m: Me, full: string): Promise<string> {
-    const name = cutName(full);
-    const base = cutName(full, VIEW_NAME_MAX - 10);
-    const rows = await tx.savedReportView.findMany({
-      where: { ownerUserId: m.auth.userId, deletedAt: null, name: { startsWith: base, mode: 'insensitive' } },
-      select: { name: true },
-    });
-    const taken = new Set(rows.map((x) => x.name.toLowerCase()));
-    if (!taken.has(name.toLowerCase())) return name;
-    let n = 2;
-    while (taken.has(`${base} (${n})`.toLowerCase())) n++;
-    return `${base} (${n})`;
   }
 
   // ───────────────────────────── a file of a view (§6.1) ─────────────────────────────
