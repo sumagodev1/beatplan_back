@@ -48,8 +48,8 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
   let areas: { org: string; territory: string };
 
   /**
-   * The same people, every fifth day: a task, an approval request with one step, two audit entries and a claim of one
-   * item; and the figures of each of the 60 days, and a target of each person for the last full week.
+   * The same people, every fifth day: a visit, a task, an approval request with one step, two audit entries and a claim of
+   * one item; and the figures of each of the 60 days, and a target of each person for the last full week.
    */
   const fillWork = async (t: Org, area: { org: string; territory: string }, few: number) => {
     const { tenantId, today } = t;
@@ -85,6 +85,12 @@ describeDb('Phase 11 — how much a report of work or figures reads', () => {
             FROM (SELECT id, row_number() OVER (ORDER BY code) AS i, count(*) OVER () AS of FROM hierarchy_nodes
                    WHERE tenant_id = ${id} AND tree_key = 'TERRITORY') n
            WHERE c.tenant_id = ${id} AND c.code LIKE 'FEW-%' AND n.i = 1 + substr(c.code, 5)::int % n.of`;
+        // without them the table holds only what other specs left: on one or two pages PostgreSQL rightly reads them all for
+        // each customer (40 visits x 500 customers x 3), cheap, but counted in rows it looked like a fault of the reports
+        await tx.$executeRaw`
+          INSERT INTO visits (id, tenant_id, customer_id, user_id, planned_date, status, completed_at)
+          SELECT m.a, ${id}, c.id, m.user_id, m.date, 'COMPLETED', m.date + interval '9 hours'
+            FROM ${days} m JOIN customers c ON c.tenant_id = ${id} AND c.code = 'FEW-' || (1 + m.g % 500)`;
         await tx.$executeRaw`
           INSERT INTO tasks (id, tenant_id, batch_id, title, category_code, due_at, assignee_user_id, customer_id, status,
                              workflow_version, closed_at)
