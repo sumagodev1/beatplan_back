@@ -1,14 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { JobContext } from './scheduled-job.js';
 import { type StepRound, TenantStepsJob } from './tenant-steps.job.js';
 
 const ORGS = ['A', 'B', 'C', 'D'];
+let timezone = 'UTC';
 const prisma = {
   client: {
     tenant: {
       findMany: (o: { where: { id?: string } }) =>
         Promise.resolve(ORGS.filter((x) => !o.where.id || o.where.id === x).map((id) => ({ id }))),
-      findUniqueOrThrow: () => Promise.resolve({ timezone: 'UTC', status: 'ACTIVE' }),
+      findUniqueOrThrow: () => Promise.resolve({ timezone, status: 'ACTIVE' }),
     },
   },
   withSessionLock: async (_k: string, fn: () => Promise<unknown>) => ({ locked: true, value: await fn() }),
@@ -66,5 +67,31 @@ describe('TenantStepsJob turns', () => {
     await j.run(ctx());
     // B's turn, as after the first round: D's manual run did not move it
     expect(turns(log)).toBe('late:B own:B');
+  });
+});
+
+describe('TenantStepsJob: the day of a run by hand', () => {
+  afterEach(() => {
+    timezone = 'UTC';
+  });
+
+  it('a retention step never gets a day that has not begun for the organization; the work gets the day given', async () => {
+    const got: string[] = [];
+    const j = new Job(prisma as never, entitlements as never);
+    const note = (key: string, day: string) => (got.push(`${key} ${day}`), Promise.resolve({}));
+    j.addStep({ key: 'work', order: 1, run: (_x, _t, day) => note('work', day) });
+    j.addStep({ key: 'old', order: 2, retention: true, run: (_x, _t, day) => note('old', day) });
+    j.addStep({ key: 'parts', order: 3, retention: true, runChunked: (_i, _t, day) => note('parts', day) });
+    const run = async (day?: string) => {
+      got.length = 0;
+      await j.runTenant('A', { day, now: new Date('2027-01-08T03:00:00Z') });
+      return got.join(', ');
+    };
+    timezone = 'America/New_York'; // still the evening of the 7th
+    expect(await run('2027-01-08')).toBe('work 2027-01-08, old 2027-01-07, parts 2027-01-07');
+    expect(await run('2027-01-05')).toBe('work 2027-01-05, old 2027-01-05, parts 2027-01-05');
+    expect(await run()).toBe('work 2027-01-07, old 2027-01-07, parts 2027-01-07');
+    timezone = 'Pacific/Auckland'; // already the 8th
+    expect(await run('2027-01-08')).toBe('work 2027-01-08, old 2027-01-08, parts 2027-01-08');
   });
 });
