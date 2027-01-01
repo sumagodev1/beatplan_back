@@ -71,23 +71,33 @@ describeDb('Phase 11 — statistics after an import', () => {
       try {
         await h.owner.$executeRaw`ANALYZE customers`;
         const before = await expected();
-        const send = async (rows: string[]) => {
+        const send = async (rows: string[], partial = false, as = 'DONE') => {
           const r = await h
             .http()
-            .post('/api/v1/admin/imports/customer?fileName=a.csv&mode=COMMIT&partial=false')
+            .post(`/api/v1/admin/imports/customer?fileName=a.csv&mode=COMMIT&partial=${partial}`)
             .set(admin.headers)
             .set('Content-Type', 'text/csv')
             .send(Buffer.from(['customer_code,name', ...rows].join('\n')));
           expect(r.status, JSON.stringify(r.body)).toBe(202);
           await h.app.get(ImportRunner).idle();
           const { status } = await h.owner.importJob.findUniqueOrThrow({ where: { id: r.body.data.id } });
-          expect(status).toBe('DONE');
+          expect(status).toBe(as);
         };
         // a few rows are left to PostgreSQL
         await send(['S-1,Small 1', 'S-2,Small 2']);
         expect(await expected()).toBe(before);
         await send(Array.from({ length: 1_200 }, (_, i) => `L-${i},Shop ${i}`));
         expect(await expected()).toBe(before + 1_202);
+        // in parts, each saved by itself
+        await send(
+          Array.from({ length: 1_200 }, (_, i) => `P-${i},Shop ${i}`),
+          true,
+        );
+        expect(await expected()).toBe(before + 2_402);
+        // one row without a name: nothing is saved, and the table is left alone
+        await send([...Array.from({ length: 1_200 }, (_, i) => `R-${i},Shop ${i}`), 'R-X,'], false, 'FAILED');
+        expect(await expected()).toBe(before + 2_402);
+        expect(await h.owner.customer.count({ where: { tenantId: t.tenantId, code: { startsWith: 'R-' } } })).toBe(0);
       } finally {
         await vacuum('RESET (autovacuum_enabled)');
       }
