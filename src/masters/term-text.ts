@@ -46,7 +46,11 @@ export const plainText = (t: TermText): TermText => ({
   mr: fill(t.mr, 'mr', shipped),
 });
 
-/** The words of the organization in a language, with the same order of fallbacks as `GET /terms` (TerminologyService). */
+/**
+ * The words of the organization in a language. A word it wrote only in English wins over the platform's word in the
+ * language, so names of KPIs, cards and reports say the same as their columns and filters (`ReportTexts.text`) and as the
+ * phone (P11-B222 (6)). `GET /me/terminology` still takes the platform's word in the language first (PHASE6 §11.9.2).
+ */
 export async function termsOf(tx: Tx): Promise<Terms> {
   const key = { in: Object.keys(SHIPPED_TERMS) };
   const select = { key: true, labels: true } as const;
@@ -54,7 +58,7 @@ export async function termsOf(tx: Tx): Promise<Terms> {
   const own = await tx.tenantTerminology.findMany({ where: { key, deletedAt: null }, select });
   const of = (rows: typeof base) => new Map(rows.map((r) => [r.key, (r.labels ?? {}) as Texts]));
   const [b, o] = [of(base), of(own)];
-  return (k, l) => o.get(k)?.[l] || b.get(k)?.[l] || o.get(k)?.en || b.get(k)?.en || shipped(k, l);
+  return (k, l) => o.get(k)?.[l] || o.get(k)?.en || b.get(k)?.[l] || b.get(k)?.en || shipped(k, l);
 }
 
 /**

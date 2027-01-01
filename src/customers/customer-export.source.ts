@@ -124,7 +124,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
     };
   }
 
-  /** The organization's words, else the platform's, in the language of the job, else English. */
+  /** The organization's words (in the language of the job, else its English one), else the platform's. */
   private async terms(tx: Tx, lang: Lang): Promise<(key: string) => string> {
     const key = { in: ['customers', 'beat', ...CUSTOMER_EXPORT_COLUMNS.flatMap((c) => c.term ?? [])] };
     const [base, own] = [
@@ -133,7 +133,7 @@ export class CustomerExportSource implements ExportSource<Definition, Visible, C
     ];
     const of = (rows: typeof base) => new Map(rows.map((r) => [r.key, r.labels as Labels]));
     const [b, o] = [of(base), of(own)];
-    return (k) => o.get(k)?.[lang] || b.get(k)?.[lang] || o.get(k)?.en || b.get(k)?.en || '';
+    return (k) => o.get(k)?.[lang] || o.get(k)?.en || b.get(k)?.[lang] || b.get(k)?.en || '';
   }
 
   /** The filters as a person reads them. A name outside the person's scope is not given away. */

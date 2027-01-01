@@ -173,4 +173,46 @@ describeDb('Phase 11 — names of reports with the words of the organization', (
       'Expense Claims',
     ]);
   });
+
+  it('a word written only in English, read in Hindi or Marathi: in names as in columns, filters and KPIs', async () => {
+    await h.owner.tenantTerminology.deleteMany({ where: { tenantId: org.tenantId } });
+    for (const [key, en] of Object.entries({
+      task: 'Job',
+      customer: 'Outlet',
+      visits: 'Doctor Calls',
+      leave: 'Time off',
+      territory: 'Zone',
+    }))
+      await h.owner.tenantTerminology.create({ data: { tenantId: org.tenantId, key, labels: { en } } });
+    try {
+      for (const l of ['hi', 'mr'] as const) {
+        await speak(l);
+        type Page = Named & { columns: { key: string; label: string }[] };
+        const page = await get<Page>('/reports/RPT-15');
+        const column = (key: string) => page.columns.find((x) => x.key === key)?.label;
+        expect([page.title, column('task'), column('customer')], l).toEqual(['Job पूर्णता', 'Job', 'Outlet']);
+        const titles = Object.fromEntries(
+          (await get<{ reports: Named[] }>('/reports')).reports.map((x) => [x.code, x.title]),
+        );
+        expect([titles['RPT-04'], titles['RPT-15']], l).toEqual(['Time off', 'Job पूर्णता']);
+        const kpis = await get<{ code: string; labels: Record<string, string> }[]>('/admin/kpi-definitions');
+        expect(kpis.find((k) => k.code === 'planned_visits')!.labels[l], l).toBe('नियोजित Doctor Calls');
+        // the file of the customer list
+        const made = await post('/reports/exports', {
+          source: { list: 'CUSTOMERS' },
+          filters: {},
+          format: 'CSV',
+          locale: l,
+        });
+        expect(made.status, JSON.stringify(made.body)).toBe(202);
+        await h.app.get(ExportRunner).drain();
+        const { id } = made.body.data as { id: string };
+        const link = (await post(`/reports/exports/${id}/download`).expect(200)).body.data.url as string;
+        const file = await h.http().get(new URL(link, 'http://x').pathname).buffer(true).expect(200);
+        expect(file.text.split('\n')[0], l).toContain('Zone');
+      }
+    } finally {
+      await speak(null);
+    }
+  });
 });
