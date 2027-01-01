@@ -2,6 +2,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { UserLifecycleHooks } from '../../common/lifecycle/user-lifecycle.js';
 import { FilesMaintenanceJob } from '../../jobs/field-jobs.js';
 import type { Tx } from '../../prisma/prisma.service.js';
+import { freeViewName } from './view-name.js';
 
 /** People who left: deactivated or exited (LOCKED and SUSPENDED come back) */
 const LEFT = ['INACTIVE', 'EXITED'] as const;
@@ -41,18 +42,7 @@ export async function handOver(tx: Tx, tenantId: string, userId: string): Promis
     select: { id: true, name: true },
   });
   for (const v of views) {
-    const taken = await tx.savedReportView.findMany({
-      where: {
-        tenantId,
-        ownerUserId: null,
-        deletedAt: null,
-        name: { startsWith: v.name.slice(0, 110), mode: 'insensitive' },
-      },
-      select: { name: true },
-    });
-    const names = new Set(taken.map((x) => x.name.toLowerCase()));
-    let name = v.name;
-    for (let n = 2; names.has(name.toLowerCase()); n++) name = `${v.name.slice(0, 110)} (${n})`;
+    const name = await freeViewName(tx, { tenantId, ownerUserId: null }, v.name);
     await tx.savedReportView.update({
       where: { id: v.id },
       data: { ownerUserId: null, name, version: { increment: 1 }, updatedAt: new Date() },

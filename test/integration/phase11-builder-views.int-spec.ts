@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { UserLifecycleHooks } from '../../src/common/lifecycle/user-lifecycle.js';
-import { dropPrivateViews } from '../../src/insights/builder/views-lifecycle.js';
-import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { dropPrivateViews, handOver } from '../../src/insights/builder/views-lifecycle.js';
+import { PrismaService, withTenantTx } from '../../src/prisma/prisma.service.js';
 import { addFixViewer } from '../fixtures/kpi-fix.js';
 import { RPT, rptFix } from '../fixtures/rpt-fix.js';
 import {
@@ -374,6 +374,32 @@ describeDb('Phase 11 B8 — saved views and sharing', () => {
     // a second copy gets a free name
     const again = await api('lead').post(`/views/${v.id}/copy`);
     expect(again.body.data.view.name).toBe(`${v.name} (2)`);
+  });
+
+  it('a copy, and a view of a person who leaves, find a free name whatever signs the name has', async () => {
+    const person = await h.owner.user.findUniqueOrThrow({ where: { id: ids.manager! } });
+    for (const signs of ['North\\South', 'Ends with \\', '50% of_all', '\\%_', `${'x'.repeat(109)}😀 long`]) {
+      const v = await save('owner', { view: { ...builderView({ columns: [{ field: 'date' }] }).view, name: signs } });
+      const base = signs.length > 110 ? 'x'.repeat(109) : signs;
+      for (const n of [2, 3]) {
+        const copy = await api('owner').post(`/views/${v.id}/copy`);
+        expect([copy.status, copy.body.data?.view.name], `${signs} ${n}`).toEqual([201, `${base} (${n})`]);
+      }
+      // the organization has a view of this name already
+      const row = {
+        tenantId: org.tenantId,
+        name: signs,
+        source: 'BUILDER',
+        query: v.query,
+        visibility: 'SHARED',
+      } as const;
+      const kept = await h.owner.savedReportView.create({ data: { ...row, ownerUserId: null } as never });
+      const left = await h.owner.savedReportView.create({ data: { ...row, ownerUserId: person.id } as never });
+      await withTenantTx(h.owner, org.tenantId, (tx) => handOver(tx, org.tenantId, person.id));
+      const now = await h.owner.savedReportView.findUniqueOrThrow({ where: { id: left.id } });
+      expect([now.ownerUserId, now.name]).toEqual([null, `${base} (2)`]);
+      await h.owner.savedReportView.deleteMany({ where: { id: { in: [kept.id, left.id] } } });
+    }
   });
 
   it('§5.4 free text on a name, phone or e-mail field is hidden for everybody but the owner', async () => {
